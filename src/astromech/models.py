@@ -1,0 +1,143 @@
+"""Core vocabulary for Astromech: stages, reversibility, operation states, and
+the frozen view of a runbook's stages.
+
+Astromech has no built-in list of steps. Each runbook declares its own ordered
+`Stage`s, and every stage carries its own gate policy (`gated`) and its own
+`Reversibility` class. The harness enforces the policy a stage declares; it never
+needs to know what a stage actually does.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from enum import Enum, unique
+from types import MappingProxyType
+from typing import Iterator, Mapping
+
+_STAGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+@unique
+class Reversibility(Enum):
+    """How undoable a stage is, from fully reversible to a point of no return."""
+
+    REVERSIBLE = "reversible"
+    READ_ONLY = "read-only"
+    SOFT_GATE = "soft-gate"
+    IRREVERSIBLE = "irreversible"
+    POINT_OF_NO_RETURN = "point-of-no-return"
+
+
+@unique
+class OperationState(Enum):
+    """Lifecycle of a single operation in the ledger.
+
+    `INTENDED → IN_PROGRESS → COMPLETED | FAILED`. `COMPENSATED` is reserved for a
+    future compensation flow and is not produced by the current ledger.
+    """
+
+    INTENDED = "intended"
+    IN_PROGRESS = "in-progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    COMPENSATED = "compensated"
+
+
+class UnknownStageError(Exception):
+    """Raised when caller input does not name a stage the runbook declares."""
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One step a runbook declares.
+
+    `value` is the stage id: lowercase letters, digits and `-`, so it is safe to
+    embed in ledger keys (the `|` separator can never appear). `gated` means the
+    stage needs upstream approval before it may run. `reversibility` decides whether
+    an issued operation may ever be re-issued.
+    """
+
+    value: str
+    reversibility: Reversibility = Reversibility.REVERSIBLE
+    gated: bool = False
+
+    def __post_init__(self) -> None:
+        if not _STAGE_ID.match(self.value):
+            raise ValueError(
+                f"stage id must match {_STAGE_ID.pattern}: {self.value!r}"
+            )
+
+    @property
+    def irreversible(self) -> bool:
+        """True if an issued operation for this stage must NEVER be re-issued."""
+        return self.reversibility in (
+            Reversibility.IRREVERSIBLE,
+            Reversibility.POINT_OF_NO_RETURN,
+        )
+
+
+def reversibility_of(stage: Stage) -> Reversibility:
+    """The reversibility class `stage` declares."""
+    return stage.reversibility
+
+
+@dataclass(frozen=True)
+class RunbookDefinition:
+    """The frozen view of a runbook's declared stages: an id plus its ordered
+    `Stage`s, without the handlers.
+
+    Runbooks are declared one way: ``runner.Runbook(runbook_id, [(stage,
+    handler), ...])``. `Runbook.definition` returns this view, which is what the
+    ledger, approvals and CLI read. Stage ids must be unique within a runbook.
+    The definition is immutable once built, so a typo can't add a stage at run
+    time.
+    """
+
+    runbook_id: str
+    stages: tuple[Stage, ...]
+    _by_id: Mapping[str, Stage] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not _STAGE_ID.match(self.runbook_id):
+            raise ValueError(
+                f"runbook id must match {_STAGE_ID.pattern}: {self.runbook_id!r}"
+            )
+        if not self.stages:
+            raise ValueError(f"runbook {self.runbook_id!r} declares no stages")
+        by_id: dict[str, Stage] = {}
+        for stage in self.stages:
+            if stage.value in by_id:
+                raise ValueError(
+                    f"runbook {self.runbook_id!r} declares stage "
+                    f"{stage.value!r} twice"
+                )
+            by_id[stage.value] = stage
+        object.__setattr__(self, "stages", tuple(self.stages))
+        object.__setattr__(self, "_by_id", MappingProxyType(by_id))
+
+    def __iter__(self) -> Iterator[Stage]:
+        return iter(self.stages)
+
+    def stage(self, value: str) -> Stage:
+        """Resolve a stage id declared by this runbook.
+
+        Raises:
+            UnknownStageError: If this runbook declares no stage with that id.
+        """
+        try:
+            return self._by_id[value]
+        except KeyError as exc:
+            raise UnknownStageError(
+                f"runbook {self.runbook_id!r} has no stage {value!r}"
+            ) from exc
+
+    @property
+    def gated_stages(self) -> frozenset[Stage]:
+        """The stages that need upstream approval before they may run."""
+        return frozenset(s for s in self.stages if s.gated)
+
+    @property
+    def irreversible_stages(self) -> frozenset[Stage]:
+        """The stages whose issued operations must never be re-issued."""
+        return frozenset(s for s in self.stages if s.irreversible)

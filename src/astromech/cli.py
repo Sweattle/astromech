@@ -1,0 +1,1212 @@
+"""The `astromech` command line: how a pipeline (or an operator) drives a runbook.
+
+Commands:
+
+- ``astromech plan``     list a runbook's stages; with ``--run-id``, where that run is.
+- ``astromech run``      run or resume a run (safe to repeat with the same run id).
+- ``astromech status``   report a run's state, one line per stage.
+- ``astromech approve``  record who approved a gated stage (``--by``) and where the
+  evidence is (``--evidence``); then ``run`` again.
+- ``astromech reopen``   operator escape: put a stuck or failed stage back to "not
+  started" so the next ``run`` tries it again.
+- ``astromech repin``    approver escape: accept that the runbook's code changed
+  since a run began (``--by``, ``--reason``), so the next ``run`` continues on
+  the new code.
+- ``astromech audit``    print a run's audit trail and check its hash chain
+  (exit 0 intact, 1 broken or incomplete).
+
+A run is pinned to the fingerprint of its runbook's code when it starts. If the
+code has changed since, ``run``, ``approve`` and ``reopen`` do nothing and exit
+5; ``status`` and ``plan`` still work and say so. ``repin`` is written to the
+approvals table, so the identity that runs runbooks cannot accept its own change.
+
+Approvals go to their own table (``--approvals-table astromechapprovals``) so the
+identity that runs runbooks can be given read-only access to it: only the
+identity that approves can write an approval.
+
+The audit trail goes to its own Azure Table by default (``--audit-store table``,
+``--audit-table astromechaudit``). ``--audit-store blob`` writes it write-once to
+append blobs in a container under an immutability policy (``--audit-container``,
+``--blob-endpoint``); ``--audit-store file`` writes a local JSON-lines file.
+
+Exit codes (the same ones `RunOutcome.exit_code` defines):
+
+====  ====================================================================
+0     done (or, for approve / reopen / plan, the command did what it said)
+1     failed
+2     waiting for approval
+3     needs a look (outcome unknown, or the worker stopped part way)
+4     busy (another worker holds the resource's lease; nothing was done)
+5     runbook changed since the run began (nothing was done; see ``repin``)
+64    bad request (unknown runbook, run or stage, missing settings, ...)
+====  ====================================================================
+
+Output: plain text on stdout. Inside Azure DevOps (``TF_BUILD=True``) it also
+writes logging commands: errors and warnings show up on the run summary, and the
+step gets output variables ``outcome``, ``exitCode``, ``stage`` and ``runId``.
+``--result-file`` writes the full result as JSON; ``--json`` prints only that JSON.
+
+Settings can come from flags or environment variables (``ASTROMECH_*``), so a
+pipeline can set them once. See ``README.md`` for a sample pipeline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import logging
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import IO, TYPE_CHECKING, Any
+
+from . import __version__
+from .approvals import Approval, ApprovalLog, Repin
+from .audit import (
+    AuditEmitter,
+    AuditReader,
+    AuditWriteError,
+    JsonLinesAuditSink,
+    StoredAuditRecord,
+    verify_chain,
+)
+from .clock import Clock, SystemClock
+from .ledger import LedgerError, OperationLedger
+from .locking import FencedLock, LockConflictError, LockStore
+from .models import OperationState, Stage, UnknownStageError
+from .runner import RunOutcome, Runbook, Runner
+from .runs import (
+    RunError,
+    RunLog,
+    RunMismatchError,
+    RunRecord,
+    RunState,
+)
+from .versioning import changed_sources, describe_change, describe_version
+
+if TYPE_CHECKING:
+    from .blobaudit import AppendBlobAuditSink
+
+EXIT_USAGE = 64
+EXIT_RUNBOOK_CHANGED = RunOutcome.RUNBOOK_CHANGED.exit_code
+
+_log = logging.getLogger(__name__)
+
+_RUN_STATE_CODES: Mapping[RunState, tuple[str, int]] = {
+    RunState.SUCCEEDED: (RunOutcome.SUCCEEDED.value, 0),
+    RunState.FAILED: (RunOutcome.FAILED.value, 1),
+    RunState.WAITING_FOR_APPROVAL: (RunOutcome.WAITING_FOR_APPROVAL.value, 2),
+    RunState.INDETERMINATE: (RunOutcome.INDETERMINATE.value, 3),
+}
+
+
+class UsageError(Exception):
+    """A bad request: reported plainly, exit code 64."""
+
+
+# --------------------------------------------------------------------------- #
+# The stores the commands work on
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Services:
+    """Everything a command needs to read or drive runs."""
+
+    lock_store: LockStore
+    ledger: OperationLedger
+    runs: RunLog
+    approvals: ApprovalLog
+    audit: AuditEmitter
+    clock: Clock
+    workload_identity: str
+    # Create what a command writes: ensure_storage(approvals=False) for run and
+    # reopen (state + audit), ensure_storage(approvals=True) for approve.
+    ensure_storage: Callable[..., None] = field(default=lambda **_: None)
+    audit_reader: AuditReader | None = None
+
+    @property
+    def lock(self) -> FencedLock:
+        return FencedLock(self.lock_store, self.clock)
+
+    def lease_held(self, resource_id: str) -> bool:
+        """True if some worker holds a live lease on `resource_id` right now."""
+        current = self.lock_store.read(resource_id)
+        return current is not None and current[1] > self.clock.now()
+
+
+ServicesFactory = Callable[[argparse.Namespace, Mapping[str, str]], Services]
+
+
+def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Services:
+    """Real services over Azure Tables: lock, ledger and run rows share one table;
+    approvals have their own, and so does the audit trail (unless
+    ``--audit-store file`` or ``blob``)."""
+    from azure.core.exceptions import HttpResponseError, ResourceExistsError
+    from azure.data.tables import TableClient
+
+    from .identity import azure_pipelines_credential, managed_identity_credential
+    from .tablestore import (
+        AzureDataTablesBackend,
+        AzureTableApprovalStore,
+        AzureTableAuditSink,
+        AzureTableLedgerStore,
+        AzureTableLockStore,
+        AzureTableRunStore,
+    )
+
+    make_client: Callable[[str], TableClient]
+    credential: Any = None
+    conn: str | None = None
+    if args.table_connection_string:
+        conn = args.table_connection_string
+
+        def make_client(name: str) -> TableClient:
+            return TableClient.from_connection_string(
+                args.table_connection_string, table_name=name)
+
+        identity = args.workload_identity or "connection-string"
+    elif args.table_endpoint:
+        if args.credential == "azure-pipelines":
+            try:
+                credential = azure_pipelines_credential(environ)
+            except ValueError as exc:
+                raise UsageError(str(exc)) from exc
+            default_identity = environ.get("AZURESUBSCRIPTION_CLIENT_ID", "")
+        else:
+            credential = managed_identity_credential(client_id=args.client_id)
+            default_identity = args.client_id or "managed-identity"
+        endpoint = args.table_endpoint
+
+        def make_client(name: str) -> TableClient:
+            return TableClient(endpoint=endpoint, table_name=name, credential=credential)
+
+        identity = args.workload_identity or default_identity
+    else:
+        raise UsageError(
+            "say where the state lives: --table-endpoint (or ASTROMECH_TABLE_ENDPOINT), "
+            "or --table-connection-string for a local emulator"
+        )
+
+    names = [args.table_name.lower(), args.approvals_table.lower()]
+    if args.audit_store == "table":
+        names.append(args.audit_table.lower())
+    if len(set(names)) != len(names):
+        raise UsageError(
+            "state, approvals and audit each need a table of their own: "
+            "--table-name, --approvals-table and --audit-table must all differ"
+        )
+    client = make_client(args.table_name)
+    approvals_client = make_client(args.approvals_table)
+    tables = [client]
+    blob_sink: AppendBlobAuditSink | None = None
+    sink: AzureTableAuditSink | AppendBlobAuditSink | JsonLinesAuditSink
+    if args.audit_store == "file":
+        sink = JsonLinesAuditSink(args.audit_file)
+    elif args.audit_store == "blob":
+        blob_sink = sink = _blob_sink(args, conn, credential)
+    else:
+        audit_client = make_client(args.audit_table)
+        tables.append(audit_client)
+        sink = AzureTableAuditSink(AzureDataTablesBackend(audit_client))
+
+    def ensure_storage(*, approvals: bool = False) -> None:
+        # Running needs the state table, approving needs the approvals table;
+        # each identity creates only what it writes. A 403 means the identity
+        # has a grant on the table itself, not on the account: the table must
+        # then exist already (create it once at setup), so carry on.
+        wanted = [*tables[1:], approvals_client] if approvals else tables
+        for table in wanted:
+            try:
+                table.create_table()
+            except ResourceExistsError:
+                pass
+            except HttpResponseError as exc:
+                if exc.status_code != 403:
+                    raise
+        if blob_sink is not None:
+            blob_sink.ensure_container()
+            try:
+                blob_sink.check_ready()
+            except AuditWriteError as exc:
+                raise UsageError(str(exc)) from exc
+
+    backend = AzureDataTablesBackend(client)
+    clock = SystemClock()
+    return Services(
+        lock_store=AzureTableLockStore(backend),
+        ledger=OperationLedger(AzureTableLedgerStore(backend), clock),
+        runs=RunLog(AzureTableRunStore(backend), clock),
+        approvals=ApprovalLog(
+            AzureTableApprovalStore(AzureDataTablesBackend(approvals_client)), clock),
+        audit=AuditEmitter(sink, clock),
+        clock=clock,
+        workload_identity=identity,
+        ensure_storage=ensure_storage,
+        audit_reader=sink,
+    )
+
+
+def _blob_sink(
+    args: argparse.Namespace, conn: str | None, credential: Any
+) -> AppendBlobAuditSink:
+    from azure.storage.blob import BlobServiceClient
+
+    from .blobaudit import AppendBlobAuditSink, AzureAppendBlobBackend
+
+    if conn is not None:
+        service = BlobServiceClient.from_connection_string(conn)
+    else:
+        endpoint = args.blob_endpoint or _blob_endpoint_from(args.table_endpoint)
+        if not endpoint:
+            raise UsageError(
+                "say where the audit blobs live: --blob-endpoint "
+                "(or ASTROMECH_BLOB_ENDPOINT), https://<account>.blob.core.windows.net"
+            )
+        service = BlobServiceClient(account_url=endpoint, credential=credential)
+    container = service.get_container_client(args.audit_container)
+    return AppendBlobAuditSink(
+        AzureAppendBlobBackend(container),
+        require_immutable=not args.audit_allow_mutable,
+    )
+
+
+def _blob_endpoint_from(table_endpoint: str | None) -> str | None:
+    """The same account's blob endpoint, for the usual public-cloud host names."""
+    if table_endpoint and ".table." in table_endpoint:
+        return table_endpoint.replace(".table.", ".blob.", 1)
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Output
+# --------------------------------------------------------------------------- #
+
+
+def _escape_data(text: str) -> str:
+    return text.replace("%", "%AZP25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(text: str) -> str:
+    return _escape_data(text).replace(";", "%3B").replace("]", "%5D")
+
+
+class Output:
+    """Writes human lines, plus Azure DevOps logging commands when enabled."""
+
+    def __init__(self, stream: IO[str], *, azure_devops: bool, quiet: bool) -> None:
+        self._stream = stream
+        self._ado = azure_devops
+        self._quiet = quiet  # --json: nothing but the JSON document
+
+    def line(self, text: str = "") -> None:
+        if not self._quiet:
+            print(text, file=self._stream)
+
+    def group(self, title: str) -> None:
+        if self._ado and not self._quiet:
+            print(f"##[group]{title}", file=self._stream)
+        else:
+            self.line(title)
+
+    def end_group(self) -> None:
+        if self._ado and not self._quiet:
+            print("##[endgroup]", file=self._stream)
+
+    def issue(self, kind: str, text: str) -> None:
+        if self._quiet:
+            return
+        if self._ado:
+            print(f"##vso[task.logissue type={kind}]{_escape_data(text)}",
+                  file=self._stream)
+        else:
+            print(f"{kind.upper()}: {text}", file=self._stream)
+
+    def variable(self, name: str, value: str) -> None:
+        if self._ado and not self._quiet:
+            print(
+                f"##vso[task.setvariable variable={_escape_property(name)};"
+                f"isOutput=true]{_escape_data(value)}",
+                file=self._stream,
+            )
+
+    def document(self, payload: Mapping[str, Any]) -> None:
+        print(json.dumps(payload, indent=2, sort_keys=True), file=self._stream)
+
+
+# --------------------------------------------------------------------------- #
+# Loading a runbook
+# --------------------------------------------------------------------------- #
+
+
+def load_runbook(spec: str) -> Runbook:
+    """Import ``package.module:name``. `name` is a `Runbook`, or a function with
+    no arguments that returns one. The current directory is searched first."""
+    if not spec:
+        raise UsageError("say which runbook: --runbook package.module:name "
+                         "(or ASTROMECH_RUNBOOK)")
+    module_name, sep, attr = spec.partition(":")
+    if not sep or not module_name or not attr:
+        raise UsageError(f"--runbook must look like package.module:name, got {spec!r}")
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise UsageError(f"cannot import runbook module {module_name!r}: {exc}") from exc
+    try:
+        target = getattr(module, attr)
+    except AttributeError as exc:
+        raise UsageError(f"module {module_name!r} has no {attr!r}") from exc
+    if not isinstance(target, Runbook) and callable(target):
+        target = target()
+    if not isinstance(target, Runbook):
+        raise UsageError(f"{spec!r} is not an astromech Runbook")
+    try:
+        target.add_sources(module)  # the named module is part of the runbook
+    except RuntimeError:
+        pass  # this process already fingerprinted it
+    try:
+        target.version
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"cannot fingerprint runbook {spec!r}: {exc}") from exc
+    return target
+
+
+# --------------------------------------------------------------------------- #
+# The runbook version pin
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class _Pin:
+    """How a run's pin compares with the runbook as it is now.
+
+    `state` is ``ok``, ``unpinned`` (a run from before pins; the next run sets
+    it), ``accepted`` (changed, and an approver's repin is waiting for the next
+    run) or ``changed`` (changed, nothing accepts it).
+    """
+
+    state: str
+    message: str | None
+    payload: dict[str, Any]
+
+
+def _pin(svc: Services, run: RunRecord, runbook: Runbook) -> _Pin:
+    current = runbook.version
+    pinned = run.runbook_version
+    message: str | None = None
+    if pinned is None:
+        state = "unpinned"
+    elif pinned == current.fingerprint:
+        state = "ok"
+    else:
+        accepted = svc.approvals.find_repin(
+            run.runbook_id, run.run_id, pinned, current.fingerprint)
+        if accepted is not None:
+            state = "accepted"
+            message = (
+                f"the runbook changed since run {run.run_id} began, and "
+                f"{accepted.approved_by} accepted the change ({accepted.reason}); "
+                "the next run continues on the new code"
+            )
+        else:
+            state = "changed"
+            message = describe_change(
+                runbook_id=run.runbook_id, run_id=run.run_id,
+                pinned_fingerprint=pinned, pinned_label=run.runbook_label,
+                pinned_sources=run.runbook_sources, current=current,
+            )
+    return _Pin(state, message, {
+        "state": state,
+        "pinned": pinned,
+        "pinned_label": run.runbook_label,
+        "current": current.fingerprint,
+        "current_label": current.label,
+    })
+
+
+def _note_pin(out: Output, run: RunRecord, pin: _Pin) -> None:
+    """For the read-only commands: say so if the runbook is not the run's code."""
+    if pin.message is None or run.state is RunState.SUCCEEDED:
+        return
+    if pin.state == "changed":
+        out.issue("warning", pin.message.replace("Nothing was done. ", ""))
+    else:
+        out.line(pin.message[0].upper() + pin.message[1:] + ".")
+
+
+def _refuse_changed(
+    out: Output, command: str, run: RunRecord, pin: _Pin, stage: str | None
+) -> _Result:
+    """For approve and reopen: do nothing on a run whose runbook changed."""
+    message = pin.message or "the runbook changed since the run began"
+    out.issue("error", message)
+    return _Result(EXIT_RUNBOOK_CHANGED, {
+        "command": command, "runbook_id": run.runbook_id, "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "outcome": RunOutcome.RUNBOOK_CHANGED.value, "stage": stage,
+        "message": message, "runbook_version": pin.payload,
+    })
+
+
+# --------------------------------------------------------------------------- #
+# Building the result
+# --------------------------------------------------------------------------- #
+
+
+def _stage_rows(
+    runbook: Runbook, run: RunRecord | None, svc: Services | None
+) -> list[dict[str, Any]]:
+    approvals: Mapping[str, Approval] = {}
+    if run is not None and svc is not None:
+        approvals = svc.approvals.get(run.runbook_id, run.run_id)
+    rows: list[dict[str, Any]] = []
+    for stage in runbook.definition:
+        row: dict[str, Any] = {
+            "id": stage.value,
+            "reversibility": stage.reversibility.value,
+            "gated": stage.gated,
+        }
+        if run is not None and svc is not None:
+            record = svc.ledger.lookup(run.runbook_id, run.run_id, stage, run.resource_id)
+            row["state"] = record.state.value if record else "not-started"
+            row["last_error"] = record.last_error if record else None
+            row["post_condition"] = record.post_condition if record else None
+            approval = approvals.get(stage.value)
+            row["approved_by"] = approval.approved_by if approval else None
+            row["approval_reference"] = approval.reference if approval else None
+        rows.append(row)
+    return rows
+
+
+def _run_row(run: RunRecord, svc: Services) -> dict[str, Any]:
+    approvals = svc.approvals.get(run.runbook_id, run.run_id)
+    return {
+        "runbook_id": run.runbook_id,
+        "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "started_by": run.started_by,
+        "state": run.state.value,
+        "current_stage": run.current_stage,
+        "last_error": run.last_error,
+        "inputs": dict(run.inputs),
+        "runbook_version": run.runbook_version,
+        "runbook_label": run.runbook_label,
+        "approvals": {
+            stage: {
+                "approved_by": a.approved_by,
+                "reference": a.reference,
+                "approved_at": a.approved_at.isoformat() if a.approved_at else None,
+            }
+            for stage, a in approvals.items()
+        },
+        "updated_at": run.updated_at.isoformat() if run.updated_at else None,
+    }
+
+
+def _stage_glyph(row: Mapping[str, Any]) -> str:
+    return {
+        "completed": "done",
+        "failed": "FAILED",
+        "in-progress": "in progress",
+        "intended": "about to start",
+        "not-started": "not started",
+    }.get(str(row.get("state")), str(row.get("state")))
+
+
+def _print_stages(out: Output, rows: Sequence[Mapping[str, Any]]) -> None:
+    for number, row in enumerate(rows, start=1):
+        flags = [str(row["reversibility"])]
+        if row["gated"]:
+            flags.append("needs approval")
+        line = f"  {number}. {row['id']} ({', '.join(flags)})"
+        if "state" in row:
+            line += f": {_stage_glyph(row)}"
+            if row.get("approved_by"):
+                line += f", approved by {row['approved_by']}"
+            if row.get("last_error"):
+                line += f" [{row['last_error']}]"
+        out.line(line)
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class _Result:
+    exit_code: int
+    payload: dict[str, Any]
+
+
+def _finish(out: Output, args: argparse.Namespace, result: _Result) -> int:
+    payload = result.payload
+    payload["exit_code"] = result.exit_code
+    out.variable("outcome", str(payload.get("outcome", "")))
+    out.variable("exitCode", str(result.exit_code))
+    out.variable("stage", str(payload.get("stage") or ""))
+    out.variable("runId", str(payload.get("run_id") or ""))
+    if args.result_file:
+        with open(args.result_file, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+    if args.json:
+        out.document(payload)
+    return result.exit_code
+
+
+def _require_run(services: Services, runbook: Runbook, run_id: str) -> RunRecord:
+    run = services.runs.get(runbook.runbook_id, run_id)
+    if run is None:
+        raise UsageError(f"no run {run_id!r} of runbook {runbook.runbook_id!r}")
+    return run
+
+
+def _parse_inputs(args: argparse.Namespace) -> dict[str, str]:
+    inputs: dict[str, str] = {}
+    if args.inputs_file:
+        try:
+            with open(args.inputs_file, encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError) as exc:
+            raise UsageError(f"cannot read --inputs-file: {exc}") from exc
+        if not isinstance(raw, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+        ):
+            raise UsageError("--inputs-file must hold a JSON object of string values")
+        inputs.update(raw)
+    for item in args.input or ():
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise UsageError(f"--input must look like key=value, got {item!r}")
+        inputs[key] = value
+    return inputs
+
+
+def cmd_plan(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    payload: dict[str, Any] = {
+        "command": "plan", "runbook_id": runbook.runbook_id, "outcome": "plan",
+    }
+    run: RunRecord | None = None
+    svc: Services | None = None
+    if args.run_id:
+        svc = services()
+        run = _require_run(svc, runbook, args.run_id)
+        payload["run_id"] = run.run_id
+        payload["run"] = _run_row(run, svc)
+    rows = _stage_rows(runbook, run, svc)
+    payload["stages"] = rows
+    if run is not None:
+        upcoming = next((r for r in rows if r["state"] != "completed"), None)
+        payload["stage"] = upcoming["id"] if upcoming else None
+        out.line(f"Runbook {runbook.runbook_id}, run {run.run_id} on {run.resource_id}:")
+    else:
+        version = runbook.version
+        payload["runbook_version"] = {
+            "current": version.fingerprint, "current_label": version.label,
+        }
+        out.line(f"Runbook {runbook.runbook_id}: {len(rows)} stage(s), in order:")
+    _print_stages(out, rows)
+    gated = [r["id"] for r in rows if r["gated"]]
+    if gated and run is None:
+        out.line(f"A run stops before {', '.join(gated)} until it is approved.")
+    if run is not None and svc is not None:
+        pin = _pin(svc, run, runbook)
+        payload["runbook_version"] = pin.payload
+        _note_pin(out, run, pin)
+    else:
+        version = runbook.version
+        out.line("Runbook version: "
+                 f"{describe_version(version.fingerprint, version.label)}")
+    return _Result(0, payload)
+
+
+def cmd_run(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    if not args.run_id:
+        raise UsageError("say which run: --run-id (defaults to BUILD_BUILDID in a pipeline)")
+    if not args.resource:
+        raise UsageError("say what the run acts on: --resource (or ASTROMECH_RESOURCE)")
+    inputs = _parse_inputs(args)
+    svc = services()
+    svc.ensure_storage()
+    runner = Runner(
+        lock=svc.lock, ledger=svc.ledger, runs=svc.runs, approvals=svc.approvals,
+        audit=svc.audit, audit_reader=svc.audit_reader,
+        clock=svc.clock, workload_identity=svc.workload_identity,
+        lease_ttl=timedelta(seconds=args.lease_ttl),
+    )
+    try:
+        result = runner.run(
+            runbook, run_id=args.run_id, resource_id=args.resource,
+            started_by=args.started_by, inputs=inputs,
+        )
+    except RunMismatchError as exc:
+        raise UsageError(str(exc)) from exc
+
+    payload: dict[str, Any] = {
+        "command": "run",
+        "runbook_id": runbook.runbook_id,
+        "run_id": args.run_id,
+        "resource_id": args.resource,
+        "outcome": result.outcome.value,
+        "stage": result.stage,
+        "message": result.message,
+        "run": _run_row(result.run, svc) if result.run else None,
+        "stages": _stage_rows(runbook, result.run, svc),
+    }
+    if result.run is not None:
+        payload["runbook_version"] = _pin(svc, result.run, runbook).payload
+    out.group(f"Run {args.run_id} of {runbook.runbook_id}: {result.outcome.value}")
+    _print_stages(out, payload["stages"])
+    out.end_group()
+    _report_outcome(out, result.outcome, result.stage, result.message, args.run_id)
+    code = result.outcome.exit_code
+    if result.outcome is RunOutcome.WAITING_FOR_APPROVAL and args.wait_ok:
+        code = 0
+    return _Result(code, payload)
+
+
+def _report_outcome(
+    out: Output, outcome: RunOutcome, stage: str | None, message: str | None,
+    run_id: str,
+) -> None:
+    at = f" at stage {stage}" if stage else ""
+    if outcome is RunOutcome.SUCCEEDED:
+        out.line(f"Run {run_id} is done.")
+    elif outcome is RunOutcome.WAITING_FOR_APPROVAL:
+        out.issue("warning", f"Run {run_id} is waiting for approval{at}. "
+                  f"Approve it with: astromech approve --run-id {run_id} --stage {stage}")
+    elif outcome is RunOutcome.BUSY:
+        out.issue("warning", f"Run {run_id} did nothing: {message or 'resource busy'}")
+    elif outcome is RunOutcome.RUNBOOK_CHANGED:
+        out.issue("error", f"Run {run_id} did nothing: "
+                  f"{message or 'the runbook changed since the run began'}")
+    elif outcome is RunOutcome.FAILED:
+        out.issue("error", f"Run {run_id} failed{at}: {message or 'no reason recorded'}")
+    else:
+        out.issue("error", f"Run {run_id} needs a look{at}: "
+                  f"{message or 'no reason recorded'}")
+
+
+def cmd_status(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    svc = services()
+    run = _require_run(svc, runbook, args.run_id)
+    message = run.last_error
+    if run.state is RunState.RUNNING:
+        if svc.lease_held(run.resource_id):
+            outcome, code = RunOutcome.BUSY.value, 4
+            message = "a worker is running it now"
+        else:
+            outcome, code = RunOutcome.INDETERMINATE.value, 3
+            message = ("the run is marked running but no worker holds the lease: the "
+                       "worker probably stopped part way. Re-run the same run id to "
+                       "resume it")
+    else:
+        outcome, code = _RUN_STATE_CODES[run.state]
+    rows = _stage_rows(runbook, run, svc)
+    pin = _pin(svc, run, runbook)
+    payload: dict[str, Any] = {
+        "command": "status",
+        "runbook_version": pin.payload,
+        "runbook_id": runbook.runbook_id,
+        "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "outcome": outcome,
+        "stage": run.current_stage,
+        "message": message,
+        "run": _run_row(run, svc),
+        "stages": rows,
+    }
+    out.line(f"Run {run.run_id} of {runbook.runbook_id} on {run.resource_id}: {outcome}")
+    _print_stages(out, rows)
+    if message:
+        out.issue("error" if code in (1, 3) else "warning", message)
+    _note_pin(out, run, pin)
+    return _Result(code, payload)
+
+
+def cmd_approve(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    """Record who approved a gated stage. Astromech takes the caller's word for
+    `--by`: the guarantee is that only an identity allowed to write approvals can
+    call this. `--evidence` points at the caller's own record of the approval."""
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    if not args.approved_by or not args.approved_by.strip():
+        raise UsageError("say who approved: --by")
+    svc = services()
+    svc.ensure_storage(approvals=True)
+    run = _require_run(svc, runbook, args.run_id)
+    # An approval is for the code the approver saw. If the runbook has changed
+    # since the run began, that is not this code.
+    pin = _pin(svc, run, runbook)
+    if pin.state == "changed":
+        return _refuse_changed(out, "approve", run, pin, args.stage)
+    try:
+        stage = runbook.definition.stage(args.stage)
+        recorded = svc.approvals.record(
+            runbook.definition, args.run_id,
+            Approval(stage.value, approved_by=args.approved_by.strip(),
+                     reference=args.evidence or ""),
+        )
+    except (UnknownStageError, ValueError) as exc:
+        raise UsageError(str(exc)) from exc
+    approval = recorded.approval
+    payload: dict[str, Any] = {
+        "command": "approve",
+        "runbook_id": runbook.runbook_id,
+        "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "outcome": "approved" if recorded.created else "already-approved",
+        "stage": stage.value,
+        "approved_by": approval.approved_by,
+        "evidence": approval.reference,
+    }
+    if not recorded.created:
+        out.line(f"Stage {stage.value} of run {run.run_id} was already approved by "
+                 f"{approval.approved_by}; that approval stands. Run it again to "
+                 "continue.")
+        return _Result(0, payload)
+    # If this write fails the approval still stands, and the next `run` writes
+    # the missing audit record before it goes on.
+    _audit(svc, run, stage, "approval-recorded", human=approval.approved_by,
+           approval_ref=approval.reference)
+    out.line(f"Stage {stage.value} of run {run.run_id} approved by "
+             f"{approval.approved_by}. Run it again to continue.")
+    payload["run"] = _run_row(run, svc)
+    return _Result(0, payload)
+
+
+def cmd_reopen(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    if not args.reason:
+        raise UsageError("say why: --reason (it goes in the audit trail)")
+    if not args.by:
+        raise UsageError("say who is reopening it: --by")
+    svc = services()
+    svc.ensure_storage()
+    run = _require_run(svc, runbook, args.run_id)
+    pin = _pin(svc, run, runbook)
+    if pin.state == "changed":
+        return _refuse_changed(out, "reopen", run, pin, args.stage)
+    try:
+        stage = runbook.definition.stage(args.stage)
+    except UnknownStageError as exc:
+        raise UsageError(str(exc)) from exc
+    record = svc.ledger.lookup(run.runbook_id, run.run_id, stage, run.resource_id)
+    if record is None or record.state not in (
+        OperationState.IN_PROGRESS, OperationState.FAILED
+    ):
+        state = record.state.value if record else "not started"
+        raise UsageError(f"stage {stage.value} is {state}; only a stage that is in "
+                         "progress or failed can be reopened")
+    if stage.irreversible and not args.confirm_irreversible:
+        raise UsageError(
+            f"stage {stage.value} is {stage.reversibility.value}: reopening it lets "
+            "the next run do it again. Check the resource first, then repeat with "
+            "--confirm-irreversible"
+        )
+    try:
+        lease = svc.lock.acquire(run.resource_id, timedelta(seconds=args.lease_ttl))
+    except LockConflictError as exc:
+        out.issue("warning", f"Nothing reopened: {exc}")
+        return _Result(4, {
+            "command": "reopen", "runbook_id": runbook.runbook_id,
+            "run_id": run.run_id, "outcome": RunOutcome.BUSY.value,
+            "stage": stage.value, "message": str(exc),
+        })
+    try:
+        reason = f"reopened by {args.by}: {args.reason}"
+        reopened = svc.ledger.reopen(record, fencing_token=lease.token, reason=reason)
+        note = (f"stage {stage.value} was reopened by {args.by} ({args.reason}); "
+                "run the same run id again to continue")
+        run = svc.runs.set_state(
+            run.runbook_id, run.run_id, fencing_token=lease.token,
+            state=RunState.INDETERMINATE, current_stage=stage.value, last_error=note,
+        )
+        _audit(svc, run, stage, "stage-reopened", human=args.by,
+               fencing_token=lease.token, before_state=record.state.value,
+               after_state=reason, ledger_ref=reopened.key)
+    finally:
+        try:
+            svc.lock.release(lease)
+        except Exception:  # the lease simply runs out; never mask the real result
+            _log.warning("could not release the lease on %s", run.resource_id)
+    out.line(f"Stage {stage.value} of run {run.run_id} reopened. Run it again to continue.")
+    return _Result(0, {
+        "command": "reopen",
+        "runbook_id": runbook.runbook_id,
+        "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "outcome": "reopened",
+        "stage": stage.value,
+        "run": _run_row(run, svc),
+        "stages": _stage_rows(runbook, run, svc),
+    })
+
+
+def cmd_repin(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    """Accept that the runbook's code changed since a run began. Like `approve`,
+    this writes only to the approvals table and the audit trail; the next `run`
+    moves the pin. It accepts exactly one change: from the code the run is
+    pinned to, to the code this command was run with."""
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    if not args.approved_by or not args.approved_by.strip():
+        raise UsageError("say who accepts the change: --by")
+    if not args.reason or not args.reason.strip():
+        raise UsageError("say why: --reason (it goes in the audit trail)")
+    svc = services()
+    svc.ensure_storage(approvals=True)
+    run = _require_run(svc, runbook, args.run_id)
+    current = runbook.version
+    pinned = run.runbook_version
+    payload: dict[str, Any] = {
+        "command": "repin",
+        "runbook_id": runbook.runbook_id,
+        "run_id": run.run_id,
+        "resource_id": run.resource_id,
+        "stage": run.current_stage,
+    }
+    if run.state is RunState.SUCCEEDED:
+        raise UsageError(f"run {run.run_id} is finished; there is nothing to continue")
+    if pinned is None:
+        raise UsageError(
+            f"run {run.run_id} has no runbook version yet (it began before "
+            "versions were recorded); run it again and it takes this one")
+    if pinned == current.fingerprint:
+        out.line(f"Run {run.run_id} began with this code; there is nothing to accept.")
+        payload["outcome"] = "not-needed"
+        payload["runbook_version"] = _pin(svc, run, runbook).payload
+        return _Result(0, payload)
+    try:
+        recorded = svc.approvals.record_repin(
+            run.runbook_id, run.run_id,
+            Repin(pinned, current.fingerprint, approved_by=args.approved_by.strip(),
+                  reason=args.reason.strip()),
+        )
+    except ValueError as exc:
+        raise UsageError(str(exc)) from exc
+    repin = recorded.repin
+    payload.update({
+        "outcome": "repinned" if recorded.created else "already-repinned",
+        "approved_by": repin.approved_by,
+        "reason": repin.reason,
+        "changes": changed_sources(run.runbook_sources, current),
+        "runbook_version": _pin(svc, run, runbook).payload,
+    })
+    before = describe_version(pinned, run.runbook_label)
+    after = describe_version(current.fingerprint, current.label)
+    if not recorded.created:
+        out.line(f"The change from {before} to {after} was already accepted for run "
+                 f"{run.run_id} by {repin.approved_by}; that stands. Run it again "
+                 "to continue.")
+        return _Result(0, payload)
+    # If this write fails the repin still stands, and the next `run` writes the
+    # missing audit record before it goes on.
+    _audit(svc, run, None, "runbook-repin-recorded", human=repin.approved_by,
+           approval_ref=repin.reason, before_state=pinned,
+           after_state=current.fingerprint, ledger_ref=f"{run.key}|{repin.key}")
+    out.line(f"Run {run.run_id} may continue on the changed runbook ({before} to "
+             f"{after}), accepted by {repin.approved_by}.")
+    for change in payload["changes"]:
+        out.line(f"  {change}")
+    out.line("Run it again to continue.")
+    return _Result(0, payload)
+
+
+def _audit_line(row: StoredAuditRecord) -> str:
+    p = row.payload
+    who = p.get("human_identity") or p.get("workload_identity") or "?"
+    stage = f" [{p['stage']}]" if p.get("stage") else ""
+    return f"  {row.sequence}. {p.get('emitted_at', '?')} {p.get('action', '?')}{stage} by {who}"
+
+
+def cmd_audit(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    svc = services()
+    if svc.audit_reader is None:
+        raise UsageError("this audit store cannot be read back")
+    rows = svc.audit_reader.read_run(runbook.runbook_id, args.run_id)
+    report = verify_chain(rows, runbook_id=runbook.runbook_id, run_id=args.run_id)
+    payload: dict[str, Any] = {
+        "command": "audit",
+        "runbook_id": runbook.runbook_id,
+        "run_id": args.run_id,
+        "outcome": "intact" if report.ok and report.count else (
+            "empty" if not report.count else "broken"),
+        "count": report.count,
+        "head_hash": report.head_hash,
+        "gaps": list(report.gaps),
+        "problems": list(report.problems),
+        "records": [dict(r.payload, prev_hash=r.prev_hash, hash=r.record_hash)
+                    for r in rows],
+    }
+    if not report.count:
+        out.issue("warning", f"No audit records for run {args.run_id} of "
+                  f"{runbook.runbook_id}.")
+        return _Result(1, payload)
+    out.line(f"Audit trail for run {args.run_id} of {runbook.runbook_id}: "
+             f"{report.count} record(s)")
+    for row in rows:
+        out.line(_audit_line(row))
+    if report.ok:
+        out.line(f"Hash chain intact. Last hash: {report.head_hash}")
+        out.variable("auditHeadHash", report.head_hash or "")
+        return _Result(0, payload)
+    if report.gaps:
+        out.issue("error", "Missing sequence numbers: "
+                  + ", ".join(str(g) for g in report.gaps))
+    for problem in report.problems:
+        out.issue("error", problem)
+    return _Result(1, payload)
+
+
+def _audit(
+    svc: Services, run: RunRecord, stage: Stage | None, action: str, *, human: str,
+    approval_ref: str = "", fencing_token: int | None = None,
+    before_state: str | None = None, after_state: str | None = None,
+    ledger_ref: str | None = None,
+) -> None:
+    svc.audit.emit(
+        runbook_id=run.runbook_id, run_id=run.run_id, stage=stage, action=action,
+        request_claims=json.dumps(
+            {"resource_id": run.resource_id, "inputs": dict(run.inputs),
+             "runbook_version": run.runbook_version,
+             "astromech_version": __version__},
+            sort_keys=True,
+        ),
+        human_identity=human, workload_identity=svc.workload_identity,
+        approval_ref=approval_ref,
+        fencing_token=run.fencing_token if fencing_token is None else fencing_token,
+        before_state=before_state, after_state=after_state, rpo_snapshot=None,
+        artifact_digests=(), native_exit_codes=(),
+        ledger_ref=ledger_ref or run.key,
+    )
+
+
+_COMMANDS = {
+    "plan": cmd_plan,
+    "run": cmd_run,
+    "status": cmd_status,
+    "approve": cmd_approve,
+    "reopen": cmd_reopen,
+    "repin": cmd_repin,
+    "audit": cmd_audit,
+}
+
+
+# --------------------------------------------------------------------------- #
+# Argument parsing
+# --------------------------------------------------------------------------- #
+
+
+def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
+    env = environ.get
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--runbook", default=env("ASTROMECH_RUNBOOK", ""),
+                        help="package.module:name of the Runbook [ASTROMECH_RUNBOOK]")
+    common.add_argument("--run-id", default=env("ASTROMECH_RUN_ID") or env("BUILD_BUILDID"),
+                        help="the run to act on [ASTROMECH_RUN_ID, then BUILD_BUILDID]")
+    common.add_argument("--table-endpoint", default=env("ASTROMECH_TABLE_ENDPOINT"),
+                        help="https://<account>.table.core.windows.net [ASTROMECH_TABLE_ENDPOINT]")
+    common.add_argument("--table-name", default=env("ASTROMECH_TABLE_NAME", "astromech"),
+                        help="table holding locks, ledger and runs [ASTROMECH_TABLE_NAME]")
+    common.add_argument("--table-connection-string",
+                        default=env("ASTROMECH_TABLE_CONNECTION_STRING"),
+                        help="for a local emulator such as Azurite "
+                             "[ASTROMECH_TABLE_CONNECTION_STRING]")
+    common.add_argument("--credential", choices=("managed-identity", "azure-pipelines"),
+                        default=env("ASTROMECH_CREDENTIAL", "managed-identity"),
+                        help="how to sign in to the table [ASTROMECH_CREDENTIAL]")
+    common.add_argument("--client-id", default=env("ASTROMECH_CLIENT_ID"),
+                        help="user-assigned managed identity client id [ASTROMECH_CLIENT_ID]")
+    common.add_argument("--workload-identity", default=env("ASTROMECH_WORKLOAD_IDENTITY"),
+                        help="name recorded in the audit trail [ASTROMECH_WORKLOAD_IDENTITY]")
+    common.add_argument("--approvals-table",
+                        default=env("ASTROMECH_APPROVALS_TABLE", "astromechapprovals"),
+                        help="table holding approvals, kept apart so the runner's "
+                             "identity can be read-only on it "
+                             "[ASTROMECH_APPROVALS_TABLE]")
+    common.add_argument("--audit-store", choices=("table", "blob", "file"),
+                        default=env("ASTROMECH_AUDIT_STORE", "table"),
+                        help="where the audit trail goes: its own Azure Table "
+                             "(default), write-once append blobs, or a local file "
+                             "[ASTROMECH_AUDIT_STORE]")
+    common.add_argument("--blob-endpoint", default=env("ASTROMECH_BLOB_ENDPOINT"),
+                        help="https://<account>.blob.core.windows.net, with "
+                             "--audit-store blob; defaults to the table endpoint's "
+                             "account [ASTROMECH_BLOB_ENDPOINT]")
+    common.add_argument("--audit-container",
+                        default=env("ASTROMECH_AUDIT_CONTAINER", "astromech-audit"),
+                        help="container under an immutability policy, with "
+                             "--audit-store blob [ASTROMECH_AUDIT_CONTAINER]")
+    common.add_argument("--audit-allow-mutable", action="store_true",
+                        default=env("ASTROMECH_AUDIT_ALLOW_MUTABLE", "").lower() == "true",
+                        help="write to a container with no immutability policy "
+                             "(emulators and trials only) [ASTROMECH_AUDIT_ALLOW_MUTABLE]")
+    common.add_argument("--audit-table",
+                        default=env("ASTROMECH_AUDIT_TABLE", "astromechaudit"),
+                        help="table for the audit trail, separate from --table-name "
+                             "[ASTROMECH_AUDIT_TABLE]")
+    common.add_argument("--audit-file",
+                        default=env("ASTROMECH_AUDIT_FILE", "astromech-audit.jsonl"),
+                        help="JSON-lines file, with --audit-store file "
+                             "[ASTROMECH_AUDIT_FILE]")
+    common.add_argument("--lease-ttl", type=int,
+                        default=int(env("ASTROMECH_LEASE_TTL", "300")),
+                        help="lease length in seconds [ASTROMECH_LEASE_TTL]")
+    common.add_argument("--result-file", default=env("ASTROMECH_RESULT_FILE"),
+                        help="write the result as JSON here [ASTROMECH_RESULT_FILE]")
+    common.add_argument("--json", action="store_true",
+                        help="print only the JSON result")
+    common.add_argument("--log-format", choices=("auto", "plain", "azure-devops"),
+                        default=env("ASTROMECH_LOG_FORMAT", "auto"),
+                        help="azure-devops adds logging commands; auto turns them on "
+                             "when TF_BUILD=True")
+    common.add_argument("-v", "--verbose", action="store_true")
+
+    parser = argparse.ArgumentParser(
+        prog="astromech",
+        description="Run Astromech runbooks. Exit codes: 0 done, 1 failed, "
+                    "2 waiting for approval, 3 needs a look, 4 busy, "
+                    "5 runbook changed since the run began, 64 bad request.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("plan", parents=[common],
+                   help="list the stages; with --run-id, where that run is")
+
+    run = sub.add_parser("run", parents=[common], help="run or resume a run")
+    run.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
+                     help="what the run acts on (one lease per resource) "
+                          "[ASTROMECH_RESOURCE]")
+    run.add_argument("--input", action="append", metavar="KEY=VALUE",
+                     help="a run input; repeat for more")
+    run.add_argument("--inputs-file", help="JSON object of string inputs")
+    run.add_argument("--started-by",
+                     default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
+                     or env("USER") or "astromech-cli",
+                     help="who asked for the run [BUILD_REQUESTEDFOR]")
+    run.add_argument("--wait-ok", action="store_true",
+                     help="exit 0 (not 2) when the run stops at a gate; the "
+                          "'outcome' output still says waiting-for-approval")
+
+    sub.add_parser("status", parents=[common], help="report a run's state")
+
+    approve = sub.add_parser("approve", parents=[common],
+                             help="record who approved a gated stage of a run")
+    approve.add_argument("--stage", required=True)
+    approve.add_argument("--by", dest="approved_by",
+                         help="who approved (required; the caller looks this up, "
+                              "for example from the pipeline's approval record)")
+    approve.add_argument("--evidence", "--reference", dest="evidence", default="",
+                         help="where the approval is recorded (a URL or ticket id)")
+
+    repin = sub.add_parser("repin", parents=[common],
+                           help="accept that the runbook changed since a run began")
+    repin.add_argument("--by", dest="approved_by",
+                       help="who accepts the change (required)")
+    repin.add_argument("--reason", help="why (required; it goes in the audit trail)")
+
+    sub.add_parser("audit", parents=[common],
+                   help="print a run's audit trail and check its hash chain")
+
+    reopen = sub.add_parser("reopen", parents=[common],
+                            help="put a stuck or failed stage back to not started")
+    reopen.add_argument("--stage", required=True)
+    reopen.add_argument("--reason", required=True)
+    reopen.add_argument("--by", default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
+                        or env("USER"))
+    reopen.add_argument("--confirm-irreversible", action="store_true",
+                        help="required to reopen an irreversible stage")
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    services_factory: ServicesFactory | None = None,
+    environ: Mapping[str, str] | None = None,
+    stdout: IO[str] | None = None,
+) -> int:
+    """Entry point. Returns the exit code (see the module docstring)."""
+    environ = os.environ if environ is None else environ
+    stream = sys.stdout if stdout is None else stdout
+    parser = build_parser(environ)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:  # argparse already printed why
+        return 0 if exc.code == 0 else EXIT_USAGE
+
+    if args.log_format == "auto":
+        ado = environ.get("TF_BUILD", "").lower() == "true"
+    else:
+        ado = args.log_format == "azure-devops"
+    out = Output(stream, azure_devops=ado, quiet=args.json)
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr,
+    )
+    factory = services_factory or table_services
+    cache: list[Services] = []
+
+    def services() -> Services:
+        if not cache:
+            cache.append(factory(args, environ))
+        return cache[0]
+
+    try:
+        runbook = load_runbook(args.runbook)
+        result = _COMMANDS[args.command](args, runbook, services, out)
+    except UsageError as exc:
+        out.issue("error", str(exc))
+        return _finish(out, args, _Result(EXIT_USAGE, {
+            "command": args.command, "outcome": "bad-request", "message": str(exc),
+            "run_id": args.run_id,
+        }))
+    except Exception as exc:  # anything unexpected (sign-in, network, a bug)
+        # Never a bare traceback with exit 1, which a pipeline would read as
+        # "the runbook failed": say what went wrong and that it needs a look.
+        _log.debug("command %s failed", args.command, exc_info=exc)
+        kind = "store error" if isinstance(exc, (RunError, LedgerError)) else "error"
+        message = f"{kind}, nothing more was done: {type(exc).__name__}: {exc}"
+        out.issue("error", message)
+        return _finish(out, args, _Result(3, {
+            "command": args.command, "outcome": RunOutcome.INDETERMINATE.value,
+            "message": message, "run_id": args.run_id,
+        }))
+    return _finish(out, args, result)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

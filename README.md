@@ -1,0 +1,191 @@
+# Astromech
+
+A general-purpose runbook-executor harness. You declare a runbook as an ordered
+list of stages; Astromech supplies the safety machinery around them:
+
+- a **fenced lease** so only one worker acts on a resource at a time,
+- an **idempotent operation ledger** so a crashed worker resumes instead of
+  repeating an irreversible step,
+- an **audit trail**, hash-chained, that can be kept write-once in Azure Blob
+  Storage,
+- a **gate policy** each stage declares for itself (`gated=True` means "needs
+  approval first"),
+- a **sealed native edge** for calling external scripts and tools by a closed,
+  digest-pinned catalog.
+
+It is designed to be triggered from a CI/CD pipeline (for example an Azure DevOps
+pipeline) and keeps its durable state in Azure Table Storage.
+
+You write only the stages. The `Runner` owns the lease, its heartbeat, the
+gates, the ledger and the audit:
+
+```python
+from astromech.models import Reversibility, Stage
+from astromech.approvals import Approval
+from astromech.runner import Runbook, Runner, StageContext
+
+
+class Apply:
+    def observe(self, ctx: StageContext) -> str:      # read the world
+        return get_setting(ctx.resource_id)
+
+    def desired(self, ctx: StageContext) -> str:      # the state we want
+        return ctx.inputs["value"]
+
+    def act(self, ctx: StageContext) -> None:         # make it so
+        set_setting(ctx.resource_id, ctx.inputs["value"])
+
+
+deploy = Runbook("deploy", [
+    (Stage("prep"), Prep()),
+    (Stage("apply", Reversibility.IRREVERSIBLE, gated=True), Apply()),
+    (Stage("cleanup"), Cleanup()),
+])
+
+runner = Runner(lock=..., ledger=..., runs=..., approvals=..., audit=...,
+                audit_reader=..., clock=..., workload_identity="pipeline-sc")
+result = runner.run(deploy, run_id="20261110.1", resource_id="/subscriptions/...",
+                    started_by="pipeline", inputs={"value": "on"})
+# result.outcome: SUCCEEDED / FAILED / WAITING_FOR_APPROVAL / INDETERMINATE / ...
+# result.outcome.exit_code: 0 / 1 / 2 / 3 / 4 / 5
+
+# After a human approves, the approving identity (not the runner's) records it:
+approvals.record(deploy.definition, "20261110.1",
+                 Approval("apply", approved_by="alice", reference="https://.../approval/123"))
+runner.run(deploy, run_id="20261110.1", resource_id="/subscriptions/...",
+           started_by="pipeline", inputs={"value": "on"})
+```
+
+`Runbook` is the only way to declare a runbook; `deploy.definition` is the
+read-only view of its stages (ids, reversibility, gates).
+
+Approvals live in a store of their own. Give the identity that runs runbooks
+read-only access to it and only the approving identity write access, and a run
+can never approve its own gate. Astromech records whoever the caller names
+(`approve --by`) plus a pointer to the caller's own evidence (`--evidence`); the
+first approval for a stage stands.
+
+Re-running the same `run_id` is always safe: finished stages are skipped, an
+in-flight one is resumed, and an irreversible step is never issued twice.
+
+### A run keeps the code it began with
+
+A run can wait at a gate for days. If the runbook's code is edited in between,
+the resume would run code nobody approved. So a run is pinned to a fingerprint
+of its runbook when it starts, and a later `run` of the same run id that finds
+different code does nothing and returns `RUNBOOK_CHANGED` (exit 5). The run is
+left exactly as it was, so putting the old code back resumes it.
+
+The fingerprint covers the stage declaration, the module the `Runbook` was built
+in, the module of each handler's class, and every `.py` file in those modules'
+package folders. Line endings are ignored. Add anything else a handler depends
+on, and give the version a readable name if you like:
+
+```python
+deploy = Runbook("deploy", [...], version="1.4.0",
+                 sources=["scripts/apply.ps1", "templates"])
+```
+
+It does not cover third-party packages, Astromech itself, or files a handler
+loads that you did not list in `sources`.
+
+When the change is a fix you want (stage 3 had a bug, stages 1 and 2 are done),
+an approver accepts it for that one run: `astromech repin --run-id 42 --by alice
+--reason "fix cleanup"`. That is written to the approvals store, which the
+runner identity can only read, and to the audit trail with both fingerprints.
+The next `run` moves the pin and carries on. A repin accepts one change, from
+the pinned code to the code `repin` was run with; a further edit needs another.
+Approvals already given stay in force: accepting the change is the approver's
+call.
+
+## Run it from a pipeline
+
+Installing the package gives you an `astromech` command (or `python -m astromech`):
+
+```
+astromech plan    --runbook examples.hello:runbook
+astromech run     --runbook examples.hello:runbook --run-id 42 --resource demo --input value=on
+astromech approve --runbook examples.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
+astromech run     --runbook examples.hello:runbook --run-id 42 --resource demo --input value=on
+astromech status  --runbook examples.hello:runbook --run-id 42
+astromech audit   --runbook examples.hello:runbook --run-id 42
+astromech reopen  --runbook examples.hello:runbook --run-id 42 --stage apply --by alice \
+                  --reason "checked the resource: nothing changed" --confirm-irreversible
+astromech repin   --runbook examples.hello:runbook --run-id 42 --by alice \
+                  --reason "fix for the verify step"
+```
+
+The exit code says how it went, so the pipeline can act on it:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | failed (the reason is printed and saved) |
+| 2 | waiting for approval (`--wait-ok` makes this 0) |
+| 3 | needs a look: the outcome is unknown, or the worker stopped part way |
+| 4 | busy: another run holds the resource, nothing was done |
+| 5 | the runbook's code changed since the run began; nothing was done (see `repin`) |
+| 64 | bad request: unknown runbook, run or stage, or a setting is missing |
+
+Inside Azure DevOps the command also writes logging commands: errors and warnings
+appear on the run summary, and the step sets output variables `outcome`,
+`exitCode`, `stage` and `runId`. `--result-file result.json` saves the full result
+as JSON; `--json` prints only that.
+
+Every step writes to the audit trail, which by default lives in its own Azure
+Table (`--audit-table`, default `astromechaudit`) next to the state table. The
+audit store only ever inserts rows, and each record carries the hash of the one
+before it, so `astromech audit` can show a record that was changed or removed
+afterwards (exit 0 intact, 1 broken).
+
+A Table cannot refuse an edit from someone with write access. For a trail that
+storage itself refuses to change, use `--audit-store blob`: each run's trail is
+one append blob in a container (`--audit-container`, default `astromech-audit`)
+that has a time-based retention policy with protected append writes. New records
+can be added; nothing already written can be changed or deleted, by anyone, until
+the retention period ends. Astromech refuses to write to a container without such
+a policy (`--audit-allow-mutable` turns that off for an emulator). Setting up the
+policy is a one-time step; see
+[docs/core-spine-components.md](docs/core-spine-components.md#write-once-audit-container).
+
+`--audit-store file` writes a local JSON-lines file instead (`--audit-file`), for
+trying things out. Whatever the store, keep the `auditHeadHash` that
+`astromech audit` prints in the pipeline log.
+
+If an audit write fails, the run stops with exit 3 and says so; nothing is
+lost. A stage can finish just before its audit write fails, so on the next run
+of the same run id the Runner checks the trail and writes any missing record
+(marked "recorded late") before it goes on. Nothing is acted on twice.
+
+Settings can be flags or `ASTROMECH_*` environment variables, so a pipeline sets
+them once. The run id defaults to `BUILD_BUILDID`, so re-running a failed job
+resumes the same run. The state lives in an Azure Table (`ASTROMECH_TABLE_ENDPOINT`),
+reached with the agent's managed identity or, with `ASTROMECH_CREDENTIAL=azure-pipelines`,
+the service connection's identity by workload identity federation (no secrets).
+
+[pipelines/azure-pipelines.yml](pipelines/azure-pipelines.yml) is a sample: one
+stage runs up to the gate, and a second stage waits on an environment approval,
+looks up who approved, records it with `astromech approve` under a separate
+approver service connection, and runs again. It has not been tried in a real
+Azure DevOps organization yet. It handles one gate; a
+runbook with more gates needs one approval stage per gate.
+
+To try it locally, start [Azurite](https://github.com/Azure/Azurite) and set
+`ASTROMECH_TABLE_CONNECTION_STRING` to its development connection string (with
+both `TableEndpoint` and, for `--audit-store blob`, `BlobEndpoint`).
+
+## Develop
+
+```
+pip install -e .[dev]
+pytest
+mypy
+```
+
+The Azurite-backed tests skip unless Azurite is running, Table on
+`127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
+
+[examples/hello.py](examples/hello.py) is a small runbook to try the command line with.
+
+See [docs/core-spine-components.md](docs/core-spine-components.md) for how the
+pieces fit together and [docs/api-reference.md](docs/api-reference.md) for the API.

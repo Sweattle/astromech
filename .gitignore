@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Azurite local storage emulator data
+__azurite_db_*.json
+__blobstorage__/
+__queuestorage__/
+__tablestorage__/
+azurite/
+.azurite/
+
+# Local settings and secrets
+.env
+.env.*
+*.local.json
+local.settings.json
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

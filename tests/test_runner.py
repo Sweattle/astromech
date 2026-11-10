@@ -1,0 +1,763 @@
+"""End-to-end tests for the Runner over in-memory stores.
+
+Each test builds a "world" (shared stores + clock). A second `Runner` over the
+same world plays the part of a re-run, or of another worker.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+import pytest
+
+from astromech.approvals import ApprovalLog
+from astromech.audit import AuditEmitter
+from astromech.ledger import OperationLedger
+from astromech.locking import FencedLock
+from astromech.models import OperationState, Reversibility, Stage
+from astromech.operations import LongRunningOperation, PreIssuanceFailure
+from astromech.runner import RunOutcome, Runbook, Runner, StageContext
+from astromech.approvals import Approval, Repin
+from astromech.runs import RunLog, RunMismatchError, RunState
+from tests.doubles import (
+    FakeClock,
+    FakeLRO,
+    FlakyAuditSink,
+    InMemoryApprovalStore,
+    InMemoryAuditSink,
+    InMemoryLedgerStore,
+    InMemoryLockStore,
+    InMemoryRunStore,
+)
+
+PREP = Stage("prep")
+APPLY = Stage("apply", Reversibility.IRREVERSIBLE, gated=True)
+CLEANUP = Stage("cleanup")
+RESOURCE = "/subscriptions/0/things/db"
+TTL = timedelta(minutes=5)
+
+
+class Crash(BaseException):
+    """Simulates the worker process dying (not caught by the Runner)."""
+
+
+@dataclass
+class World:
+    """Fake target system: a dict of state per stage."""
+
+    state: dict[str, str] = field(default_factory=dict)
+    acts: dict[str, int] = field(default_factory=dict)
+
+
+class SetState:
+    """A plain stage: `act` sets the world to `value`."""
+
+    def __init__(self, world: World, key: str, value: str = "done") -> None:
+        self.world = world
+        self.key = key
+        self.value = value
+        self.act_error: BaseException | None = None
+        self.crash_after_act = False
+        self.on_observe: list[object] = []
+
+    def observe(self, ctx: StageContext) -> str:
+        if self.on_observe:
+            hook = self.on_observe.pop(0)
+            if callable(hook):
+                hook()
+        return self.world.state.get(self.key, "unset")
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return self.value
+
+    def act(self, ctx: StageContext) -> LongRunningOperation | None:
+        self.world.acts[self.key] = self.world.acts.get(self.key, 0) + 1
+        if self.act_error is not None:
+            raise self.act_error
+        self.world.state[self.key] = self.value
+        if self.crash_after_act:
+            self.crash_after_act = False
+            raise Crash()
+        return None
+
+
+class Env:
+    def __init__(self) -> None:
+        self.clock = FakeClock()
+        self.lock_store = InMemoryLockStore()
+        self.ledger_store = InMemoryLedgerStore()
+        self.run_store = InMemoryRunStore()
+        self.sink = InMemoryAuditSink()
+        self.lock = FencedLock(self.lock_store, self.clock)
+        self.ledger = OperationLedger(self.ledger_store, self.clock)
+        self.runs = RunLog(self.run_store, self.clock)
+        self.approvals = ApprovalLog(InMemoryApprovalStore(), self.clock)
+
+    def runner(self) -> Runner:
+        return Runner(
+            lock=self.lock,
+            ledger=self.ledger,
+            runs=self.runs,
+            approvals=self.approvals,
+            audit=AuditEmitter(self.sink, self.clock),
+            audit_reader=self.sink,
+            clock=self.clock,
+            workload_identity="test-worker",
+            lease_ttl=TTL,
+        )
+
+    def actions(self) -> list[str]:
+        return [r.action for r in self.sink.records]
+
+
+def _runbook(world: World, *, apply_gated: bool = True) -> tuple[Runbook, dict[str, SetState]]:
+    handlers = {
+        "prep": SetState(world, "prep"),
+        "apply": SetState(world, "apply", "applied"),
+        "cleanup": SetState(world, "cleanup"),
+    }
+    apply_stage = APPLY if apply_gated else Stage("apply", Reversibility.IRREVERSIBLE)
+    rb = Runbook("deploy", [
+        (PREP, handlers["prep"]),
+        (apply_stage, handlers["apply"]),
+        (CLEANUP, handlers["cleanup"]),
+    ])
+    return rb, handlers
+
+
+def _run(env: Env, rb: Runbook, **kw: object) -> "object":
+    args: dict[str, object] = dict(run_id="42", resource_id=RESOURCE, started_by="pipeline")
+    args.update(kw)
+    return env.runner().run(rb, **args)  # type: ignore[arg-type]
+
+
+def _approve(by: str = "alice") -> Approval:
+    return Approval("apply", approved_by=by, reference="ADO-approval-7")
+
+
+# --------------------------------------------------------------------------- #
+
+
+def test_runs_every_stage_and_records_success() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+
+    assert result.outcome is RunOutcome.SUCCEEDED
+    assert result.outcome.exit_code == 0
+    assert world.state == {"prep": "done", "apply": "applied", "cleanup": "done"}
+    assert result.run is not None and result.run.state is RunState.SUCCEEDED
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.SUCCEEDED
+    for stage in (PREP, CLEANUP):
+        assert env.ledger.stage_state("deploy", "42", stage, RESOURCE) is OperationState.COMPLETED
+    # Every outcome is audited, start to finish.
+    actions = env.actions()
+    assert actions[0] == "run-started"
+    assert actions[-1] == "run-succeeded"
+    assert actions.count("stage-completed") == 3
+    # The lease was released: someone else can take it straight away.
+    env.lock.acquire(RESOURCE, TTL)
+
+
+def test_gate_stops_the_run_until_an_approval_is_recorded() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world)
+    runner = env.runner()
+
+    first = runner.run(rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+    assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL
+    assert first.outcome.exit_code == 2
+    assert first.stage == "apply"
+    assert world.acts == {"prep": 1}  # apply never ran
+    assert first.run is not None and first.run.state is RunState.WAITING_FOR_APPROVAL
+    assert first.run.current_stage == "apply"
+
+    env.approvals.record(rb.definition, "42", _approve())
+    second = runner.run(rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+    assert second.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}  # prep not repeated
+    apply_done = [
+        r for r in env.sink.records
+        if r.action == "stage-completed" and r.stage == APPLY
+    ]
+    assert apply_done[0].human_identity == "alice"
+    assert apply_done[0].approval_ref == "ADO-approval-7"
+    # Nothing wrote approval-recorded at approval time here, so the runner
+    # caught it up from the approvals store, marked as late.
+    caught = [r for r in env.sink.records if r.action == "approval-recorded"]
+    assert len(caught) == 1 and caught[0].human_identity == "alice"
+    assert "recorded late" in (caught[0].after_state or "")
+
+
+def test_approving_an_ungated_stage_is_refused() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    with pytest.raises(ValueError):
+        env.approvals.record(rb.definition, "42", Approval("prep", approved_by="alice"))
+
+
+def test_the_first_approval_stands() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    first = env.approvals.record(rb.definition, "42", _approve("alice"))
+    again = env.approvals.record(rb.definition, "42", _approve("mallory"))
+    assert first.created and not again.created
+    assert again.approval.approved_by == "alice"
+    assert env.approvals.find("deploy", "42", "apply") == first.approval
+
+
+# --------------------------------------------------------------------------- #
+# The audit trail is caught up when a write fails
+# --------------------------------------------------------------------------- #
+
+
+def _flaky_env(*fail_on: str) -> Env:
+    env = Env()
+    env.sink = FlakyAuditSink(*fail_on)
+    return env
+
+
+def test_a_lost_completion_record_is_written_on_the_next_run() -> None:
+    env, world = _flaky_env("stage-completed"), World()
+    rb, _ = _runbook(world, apply_gated=False)
+
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "audit record could not be written" in (first.message or "")  # type: ignore[attr-defined]
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.INDETERMINATE  # not a stale RUNNING
+    assert world.acts == {"prep": 1}
+
+    second = _run(env, rb)
+    assert second.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}  # nothing done twice
+    done = [r for r in env.sink.records if r.action == "stage-completed"]
+    assert [r.stage.value for r in done if r.stage] == ["prep", "apply", "cleanup"]
+    assert "recorded late" in (done[0].after_state or "")
+    assert "recorded late" not in (done[1].after_state or "")
+
+
+def test_an_irreversible_stage_is_never_repeated_to_fix_the_audit() -> None:
+    env, world = _flaky_env("stage-completed"), World()
+    rb = Runbook("deploy", [(Stage("apply", Reversibility.IRREVERSIBLE),
+                             SetState(world, "apply", "applied"))])
+    assert _run(env, rb).outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"apply": 1}
+    assert env.actions().count("stage-completed") == 1
+
+
+def test_a_lost_final_record_is_written_on_the_next_run() -> None:
+    env, world = _flaky_env("run-succeeded"), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.INDETERMINATE
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert env.actions()[-1] == "run-succeeded"
+    assert env.actions().count("stage-completed") == 3  # no duplicates
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}
+
+
+def test_a_lost_intent_record_stops_before_acting_and_is_caught_up() -> None:
+    env, world = _flaky_env("stage-intent-recorded"), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert world.acts == {}  # nothing acted without its intent on record
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    intents = [r for r in env.sink.records if r.action == "stage-intent-recorded"]
+    assert [r.stage.value for r in intents if r.stage] == ["prep", "apply", "cleanup"]
+    assert "recorded late" in (intents[0].after_state or "")
+
+
+def test_an_unwritable_trail_at_the_start_does_nothing() -> None:
+    env, world = _flaky_env("run-started"), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert world.acts == {}
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.INDETERMINATE
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+
+
+def test_a_failed_stage_record_is_caught_up() -> None:
+    from astromech.operations import ProviderTerminalFailure
+
+    env, world = _flaky_env("stage-failed"), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["apply"].act_error = ProviderTerminalFailure("quota")
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    assert "audit record could not be written" in (first.message or "")  # type: ignore[attr-defined]
+    assert _run(env, rb).outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    failed = [r for r in env.sink.records if r.action == "stage-failed"]
+    assert len(failed) == 1 and "recorded late" in (failed[0].after_state or "")
+    assert world.acts["apply"] == 1
+
+
+def test_without_a_reader_a_failed_write_still_stops_the_run() -> None:
+    env, world = _flaky_env("stage-completed"), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    runner = Runner(lock=env.lock, ledger=env.ledger, runs=env.runs,
+                    approvals=env.approvals, audit=AuditEmitter(env.sink, env.clock),
+                    clock=env.clock, workload_identity="w", lease_ttl=TTL)
+    result = runner.run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.INDETERMINATE
+
+
+def test_rerun_of_a_finished_run_does_nothing() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}
+
+
+def test_crash_after_an_irreversible_act_never_acts_twice() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["apply"].crash_after_act = True
+
+    with pytest.raises(Crash):
+        env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    rec = env.ledger.lookup("deploy", "42", APPLY, RESOURCE)
+    assert rec is not None and rec.state is OperationState.IN_PROGRESS
+
+    env.clock.advance(TTL * 2)  # the dead worker's lease runs out
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.SUCCEEDED
+    assert world.acts["apply"] == 1  # reconciled, not re-issued
+
+
+def test_irreversible_step_with_unknown_outcome_waits_for_an_operator() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["apply"].act_error = TimeoutError("socket timed out")
+
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert result.outcome.exit_code == 3
+    assert result.message is not None and "operator" in result.message
+    assert result.run is not None and result.run.last_error == result.message
+
+    handlers["apply"].act_error = None
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.INDETERMINATE
+    assert world.acts["apply"] == 1  # never re-issued blindly
+
+
+def test_reversible_step_with_unknown_outcome_is_retried_on_rerun() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["prep"].act_error = TimeoutError("blip")
+
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert first.outcome is RunOutcome.INDETERMINATE
+    assert first.stage == "prep"
+
+    handlers["prep"].act_error = None
+    second = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert second.outcome is RunOutcome.SUCCEEDED
+    assert world.acts["prep"] == 2
+
+
+def test_post_condition_failure_fails_the_run_and_stays_failed() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["prep"].value = "done"
+    # act writes something other than what desired() asks for
+    original_act = handlers["prep"].act
+
+    def bad_act(ctx: StageContext) -> LongRunningOperation | None:
+        original_act(ctx)
+        world.state["prep"] = "half-done"
+        return None
+
+    handlers["prep"].act = bad_act  # type: ignore[method-assign]
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.FAILED
+    assert result.outcome.exit_code == 1
+    assert result.message is not None and "post-condition" in result.message
+    assert "stage-failed" in env.actions()
+
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.FAILED
+    assert world.acts["prep"] == 1
+
+
+def test_pre_issuance_failure_is_safe_to_rerun() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["apply"].act_error = PreIssuanceFailure("429 throttled")
+
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert first.outcome is RunOutcome.FAILED
+    assert first.message is not None and "safe to re-run" in first.message
+    rec = env.ledger.lookup("deploy", "42", APPLY, RESOURCE)
+    assert rec is not None and rec.state is OperationState.INTENDED
+
+    handlers["apply"].act_error = None
+    second = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert second.outcome is RunOutcome.SUCCEEDED
+
+
+def test_busy_when_another_worker_holds_the_resource() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.lock.acquire(RESOURCE, TTL)
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.BUSY
+    assert result.outcome.exit_code == 4
+    assert world.acts == {}
+
+
+def test_lease_lost_right_before_act_stops_and_hands_over_cleanly() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    other = FencedLock(env.lock_store, env.clock)
+
+    def steal() -> None:
+        env.clock.advance(TTL * 2)
+        other.acquire(RESOURCE, TTL)
+
+    # prep: 1st observe = pre-state for the intent, 2nd = just before act.
+    handlers["prep"].on_observe = [None, steal]
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.LEASE_LOST
+    assert world.acts == {}  # never acted without the lease
+    rec = env.ledger.lookup("deploy", "42", PREP, RESOURCE)
+    assert rec is not None and rec.state is OperationState.INTENDED  # not torn
+    assert "lease-lost" in env.actions()
+
+    env.clock.advance(TTL * 2)
+    after = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert after.outcome is RunOutcome.SUCCEEDED
+    assert world.acts["prep"] == 1
+
+
+def test_stage_policy_drift_is_refused() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")  # stops at gate
+
+    changed = Runbook("deploy", [
+        (Stage("prep", Reversibility.IRREVERSIBLE), SetState(world, "prep")),
+        (APPLY, SetState(world, "apply")),
+        (CLEANUP, SetState(world, "cleanup")),
+    ])
+    # The version pin sees the change first ...
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.RUNBOOK_CHANGED
+    # ... and accepting the change does not let a recorded stage change policy.
+    _accept(env, rb, changed)
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.FAILED
+    assert result.stage == "prep"
+    assert result.message is not None and "policy changed" in result.message
+
+
+def test_reusing_a_run_id_with_different_inputs_is_refused() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p", inputs={"a": "1"})
+    with pytest.raises(RunMismatchError):
+        env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p", inputs={"a": "2"})
+    with pytest.raises(RunMismatchError):
+        env.runner().run(rb, run_id="42", resource_id="/other", started_by="p", inputs={"a": "1"})
+
+
+class LroStage:
+    """A stage whose act returns a poller, and which can resume one."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.acts = 0
+        self.resumed: list[str] = []
+        self.first_poller = FakeLRO(token="ct-1", timeout=True)
+
+    def observe(self, ctx: StageContext) -> str:
+        return self.world.state.get("lro", "unset")
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return "done"
+
+    def act(self, ctx: StageContext) -> LongRunningOperation | None:
+        self.acts += 1
+        return self.first_poller
+
+    def resume(self, ctx: StageContext, continuation_token: str) -> LongRunningOperation:
+        self.resumed.append(continuation_token)
+        self.world.state["lro"] = "done"
+        return FakeLRO(token=continuation_token)
+
+
+def test_long_running_operation_is_reattached_not_reissued() -> None:
+    env, world = Env(), World()
+    stage = LroStage(world)
+    rb = Runbook("lro", [(Stage("move", Reversibility.IRREVERSIBLE), stage)])
+
+    first = env.runner().run(rb, run_id="1", resource_id=RESOURCE, started_by="p")
+    assert first.outcome is RunOutcome.INDETERMINATE
+    assert first.message is not None and "Re-run" in first.message
+
+    second = env.runner().run(rb, run_id="1", resource_id=RESOURCE, started_by="p")
+    assert second.outcome is RunOutcome.SUCCEEDED
+    assert stage.acts == 1
+    assert stage.resumed == ["ct-1"]
+
+
+def test_two_runbooks_with_the_same_run_id_do_not_share_state() -> None:
+    env, world = Env(), World()
+    a = Runbook("deploy", [(PREP, SetState(world, "a"))])
+    b = Runbook("rollback", [(PREP, SetState(world, "b"))])
+    assert env.runner().run(a, run_id="42", resource_id=RESOURCE, started_by="p").outcome is RunOutcome.SUCCEEDED
+    assert env.runner().run(b, run_id="42", resource_id=RESOURCE, started_by="p").outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"a": 1, "b": 1}
+
+
+def test_runbook_rejects_duplicate_stage_ids() -> None:
+    world = World()
+    with pytest.raises(ValueError):
+        Runbook("x", [(PREP, SetState(world, "a")), (PREP, SetState(world, "b"))])
+
+
+def test_an_error_while_waiting_is_reported_with_its_reason_not_as_in_progress() -> None:
+    env, world = Env(), World()
+    stage = LroStage(world)
+    stage.first_poller = FakeLRO(token="ct-1", status="gateway reset", fail=True)
+    rb = Runbook("lro", [(Stage("move", Reversibility.IRREVERSIBLE), stage)])
+
+    result = env.runner().run(rb, run_id="1", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert result.message is not None and "RuntimeError: gateway reset" in result.message
+    assert result.run is not None and result.run.last_error == result.message
+    rec = env.ledger.lookup("lro", "1", Stage("move", Reversibility.IRREVERSIBLE), RESOURCE)
+    assert rec is not None and rec.last_error is not None
+    assert "gateway reset" in rec.last_error
+    audited = [r for r in env.sink.records if r.action == "stage-indeterminate"]
+    assert audited and "gateway reset" in (audited[0].after_state or "")
+
+
+def test_a_rerun_of_a_stuck_irreversible_step_still_says_why() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["apply"].act_error = TimeoutError("socket timed out")
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+
+    handlers["apply"].act_error = None
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.INDETERMINATE
+    assert again.message is not None and "socket timed out" in again.message
+
+
+# --------------------------------------------------------------------------- #
+# The runbook version pin
+# --------------------------------------------------------------------------- #
+
+
+def _accept(env: Env, old: Runbook, new: Runbook, run_id: str = "42") -> Repin:
+    """Record an approver's repin from `old`'s code to `new`'s."""
+    return env.approvals.record_repin(old.runbook_id, run_id, Repin(
+        old.version.fingerprint, new.version.fingerprint,
+        approved_by="alice", reason="fix for the cleanup step",
+    )).repin
+
+
+def _v2(world: World, label: str = "2") -> tuple[Runbook, dict[str, SetState]]:
+    """The same runbook as `_runbook`, as a later version of its code."""
+    handlers = {
+        "prep": SetState(world, "prep"),
+        "apply": SetState(world, "apply", "applied"),
+        "cleanup": SetState(world, "cleanup"),
+    }
+    return Runbook("deploy", [
+        (PREP, handlers["prep"]), (APPLY, handlers["apply"]),
+        (CLEANUP, handlers["cleanup"]),
+    ], version=label), handlers
+
+
+def test_a_new_run_is_pinned_to_the_runbook_version() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    result = _run(env, rb)
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None
+    assert stored.runbook_version == rb.version.fingerprint
+    assert dict(stored.runbook_sources) == rb.version.manifest()
+    assert result.run is not None and result.run.runbook_version == rb.version.fingerprint  # type: ignore[attr-defined]
+    # Every audit record says which version it ran under.
+    assert all(rb.version.fingerprint in r.request_claims for r in env.sink.records)
+
+
+def test_resume_is_refused_when_the_runbook_changed() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")  # at the gate
+    env.approvals.record(rb.definition, "42", _approve())
+    before = env.runs.get("deploy", "42")
+    assert before is not None
+
+    changed, _ = _v2(world)
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.RUNBOOK_CHANGED
+    assert result.outcome.exit_code == 5
+    assert world.acts == {"prep": 1}  # apply was approved, but never ran
+    assert result.message is not None
+    assert "the stage declaration" not in result.message  # only the label differs
+    assert rb.version.short in result.message and f"2 ({changed.version.short})" in result.message
+    assert "astromech repin --run-id 42" in result.message
+    # Nothing about the run moved: same state, same pin, same row version.
+    after = env.runs.get("deploy", "42")
+    assert after == before and after.state is RunState.WAITING_FOR_APPROVAL
+    # It is audited, and the lease was given back.
+    refused = [r for r in env.sink.records if r.action == "runbook-version-changed"]
+    assert len(refused) == 1 and refused[0].before_state == rb.version.fingerprint
+    assert "run-started" not in env.actions()[env.actions().index("runbook-version-changed"):]
+    env.lock.release(env.lock.acquire(RESOURCE, TTL))
+
+    # Putting the old code back resumes the run where it was.
+    resumed = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert resumed.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}
+
+
+def test_a_changed_handler_class_is_a_changed_runbook() -> None:
+    class OtherSetState(SetState):
+        pass
+
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    _run(env, rb)
+    swapped = Runbook("deploy", [
+        (PREP, SetState(world, "prep")), (APPLY, OtherSetState(world, "apply")),
+        (CLEANUP, SetState(world, "cleanup")),
+    ])
+    result = env.runner().run(swapped, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.RUNBOOK_CHANGED
+    assert result.message is not None and "the stage declaration changed" in result.message
+
+
+def test_a_repin_lets_the_run_continue_on_the_new_code() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    env.approvals.record(rb.definition, "42", _approve())
+    changed, _ = _v2(world)
+    assert _run(env, changed).outcome is RunOutcome.RUNBOOK_CHANGED  # type: ignore[attr-defined]
+
+    _accept(env, rb, changed)
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}  # prep not repeated
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None
+    assert stored.runbook_version == changed.version.fingerprint
+    assert stored.runbook_label == "2"
+    moved = [r for r in env.sink.records if r.action == "runbook-repinned"]
+    assert len(moved) == 1
+    assert moved[0].human_identity == "alice"
+    assert moved[0].approval_ref == "fix for the cleanup step"
+    assert moved[0].before_state == rb.version.fingerprint
+    # The repin itself is in the trail too (written late: nobody audited it here).
+    assert "runbook-repin-recorded" in env.actions()
+    # The old code is now the changed one.
+    back = env.runner().run(rb, run_id="43", resource_id=RESOURCE, started_by="p")
+    assert back.outcome is RunOutcome.WAITING_FOR_APPROVAL  # a new run: fine
+    env2 = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert env2.outcome is RunOutcome.SUCCEEDED  # finished runs are not checked
+
+
+def test_a_repin_accepts_exactly_one_change() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    v2, _ = _v2(world, "2")
+    v3, _ = _v2(world, "3")
+    _accept(env, rb, v2)
+    # v3 is not what was accepted.
+    assert _run(env, v3).outcome is RunOutcome.RUNBOOK_CHANGED  # type: ignore[attr-defined]
+    # Nor does a repin for another run count.
+    _accept(env, rb, v3, run_id="other")
+    assert _run(env, v3).outcome is RunOutcome.RUNBOOK_CHANGED  # type: ignore[attr-defined]
+    # v2 is.
+    assert _run(env, v2).outcome is RunOutcome.WAITING_FOR_APPROVAL  # type: ignore[attr-defined]
+    # Once moved to v2, the old acceptance does not let the original code back in.
+    assert _run(env, rb).outcome is RunOutcome.RUNBOOK_CHANGED  # type: ignore[attr-defined]
+
+
+def test_a_finished_run_is_never_checked() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world, apply_gated=False)
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    changed = Runbook("deploy", [(PREP, SetState(world, "prep"))], version="9")
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.SUCCEEDED
+    assert "runbook-version-changed" not in env.actions()
+
+
+def test_a_run_from_before_pins_takes_one_on_its_next_run() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runs.open(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
+                  inputs={}, started_by="p")  # no version: an old run
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.WAITING_FOR_APPROVAL
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.runbook_version == rb.version.fingerprint
+    changed, _ = _v2(world)
+    assert _run(env, changed, started_by="p").outcome is RunOutcome.RUNBOOK_CHANGED  # type: ignore[attr-defined]
+
+
+def test_a_refusal_holds_even_if_it_cannot_be_audited() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    env.sink = FlakyAuditSink("runbook-version-changed")
+    changed, _ = _v2(world)
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.RUNBOOK_CHANGED
+    assert result.message is not None and "audit record could not be written" in result.message
+    assert world.acts == {"prep": 1}
+
+
+def test_the_pin_does_not_move_until_the_repin_is_audited() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    env.approvals.record(rb.definition, "42", _approve())
+    changed, _ = _v2(world)
+    _accept(env, rb, changed)
+    good = env.sink
+    env.sink = FlakyAuditSink("runbook-repinned")
+    env.sink.records, env.sink._seq = good.records, good._seq
+
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert world.acts == {"prep": 1}
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.runbook_version == rb.version.fingerprint
+
+    again = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
+    assert env.actions().count("runbook-repinned") == 1
+
+
+def test_a_stale_worker_cannot_move_the_pin() -> None:
+    env, world = Env(), World()
+    rb, _ = _runbook(world)
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    changed, _ = _v2(world)
+    _accept(env, rb, changed)
+    # A newer lease has already written the run.
+    env.runs.set_state("deploy", "42", fencing_token=99, state=RunState.RUNNING,
+                       current_stage="apply", last_error=None)
+    result = env.runner().run(changed, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert result.outcome is RunOutcome.LEASE_LOST
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.runbook_version == rb.version.fingerprint

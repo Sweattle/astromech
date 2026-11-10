@@ -1,0 +1,205 @@
+# Sample Azure DevOps pipeline: run an Astromech runbook, stop at its approval
+# gate, and carry on once a person approves.
+#
+#   Stage Run      `astromech run` does every stage up to the first gate.
+#                  Exit 2 (waiting for approval) is turned into success by
+#                  --wait-ok; the step's `outcome` output says what happened.
+#   Stage Approve  Only runs when Run stopped at a gate. Its deployment job
+#                  targets an environment with an Approvals check, so it waits
+#                  for a person. It looks up who approved, records that with
+#                  the approver service connection, then runs again with the
+#                  runner one.
+#
+# Two identities, so a run cannot approve its own gate:
+#   runner    (serviceConnection)          runs runbooks. It can read approvals
+#                                          but cannot write them.
+#   approver  (approverServiceConnection)  records approvals. Put an Approvals
+#                                          check on this service connection
+#                                          too, so no job can use it before a
+#                                          person approves, whatever the YAML
+#                                          says.
+# NOT YET TRIED IN A REAL AZURE DEVOPS ORGANIZATION. In particular, check the
+# gate-stage variable and the approver lookup on a first run.
+#
+# Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look,
+# 4 busy (another run holds the resource), 5 the runbook's code changed since
+# the run began, 64 bad request. Anything but 0 fails the step, which is what
+# you want for 1, 3, 4, 5 and 64.
+#
+# A run is pinned to the runbook code it began with. Here one pipeline run is
+# one Astromech run and checks out one commit, so 5 only shows up if you reuse
+# a run id across pipeline runs (ASTROMECH_RUN_ID) after the code changed. To
+# carry on with the new code, the approver identity runs `astromech repin
+# --by <who> --reason <why>`, then run again.
+#
+# Before using it:
+#   - Make two Azure Resource Manager service connections that use workload
+#     identity federation: `astromech-wif` (runner) and
+#     `astromech-approver-wif` (approver). Create the tables once (Astromech
+#     can't, with grants scoped to single tables):
+#       az storage table create --account-name <account> --name astromech --auth-mode login
+#       az storage table create --account-name <account> --name astromechapprovals --auth-mode login
+#     Then grant, each scoped to the one table
+#     (.../tableServices/default/tables/<name>):
+#       runner:   Storage Table Data Contributor on astromech,
+#                 Storage Table Data Reader on astromechapprovals
+#       approver: Storage Table Data Contributor on astromechapprovals,
+#                 Storage Table Data Reader on astromech
+#     Don't give either identity a Table role on the whole account: that
+#     would include the other's table.
+#   - The audit trail is write-once: append blobs in ASTROMECH_AUDIT_CONTAINER,
+#     which must have a time-based retention policy with protected append
+#     writes (set it up once, see docs/core-spine-components.md, "Write-once
+#     audit container"). Give BOTH identities "Storage Blob Data Contributor"
+#     on that container (both write audit records). Astromech refuses to run if
+#     the policy is missing.
+#     To use the Table audit store instead, set ASTROMECH_AUDIT_STORE: table.
+#   - Make an environment named `astromech-approvals` and add an Approvals
+#     check. Add the same check to the `astromech-approver-wif` service
+#     connection (Project settings > Service connections > Approvals and checks).
+#   - The approver lookup reads this build's approvals with the build's own
+#     token. If it finds no approver it fails the step: it never records a
+#     guess.
+#   - Point ASTROMECH_RUNBOOK at your runbook (package.module:name).
+
+trigger: none
+
+parameters:
+  - name: resource
+    displayName: What the runbook acts on
+    type: string
+    default: demo
+  - name: value
+    displayName: Setting to apply
+    type: string
+    default: "on"
+
+variables:
+  serviceConnection: astromech-wif                   # runner identity
+  approverServiceConnection: astromech-approver-wif  # approver identity
+  ASTROMECH_RUNBOOK: examples.hello:runbook
+  ASTROMECH_TABLE_ENDPOINT: https://<account>.table.core.windows.net
+  ASTROMECH_TABLE_NAME: astromech
+  ASTROMECH_APPROVALS_TABLE: astromechapprovals
+  ASTROMECH_AUDIT_STORE: blob               # write-once audit trail
+  ASTROMECH_AUDIT_CONTAINER: astromech-audit
+  # ASTROMECH_BLOB_ENDPOINT defaults to the table endpoint's account.
+  ASTROMECH_CREDENTIAL: azure-pipelines
+  ASTROMECH_RUN_ID: $(Build.BuildId)        # one pipeline run = one Astromech run
+  ASTROMECH_RESOURCE: ${{ parameters.resource }}
+  # A re-run must pass the same inputs, so keep them in one place.
+  runInputs: --input value=${{ parameters.value }} --input path=$(Pipeline.Workspace)/hello-world.json
+
+stages:
+  - stage: Run
+    jobs:
+      - job: run
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.12"
+          - script: python -m pip install .
+            displayName: Install Astromech
+          - task: AzureCLI@2
+            name: astromech            # outputs: astromech.outcome, .exitCode, .stage, .runId
+            displayName: astromech run
+            inputs:
+              azureSubscription: $(serviceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: >-
+                astromech run $(runInputs) --wait-ok
+                --result-file "$(Build.ArtifactStagingDirectory)/result-run.json"
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: astromech-run
+            condition: always()
+
+  - stage: Approve
+    dependsOn: Run
+    condition: eq(dependencies.Run.outputs['run.astromech.outcome'], 'waiting-for-approval')
+    variables:
+      # Stage-level variables read another stage's outputs through
+      # `dependencies.<stage>.outputs['<job>.<step>.<name>']`, the same form as
+      # the condition above. (`stageDependencies` only works at job level.)
+      gateStage: $[ dependencies.Run.outputs['run.astromech.stage'] ]
+    jobs:
+      - deployment: approve
+        environment: astromech-approvals   # the Approvals check makes this wait
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: "3.12"
+                - script: python -m pip install .
+                  displayName: Install Astromech
+                - task: AzureCLI@2
+                  displayName: Record who approved
+                  inputs:
+                    # The approver identity: the only one allowed to write approvals.
+                    azureSubscription: $(approverServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # Astromech records whoever --by names, so the pipeline looks
+                    # the approver up itself, from this build's approval record.
+                    inlineScript: |
+                      set -euo pipefail
+                      test -n "$(gateStage)" || { echo "##vso[task.logissue type=error]No gate stage came from the Run stage"; exit 1; }
+                      approvals_url="$(System.CollectionUri)$(System.TeamProject)/_apis/pipelines/approvals?\$expand=steps&api-version=7.1"
+                      approver=$(curl -fsS -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" "$approvals_url" \
+                        | jq -r --arg build "$(Build.BuildId)" '
+                            [ .value[]
+                              | select((.pipeline.owner.id | tostring) == $build and .status == "approved")
+                              | .steps[] | select(.status == "approved")
+                              | (.actualApprover.uniqueName // .actualApprover.displayName) ]
+                            | unique | join(", ")')
+                      test -n "$approver" || { echo "##vso[task.logissue type=error]Could not find who approved build $(Build.BuildId)"; exit 1; }
+                      astromech approve --stage "$(gateStage)" --by "$approver" \
+                        --evidence "$(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)"
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - task: AzureCLI@2
+                  displayName: astromech run
+                  inputs:
+                    azureSubscription: $(serviceConnection)   # back to the runner identity
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: >-
+                      astromech run $(runInputs)
+                      --result-file "$(Build.ArtifactStagingDirectory)/result-approve.json"
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - task: AzureCLI@2
+                  displayName: astromech status
+                  condition: always()
+                  inputs:
+                    azureSubscription: $(serviceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: astromech status
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - task: AzureCLI@2
+                  displayName: astromech audit
+                  condition: always()
+                  inputs:
+                    azureSubscription: $(serviceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # Checks the hash chain and prints the head hash into this
+                    # build's log, a copy kept outside the storage account.
+                    inlineScript: astromech audit
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - publish: $(Build.ArtifactStagingDirectory)
+                  artifact: astromech-approve
+                  condition: always()
