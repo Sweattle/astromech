@@ -1,3 +1,13 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="Astromech: a helper robot walks a runbook through lease, ledger, gate and audit" width="100%">
+</p>
+
+<p align="center">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-ffb648?style=flat-square&labelColor=13213a">
+  <img alt="mypy strict" src="https://img.shields.io/badge/mypy-strict-7fe3c4?style=flat-square&labelColor=13213a">
+  <img alt="Azure Table Storage" src="https://img.shields.io/badge/state-Azure%20Tables-ff6b8b?style=flat-square&labelColor=13213a">
+</p>
+
 # Astromech
 
 A general-purpose runbook-executor harness. You declare a runbook as an ordered
