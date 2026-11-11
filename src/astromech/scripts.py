@@ -1,0 +1,498 @@
+"""Run a script as a stage: Python, PowerShell, Bash or C#.
+
+`ScriptStage` is a ready-made stage handler, so a runbook can be a list of
+scripts instead of Python classes:
+
+    from astromech.scripts import ScriptStage
+
+    runbook = Runbook("tag-group", [
+        (Stage("show"), ScriptStage("scripts/show.sh", shell="bash")),
+        (Stage("tag", Reversibility.IRREVERSIBLE, gated=True),
+         ScriptStage("scripts/tag.sh", shell="bash",
+                     check="scripts/get_tag.sh", want="on")),
+    ])
+
+What the Runner and the stage do between them:
+
+* **Exit codes.** 0 means the script did its work. Any other code fails the
+  stage: the code and the end of stderr are recorded as the reason. If the
+  interpreter cannot be started, or the script is not the file that was pinned,
+  nothing ran, so the stage fails as "safe to re-run". A script that runs past
+  its `timeout` is stopped and its outcome is unknown.
+* **Output.** Every line is passed through to the log as it comes, prefixed
+  with the stage id. The stage's audit record gets the exit code, a SHA-256 of
+  the script and of everything it wrote, and the last few KB of its output.
+  Strings that look like secrets (``sig=``, ``AccountKey=``, ``password=``...)
+  are masked first.
+* **Checks.** With `check`, a second script reports the state of the world: the
+  last non-empty line it prints is the observed state, and `want` is the state
+  the stage should leave. A re-run that finds the world already there does not
+  run the script again, and a script that exits 0 without getting there fails
+  the stage. Without `check`, the stage cannot be observed, so it runs at most
+  once and its exit code is the only evidence.
+* **Reversibility.** As for every stage. An irreversible script that started and
+  never reported back (the worker died, the lease was lost, the script timed
+  out) is never run again: the run needs a look (exit 3). A reversible one is
+  simply run again on the next `run`.
+* **Version pin.** The script and its check are pinned with the runbook (as if
+  named in ``Runbook(..., sources=[...])``), so editing one makes a waiting run
+  stop with RUNBOOK_CHANGED. Right before running, each file is hashed again and
+  refused if it is no longer the file that was pinned.
+* **Inputs.** The script gets the run's inputs as environment variables
+  ``ASTROMECH_INPUT_<NAME>`` (upper case, anything not a letter or digit becomes
+  ``_``), plus ``ASTROMECH_RUNBOOK_ID``, ``ASTROMECH_RUN_ID``, ``ASTROMECH_STAGE``,
+  ``ASTROMECH_RESOURCE_ID`` and ``ASTROMECH_FENCING_TOKEN``. Arguments are a
+  fixed list given in the runbook. Nothing goes through a shell, so no input can
+  be read as a command.
+
+Interpreters. `shell` is one of ``python`` (the Python running Astromech),
+``pwsh`` (PowerShell 7), ``bash`` and ``dotnet`` (a single-file C# program,
+``dotnet run --file app.cs``; needs the .NET 10 SDK). Each is found on PATH,
+or, to pin one down, set ``ASTROMECH_SHELL_<NAME>`` (``ASTROMECH_SHELL_BASH``)
+to an absolute path. On Windows, ``bash`` prefers Git for Windows' bash over
+the WSL launcher. The path used is recorded on the audit record. The
+interpreter itself is not part of the version pin.
+
+Relative script paths are taken from the folder of the module that creates the
+`ScriptStage`, so a runbook works from any current directory. The script runs
+in the current directory unless `cwd` is given.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, TextIO
+
+from .nativeedge import redact_for_log
+from .operations import PreIssuanceFailure, ProviderTerminalFailure
+from .runner import StageContext, StageOutput
+from .versioning import file_digest
+
+SHELLS = ("python", "pwsh", "bash", "dotnet")
+
+DEFAULT_TIMEOUT_SECONDS = 3600.0
+
+# What is kept of the output for the audit record (the log gets all of it).
+_STDOUT_TAIL_CHARS = 3000
+_STDERR_TAIL_CHARS = 1000
+# How much of stderr goes into a failure reason.
+_REASON_CHARS = 500
+# How often a running script's lease and deadline are checked.
+_POLL_SECONDS = 1.0
+# How long to keep reading output after the script has exited.
+_DRAIN_SECONDS = 5.0
+# Said by `observe` when the stage has no check.
+UNCHECKED = "unchecked"
+
+
+class ScriptError(Exception):
+    """A script stage could not be run as declared."""
+
+
+class ScriptLaunchError(PreIssuanceFailure, ScriptError):
+    """The script never started (no interpreter, or it could not be launched)."""
+
+
+class ScriptPinError(PreIssuanceFailure, ScriptError):
+    """The script on disk is not the file the runbook was pinned with."""
+
+
+class ScriptTimeout(ScriptError):
+    """The script ran past its timeout and was stopped; its outcome is unknown."""
+
+
+class CheckFailed(ScriptError):
+    """The check script did not exit 0, so the state of the world is unknown."""
+
+
+@dataclass(frozen=True)
+class ScriptResult:
+    """What one run of a script did."""
+
+    exit_code: int
+    stdout_tail: str
+    stderr_tail: str
+    stdout_sha256: str
+    stderr_sha256: str
+    seconds: float
+    interpreter: str
+
+
+class ScriptStage:
+    """A stage handler that runs a script. See the module docstring.
+
+    Args:
+        script: The script to run (a ``.py``, ``.ps1``, ``.sh`` or ``.cs`` file).
+        shell: ``python``, ``pwsh``, ``bash`` or ``dotnet``.
+        args: Fixed arguments, passed as they are.
+        check: A script that prints the current state as its last line.
+        want: The state `check` should print once the stage is done: a string,
+            or a function of the stage context such as `from_input("value")`.
+        timeout: Seconds before the script is stopped; None for no limit.
+        env: Extra environment variables for the script (not secrets: use the
+            environment of the worker for those).
+        cwd: Where the script runs; the current directory if None.
+        base: The folder relative paths are taken from; by default the folder
+            of the calling module.
+    """
+
+    def __init__(
+        self,
+        script: str | Path,
+        *,
+        shell: str,
+        args: Sequence[str] = (),
+        check: str | Path | None = None,
+        want: str | Callable[[StageContext], str] | None = None,
+        timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
+        env: Mapping[str, str] | None = None,
+        cwd: str | Path | None = None,
+        base: str | Path | None = None,
+    ) -> None:
+        if shell not in SHELLS:
+            raise ValueError(f"shell must be one of {', '.join(SHELLS)}: {shell!r}")
+        if (check is None) != (want is None):
+            raise ValueError("give both check and want, or neither")
+        if any(not isinstance(a, str) for a in args):
+            raise ValueError("script arguments must be strings")
+        if base is None:
+            caller = sys._getframe(1).f_globals.get("__file__")
+            base = Path(caller).parent if isinstance(caller, str) else Path.cwd()
+        root = Path(base)
+        self.script = _absolute(root, script)
+        self.check = _absolute(root, check) if check is not None else None
+        self.shell = shell
+        self.args = tuple(args)
+        self.want = want
+        self.timeout = timeout
+        self.env = dict(env or {})
+        self.cwd = Path(cwd) if cwd is not None else None
+        self._pinned: dict[Path, str] = {}
+
+    def __repr__(self) -> str:
+        return f"ScriptStage({self.script.name!r}, shell={self.shell!r})"
+
+    # -- pinning --------------------------------------------------------- #
+
+    def pinned_sources(self) -> list[Path]:
+        """The script and its check; remembers their digests to verify later."""
+        files = [self.script] + ([self.check] if self.check is not None else [])
+        for path in files:
+            if not path.is_file():
+                raise FileNotFoundError(f"script not found: {path}")
+        self._pinned = {path: file_digest(path) for path in files}
+        return files
+
+    def _verify(self, path: Path) -> str:
+        pinned = self._pinned.get(path)
+        if pinned is None:
+            raise ScriptPinError(
+                f"{path.name} was never pinned: use this stage in a Runbook "
+                "and let the Runner run it")
+        try:
+            now = file_digest(path)
+        except OSError as exc:
+            raise ScriptPinError(f"{path.name} cannot be read: {exc}") from None
+        if now != pinned:
+            raise ScriptPinError(
+                f"{path.name} changed after the runbook was pinned "
+                f"(pinned {pinned[:12]}, now {now[:12]}); nothing was run")
+        return now
+
+    # -- the handler ------------------------------------------------------ #
+
+    def observe(self, ctx: StageContext) -> str:
+        if self.check is None:
+            return UNCHECKED
+        self._verify(self.check)
+        result = self._run(ctx, self.check, label="check")
+        if result.exit_code != 0:
+            raise CheckFailed(
+                f"check {self.check.name} exited {result.exit_code}"
+                f"{_reason(result.stderr_tail)}")
+        lines = [line.strip() for line in result.stdout_tail.splitlines()]
+        found = [line for line in lines if line]
+        return found[-1] if found else ""
+
+    def desired(self, ctx: StageContext) -> str | None:
+        if self.want is None or isinstance(self.want, str):
+            return self.want
+        return self.want(ctx)
+
+    def act(self, ctx: StageContext) -> None:
+        digest = self._verify(self.script)
+        try:
+            result = self._run(ctx, self.script, label=None)
+        except ScriptTimeout as exc:
+            ctx.record_output(StageOutput(
+                digests=(f"{self.script.name}@sha256:{digest}",),
+                text=f"script {self.script.name}: {exc}"))
+            raise
+        ctx.record_output(_output(self.script.name, digest, result))
+        if result.exit_code != 0:
+            raise ProviderTerminalFailure(
+                f"script {self.script.name} exited {result.exit_code}"
+                f"{_reason(result.stderr_tail)}")
+        return None
+
+    # -- running a script -------------------------------------------------- #
+
+    def _run(self, ctx: StageContext, path: Path, *, label: str | None) -> ScriptResult:
+        interpreter = find_interpreter(self.shell)
+        argv = _argv(self.shell, interpreter, path, self.args)
+        prefix = f"[{ctx.stage.value}{' ' + label if label else ''}] "
+        started = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                argv,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=self.cwd,
+                env=self._environment(ctx),
+            )
+        except (OSError, ValueError) as exc:
+            raise ScriptLaunchError(
+                f"could not start {path.name} with {interpreter}: {exc}") from None
+        assert proc.stdout is not None and proc.stderr is not None
+        out = _Pump(proc.stdout, sys.stdout, prefix, _STDOUT_TAIL_CHARS)
+        err = _Pump(proc.stderr, sys.stderr, prefix, _STDERR_TAIL_CHARS)
+        try:
+            self._wait(ctx, proc, started)
+        except BaseException:
+            _stop(proc)
+            raise
+        finally:
+            # A process the script started can hold the pipes open after the
+            # script exits (a build server), so do not wait on them for ever.
+            out.join(_DRAIN_SECONDS)
+            err.join(_DRAIN_SECONDS)
+        return ScriptResult(
+            exit_code=proc.returncode,
+            stdout_tail=out.tail(),
+            stderr_tail=err.tail(),
+            stdout_sha256=out.sha256(),
+            stderr_sha256=err.sha256(),
+            seconds=time.monotonic() - started,
+            interpreter=interpreter,
+        )
+
+    def _wait(self, ctx: StageContext, proc: subprocess.Popen[bytes],
+              started: float) -> None:
+        while True:
+            try:
+                proc.wait(timeout=_POLL_SECONDS)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            ctx.ensure_lease()  # raises LeaseLostError: stop the script
+            if self.timeout is not None and time.monotonic() - started > self.timeout:
+                raise ScriptTimeout(
+                    f"ran past its {self.timeout:g}s timeout and was stopped; "
+                    "its outcome is unknown")
+
+    def _environment(self, ctx: StageContext) -> dict[str, str]:
+        env = dict(os.environ)
+        env.update(self.env)
+        env.update({
+            "ASTROMECH_RUNBOOK_ID": ctx.runbook_id,
+            "ASTROMECH_RUN_ID": ctx.run_id,
+            "ASTROMECH_STAGE": ctx.stage.value,
+            "ASTROMECH_RESOURCE_ID": ctx.resource_id,
+            "ASTROMECH_FENCING_TOKEN": str(ctx.fencing_token),
+        })
+        for name, value in ctx.inputs.items():
+            env[input_variable(name)] = value
+        if self.shell == "python":
+            env.setdefault("PYTHONIOENCODING", "utf-8")
+            env["PYTHONUNBUFFERED"] = "1"
+        if self.shell == "dotnet":
+            env.setdefault("DOTNET_NOLOGO", "1")
+            env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            # No build servers left running, holding the output pipes open.
+            env.setdefault("MSBUILDDISABLENODEREUSE", "1")
+            env.setdefault("DOTNET_CLI_USE_MSBUILD_SERVER", "0")
+            env.setdefault("UseSharedCompilation", "false")
+        return env
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def from_input(name: str, default: str | None = None) -> Callable[[StageContext], str]:
+    """A `want` that is the run input `name` (or `default` if the run has none)."""
+
+    def want(ctx: StageContext) -> str:
+        value = ctx.inputs.get(name, default)
+        if value is None:
+            raise ScriptError(f"the run has no input {name!r}")
+        return value
+
+    return want
+
+
+def input_variable(name: str) -> str:
+    """The environment variable a run input reaches a script as."""
+    return "ASTROMECH_INPUT_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+
+
+def find_interpreter(shell: str) -> str:
+    """The absolute path of the interpreter for `shell`.
+
+    Raises:
+        ScriptLaunchError: If it cannot be found.
+    """
+    override = os.environ.get(f"ASTROMECH_SHELL_{shell.upper()}")
+    if override:
+        if not os.path.isabs(override) or not os.path.isfile(override):
+            raise ScriptLaunchError(
+                f"ASTROMECH_SHELL_{shell.upper()} must be the absolute path of a "
+                f"file: {override!r}")
+        return override
+    if shell == "python":
+        return sys.executable
+    if shell == "bash" and os.name == "nt":
+        git_bash = _git_bash()
+        if git_bash is not None:
+            return git_bash
+    found = shutil.which(shell)
+    if found is None:
+        raise ScriptLaunchError(
+            f"{shell} was not found on PATH (or set ASTROMECH_SHELL_{shell.upper()})")
+    return os.path.abspath(found)
+
+
+def _git_bash() -> str | None:
+    git = shutil.which("git")
+    if git is None:
+        return None
+    root = Path(git).resolve().parent.parent  # <Git>/cmd/git.exe -> <Git>
+    for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _argv(shell: str, interpreter: str, script: Path, args: Sequence[str]) -> list[str]:
+    path = str(script)
+    if shell == "python":
+        return [interpreter, "-u", path, *args]
+    if shell == "pwsh":
+        return [interpreter, "-NoLogo", "-NoProfile", "-NonInteractive",
+                "-File", path, *args]
+    if shell == "bash":
+        return [interpreter, path, *args]
+    return [interpreter, "run", "--file", path, "--", *args]  # dotnet
+
+
+def _absolute(root: Path, path: str | Path) -> Path:
+    p = Path(path)
+    return (p if p.is_absolute() else root / p).resolve()
+
+
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _reason(stderr_tail: str) -> str:
+    text = stderr_tail.strip()
+    if not text:
+        return ""
+    if len(text) > _REASON_CHARS:
+        text = "..." + text[-_REASON_CHARS:]
+    return f": {text}"
+
+
+def _output(name: str, digest: str, result: ScriptResult) -> StageOutput:
+    parts = [f"script {name} ran with {result.interpreter}, exited "
+             f"{result.exit_code} after {result.seconds:.1f}s"]
+    if result.stdout_tail.strip():
+        parts.append("--- stdout (end) ---\n" + result.stdout_tail.rstrip())
+    if result.stderr_tail.strip():
+        parts.append("--- stderr (end) ---\n" + result.stderr_tail.rstrip())
+    return StageOutput(
+        exit_codes=(result.exit_code,),
+        digests=(
+            f"{name}@sha256:{digest}",
+            f"stdout@sha256:{result.stdout_sha256}",
+            f"stderr@sha256:{result.stderr_sha256}",
+        ),
+        text="\n".join(parts),
+    )
+
+
+class _Pump:
+    """Reads one pipe on a thread: echoes each line (masked), hashes all of it
+    and keeps the end of it."""
+
+    def __init__(self, pipe: IO[bytes], echo: TextIO, prefix: str, keep: int) -> None:
+        self._pipe = pipe
+        self._echo = echo
+        self._prefix = prefix
+        self._keep = keep
+        self._hash = hashlib.sha256()
+        self._lines: deque[str] = deque()
+        self._kept = 0
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        with self._pipe:
+            for raw in iter(self._pipe.readline, b""):
+                self._hash.update(raw)
+                line = redact_for_log([raw.decode("utf-8", errors="replace")
+                                       .rstrip("\r\n")])[0]
+                try:
+                    self._echo.write(self._prefix + line + "\n")
+                    self._echo.flush()
+                except (OSError, ValueError):
+                    pass  # a closed console must not stop the script being read
+                self._lines.append(line)
+                self._kept += len(line) + 1
+                while self._kept > self._keep and len(self._lines) > 1:
+                    self._kept -= len(self._lines.popleft()) + 1
+
+    def join(self, timeout: float) -> None:
+        self._thread.join(timeout)
+
+    def tail(self) -> str:
+        text = "\n".join(self._lines)
+        return text[-self._keep:]
+
+    def sha256(self) -> str:
+        return self._hash.hexdigest()
+
+
+__all__ = [
+    "SHELLS",
+    "UNCHECKED",
+    "CheckFailed",
+    "ScriptError",
+    "ScriptLaunchError",
+    "ScriptPinError",
+    "ScriptResult",
+    "ScriptStage",
+    "ScriptTimeout",
+    "find_interpreter",
+    "from_input",
+    "input_variable",
+]

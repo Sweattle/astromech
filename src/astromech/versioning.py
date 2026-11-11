@@ -139,6 +139,11 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(_normalise(path.read_bytes())).hexdigest()
 
 
+def file_digest(path: str | Path) -> str:
+    """The SHA-256 a file is pinned under (line endings normalised)."""
+    return _digest(Path(path))
+
+
 def _is_stdlib(path: Path) -> bool:
     try:
         resolved = path.resolve()
@@ -264,5 +269,6 @@ __all__ = [
     "changed_sources",
     "describe_change",
     "describe_version",
+    "file_digest",
     "runbook_version",
 ]

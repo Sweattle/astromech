@@ -241,6 +241,16 @@ verifies the digest, refuses secrets on argv, redacts logs, runs with no shell, 
 turns a nonzero exit into `NativeCommandError`. The catalog ships with two
 placeholders (`sample-script`, `sample-tool`); replace them with your own tools.
 
+### Script stages — `scripts.py`
+
+`ScriptStage` runs a Python, PowerShell 7, Bash or single-file C# script as a
+stage. It is an ordinary handler, so gates, reversibility and the ledger apply
+as for any stage. The script and its optional check script are pinned with the
+runbook and hashed again right before they run. Exit 0 is success; any other
+code fails the stage with the code and the end of stderr. Output streams to the
+log (masked), and the exit code, digests and the end of the output go on the
+stage's audit record. See `examples/script_*.py`.
+
 ## 9. Identity — `identity.py`
 
 `managed_identity_credential` is managed-identity only, and

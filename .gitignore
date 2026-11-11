@@ -37,3 +37,6 @@ local.settings.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Written by the sample runbooks when no path input is given
+script-demo.json

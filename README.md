@@ -99,6 +99,48 @@ deploy = Runbook("deploy", [...], version="1.4.0",
 It does not cover third-party packages, Astromech itself, or files a handler
 loads that you did not list in `sources`.
 
+### A stage can be a script
+
+If a step already exists as a script, `ScriptStage` runs it as a stage, in
+Python, PowerShell 7, Bash or C# (a single `.cs` file, with the .NET 10 SDK):
+
+```python
+from astromech.scripts import ScriptStage, from_input
+
+tag = Runbook("tag-group", [
+    (Stage("show", Reversibility.READ_ONLY),
+     ScriptStage("scripts/show_group.sh", shell="bash")),
+    (Stage("tag", gated=True),
+     ScriptStage("scripts/set_tag.sh", shell="bash",
+                 check="scripts/get_tag.sh", want=from_input("value", "on"))),
+])
+```
+
+- Exit code 0 means done. Any other code fails the stage, with the code and the
+  end of stderr as the reason. A missing interpreter fails it as "safe to re-run";
+  a script that runs past its `timeout` (default an hour) is stopped, and its
+  outcome is unknown.
+- The run's inputs reach the script as `ASTROMECH_INPUT_<NAME>` environment
+  variables. Arguments are a fixed list; no shell is involved.
+- Output streams to the log as it comes, with secret-looking strings masked. The
+  stage's audit record gets the exit code, SHA-256s of the script and its
+  output, and the end of the output.
+- `check` is a script whose last line of output is the current state, and `want`
+  is the state you want. A re-run that finds it already there does nothing, and
+  a script that exits 0 without getting there fails. Without a check the stage
+  runs at most once.
+- The scripts are pinned with the runbook, so editing one stops a waiting run
+  with `RUNBOOK_CHANGED`, and each is hashed again right before it runs.
+- Gates and reversibility work as for any stage: an irreversible script that
+  started and never reported back is never run again (exit 3).
+
+Interpreters are found on PATH; set `ASTROMECH_SHELL_PWSH`, `ASTROMECH_SHELL_BASH`
+and so on to an absolute path to choose one. Samples, one per language:
+[examples/script_python.py](examples/script_python.py),
+[examples/script_pwsh.py](examples/script_pwsh.py),
+[examples/script_bash_az.py](examples/script_bash_az.py) (tags a resource group
+with the Azure CLI) and [examples/script_csharp.py](examples/script_csharp.py).
+
 When the change is a fix you want (stage 3 had a bug, stages 1 and 2 are done),
 an approver accepts it for that one run: `astromech repin --run-id 42 --by alice
 --reason "fix cleanup"`. That is written to the approvals store, which the
@@ -195,7 +237,8 @@ mypy
 The Azurite-backed tests skip unless Azurite is running, Table on
 `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
 
-[examples/hello.py](examples/hello.py) is a small runbook to try the command line with.
+[examples/hello.py](examples/hello.py) is a small runbook to try the command line with,
+and `examples/script_*.py` are the same idea written as scripts.
 
 See [docs/core-spine-components.md](docs/core-spine-components.md) for how the
 pieces fit together and [docs/api-reference.md](docs/api-reference.md) for the API.

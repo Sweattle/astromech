@@ -33,6 +33,11 @@ caught up the same way. This needs an `AuditReader` (every durable store is one)
 `LongRunningOperation` (an Azure-style poller). A handler that returns pollers
 must also implement `resume(ctx, continuation_token)` so a crashed run can
 re-attach instead of re-issuing.
+
+A handler may also call `ctx.record_output(StageOutput(...))` to put exit codes,
+digests and a short piece of output on the stage's audit record, and may have a
+`pinned_sources()` method naming files it runs, which are then pinned with the
+runbook (`astromech.scripts.ScriptStage` does both).
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ import json
 import logging
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum, unique
 from types import MappingProxyType
@@ -89,6 +94,23 @@ _LATE = "[recorded late: the first audit write failed]"
 
 
 @dataclass(frozen=True)
+class StageOutput:
+    """What a stage reports about its own work, for its audit record.
+
+    `exit_codes` go to the record's `native_exit_codes`, `digests` to its
+    `artifact_digests`, and `text` (keep it short) is added to its `after_state`.
+    """
+
+    exit_codes: tuple[int, ...] = ()
+    digests: tuple[str, ...] = ()
+    text: str | None = None
+
+
+def _ignore_output(output: StageOutput) -> None:
+    return None
+
+
+@dataclass(frozen=True)
 class StageContext:
     """What a stage handler is told about the step it is running."""
 
@@ -99,6 +121,7 @@ class StageContext:
     inputs: Mapping[str, str]
     fencing_token: int
     _guard: Callable[[], None]
+    _record: Callable[[StageOutput], None] = field(default=_ignore_output, repr=False)
 
     def ensure_lease(self) -> None:
         """Raise `LeaseLostError` if this worker no longer holds the lease.
@@ -107,6 +130,12 @@ class StageContext:
         a long `act` between side effects of your own.
         """
         self._guard()
+
+    def record_output(self, output: StageOutput) -> None:
+        """Attach `output` to this stage's audit record. A later call replaces
+        an earlier one. Only kept for the run in progress: a stage finished by an
+        earlier run has nothing to attach."""
+        self._record(output)
 
 
 class StageHandler(Protocol):
@@ -142,6 +171,16 @@ class ResumableStage(StageHandler, Protocol):
 
     def resume(self, ctx: StageContext, continuation_token: str) -> LongRunningOperation:
         """Rehydrate the poller for `continuation_token` (never re-issue)."""
+        ...
+
+
+@runtime_checkable
+class PinsSources(Protocol):
+    """A handler that runs files of its own (a script), which must be pinned."""
+
+    def pinned_sources(self) -> Sequence[Source]:
+        """The files to pin with the runbook. Called once, when the runbook's
+        version is worked out."""
         ...
 
 
@@ -186,6 +225,10 @@ class Runbook:
         use, from the files as they are then (see `versioning`).
         """
         if self._version is None:
+            sources = list(self._sources)
+            for handler in self._handlers.values():
+                if isinstance(handler, PinsSources):
+                    sources.extend(handler.pinned_sources())
             self._version = runbook_version(
                 runbook_id=self.runbook_id,
                 label=self._label,
@@ -195,7 +238,7 @@ class Runbook:
                     for stage in self._definition
                 ],
                 modules=self._modules,
-                sources=self._sources,
+                sources=sources,
             )
         return self._version
 
@@ -665,12 +708,14 @@ class Runner:
                          RunState.WAITING_FOR_APPROVAL,
                          _audit_note(error).strip("; ") or None)
 
+        reported: list[StageOutput] = []
         try:
             self._runs.set_state(
                 rb, run_id, fencing_token=token, state=RunState.RUNNING,
                 current_stage=stage.value, last_error=None,
             )
-            result = self._execute(runbook, run, stage, existing, keeper, trail)
+            result = self._execute(runbook, run, stage, existing, keeper, trail,
+                                   reported)
         except (_LeaseLostBeforeAct, LeaseLostError, FenceError) as exc:
             return self._lease_lost(run, stage, token, exc)
         except PreIssuanceFailure as exc:
@@ -688,21 +733,22 @@ class Runner:
             )
             error = self._try_emit(run, stage, "stage-error", fencing_token=token,
                                    record=current, approval=approval,
-                                   after_state=message)
+                                   after_state=message, output=_last(reported))
             return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
                          message + _audit_note(error))
 
         if result.state is OperationState.COMPLETED:
             error = self._try_emit(run, stage, "stage-completed",
                                    fencing_token=token, record=result,
-                                   approval=approval)
+                                   approval=approval, output=_last(reported))
             if error is not None:
                 return self._audit_stop(stage, error)
             trail.add("stage-completed", result.key, stage.value)
             return None
         if result.state is OperationState.FAILED:
             error = self._try_emit(run, stage, "stage-failed", fencing_token=token,
-                                   record=result, approval=approval)
+                                   record=result, approval=approval,
+                                   output=_last(reported))
             if error is None:
                 trail.add("stage-failed", result.key, stage.value)
             return _Stop(RunOutcome.FAILED, RunState.FAILED,
@@ -711,7 +757,8 @@ class Runner:
         message = _unknown_outcome(stage, result, None)
         error = self._try_emit(run, stage, "stage-indeterminate",
                                fencing_token=token, record=result,
-                               approval=approval, after_state=message)
+                               approval=approval, after_state=message,
+                               output=_last(reported))
         return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
                      message + _audit_note(error))
 
@@ -744,6 +791,7 @@ class Runner:
         existing: LedgerRecord | None,
         keeper: LeaseKeeper,
         trail: _Trail,
+        reported: list[StageOutput],
     ) -> LedgerRecord:
         handler = runbook.handler(stage)
         token = keeper.fencing_token
@@ -751,6 +799,7 @@ class Runner:
             runbook_id=run.runbook_id, run_id=run.run_id,
             resource_id=run.resource_id, stage=stage, inputs=run.inputs,
             fencing_token=token, _guard=keeper.ensure_held,
+            _record=reported.append,
         )
 
         def observe() -> str:
@@ -820,12 +869,14 @@ class Runner:
         before_state: str | None = None,
         after_state: str | None = None,
         ledger_ref: str | None = None,
+        output: StageOutput | None = None,
     ) -> str | None:
         """`_emit`, but return why it failed (None on success) instead of raising."""
         try:
             self._emit(run, stage, action, fencing_token=fencing_token,
                        record=record, approval=approval, before_state=before_state,
-                       after_state=after_state, ledger_ref=ledger_ref)
+                       after_state=after_state, ledger_ref=ledger_ref,
+                       output=output)
         except Exception as exc:
             _log.exception("run %s: audit write %r failed", run.key, action)
             return f"{type(exc).__name__}: {exc}"
@@ -843,7 +894,19 @@ class Runner:
         before_state: str | None = None,
         after_state: str | None = None,
         ledger_ref: str | None = None,
+        output: StageOutput | None = None,
     ) -> None:
+        if after_state is None and record is not None:
+            after_state = record.post_condition
+        digests: tuple[str, ...] = (
+            (record.artifact_digest,) if record and record.artifact_digest else ())
+        exit_codes: tuple[int, ...] = ()
+        if output is not None:
+            digests += output.digests
+            exit_codes = output.exit_codes
+            if output.text:
+                after_state = (f"{after_state}\n{output.text}" if after_state
+                               else output.text)
         claims = json.dumps(
             {"resource_id": run.resource_id, "inputs": dict(run.inputs),
              "runbook_version": run.runbook_version,
@@ -864,17 +927,16 @@ class Runner:
                 before_state if before_state is not None
                 else (record.observed_pre_state if record else None)
             ),
-            after_state=(
-                after_state if after_state is not None
-                else (record.post_condition if record else None)
-            ),
+            after_state=after_state,
             rpo_snapshot=None,
-            artifact_digests=(
-                (record.artifact_digest,) if record and record.artifact_digest else ()
-            ),
-            native_exit_codes=(),
+            artifact_digests=digests,
+            native_exit_codes=exit_codes,
             ledger_ref=ledger_ref or (record.key if record else run.key),
         )
+
+
+def _last(reported: Sequence[StageOutput]) -> StageOutput | None:
+    return reported[-1] if reported else None
 
 
 def _class_name(handler: StageHandler) -> str:
@@ -925,6 +987,7 @@ def _policy(stage: Stage) -> str:
 
 
 __all__ = [
+    "PinsSources",
     "ResumableStage",
     "RunOutcome",
     "RunResult",
@@ -932,4 +995,5 @@ __all__ = [
     "Runner",
     "StageContext",
     "StageHandler",
+    "StageOutput",
 ]

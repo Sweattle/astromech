@@ -29,6 +29,7 @@ precise reference that sits on top of it.
 - [`tablekeys`](#module-tablekeys) — Azure Table key encoding
 - [`tablestore`](#module-tablestore) — Azure Table lock / ledger / run back ends
 - [`operations`](#module-operations) — irreversible-op contract
+- [`scripts`](#module-scripts) — `ScriptStage`: a script as a stage
 - [`nativeedge`](#module-nativeedge) — sealed native-command edge
 
 ---
@@ -121,8 +122,16 @@ re-attaches instead of re-issuing.
 ### `StageContext` (frozen dataclass)
 
 `runbook_id`, `run_id`, `resource_id`, `stage`, `inputs: Mapping[str, str]`,
-`fencing_token`, and `ensure_lease()` (raises `LeaseLostError` if the lease is
-gone; call it between side effects inside a long `act`).
+`fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
+gone; call it between side effects inside a long `act`), and
+`record_output(StageOutput(exit_codes=(), digests=(), text=None))`, which puts
+those on the stage's terminal audit record (`native_exit_codes`,
+`artifact_digests`, and `text` added to `after_state`). The last call wins; it is
+kept only for the run in progress.
+
+A handler with a `pinned_sources() -> Sequence[str | Path | ModuleType]` method
+(`PinsSources`) has those files pinned with the runbook, as if they were named in
+`sources`.
 
 ### `Runbook`
 
@@ -132,7 +141,8 @@ one way to declare a runbook**: each declared stage bound to its handler.
 folders or modules to pin. The `version` property is the `RunbookVersion`
 (fingerprint) a run is pinned to, worked out once on first use;
 `add_sources(*sources)` adds more before then (the CLI adds the module named in
-`--runbook`).
+`--runbook`). Handlers' own `pinned_sources()` are added when the version is
+worked out.
 `definition` is the frozen `RunbookDefinition` view (ids, reversibility, gates)
 that the ledger, approvals and CLI read; `handler(stage)` returns the bound
 handler. Duplicate stage ids raise `ValueError`.
@@ -826,6 +836,50 @@ LRO token, fencing, and **at-most-once issuance**. Callers must pair it with an 
 `expected_post_condition` is `None`; pairing it with a record that *has* an objective is a
 caller bug (two operations aliased onto one ledger key) and the pre-invoke guard fails it
 closed before anything irreversible is issued.
+
+## Module `scripts`
+
+`ScriptStage` is a ready-made stage handler that runs a script, so a stage can be
+a Python, PowerShell 7, Bash or single-file C# script instead of a class.
+
+`ScriptStage(script, *, shell, args=(), check=None, want=None, timeout=3600, env=None, cwd=None, base=None)`
+
+| Argument | Meaning |
+| --- | --- |
+| `script` | The file to run. A relative path is taken from the folder of the module that creates the stage (or from `base`). |
+| `shell` | `python` (the Python running Astromech), `pwsh`, `bash` or `dotnet` (`dotnet run --file app.cs`, .NET 10 SDK). |
+| `args` | Fixed arguments, passed as they are. No shell is involved. |
+| `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_input("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
+| `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
+| `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). |
+
+| What happens | Result |
+| --- | --- |
+| exit 0 | `act` returns: the stage completes (after the check, if any, shows `want`). |
+| exit not 0 | `ProviderTerminalFailure("script x exited N: <end of stderr>")` → `FAILED`. |
+| interpreter not found, launch fails | `ScriptLaunchError` (a `PreIssuanceFailure`) → `FAILED`, safe to re-run. |
+| file no longer matches the pin | `ScriptPinError` (a `PreIssuanceFailure`), checked right before each run of the script or the check. |
+| timeout, lease lost mid-script | the script is killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
+| check exits not 0 | `CheckFailed`: the state is unknown, the stage stops `INDETERMINATE`. |
+
+The script gets `ASTROMECH_INPUT_<NAME>` for each run input (`input_variable(name)`
+gives the name), and `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
+`ASTROMECH_RESOURCE_ID`, `ASTROMECH_FENCING_TOKEN`. Its output is echoed line by
+line, prefixed `[stage]`, with `nativeedge.redact_for_log` masking applied. The
+stage's audit record gets, through `StageContext.record_output`, the exit code
+(`native_exit_codes`), `name@sha256:...` digests of the script, its stdout and its
+stderr (`artifact_digests`), and the last ~3 KB of stdout and ~1 KB of stderr
+(added to `after_state`).
+
+`pinned_sources()` returns the script and check, so the Runbook pins them;
+`find_interpreter(shell)` resolves an interpreter: `ASTROMECH_SHELL_<SHELL>` (an
+absolute path) first, then PATH. On Windows `bash` prefers Git for Windows' bash
+over the WSL launcher.
+
+Compared with `nativeedge`: the native edge is a closed, compiled-in catalog of
+tools with absolute interpreter paths, for a locked-down deployment. `ScriptStage`
+is for runbook authors: the scripts live with the runbook and are pinned by its
+fingerprint.
 
 ---
 
