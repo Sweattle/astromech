@@ -238,7 +238,9 @@ The Azurite-backed tests skip unless Azurite is running, Table on
 `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
 
 [examples/hello.py](examples/hello.py) is a small runbook to try the command line with,
-and `examples/script_*.py` are the same idea written as scripts.
+and `examples/script_*.py` are the same idea written as scripts. The
+[samples guide](examples/README.md) walks through every sample, including the
+Cosmos DB failovers: what each one does, its inputs, its stages and how to run it.
 
 See [docs/core-spine-components.md](docs/core-spine-components.md) for how the
 pieces fit together and [docs/api-reference.md](docs/api-reference.md) for the API.
