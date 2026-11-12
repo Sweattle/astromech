@@ -1,0 +1,229 @@
+"""The Cosmos DB failover samples, run for real against a stand-in `az`.
+
+Each sample (Python, PowerShell, Bash) is run through the Runner with its own
+scripts. `az` is a small Python program that keeps a Cosmos DB account in a
+JSON file and answers the few `az cosmosdb` calls the scripts make, so the
+tests need no Azure subscription. A sample skips if its interpreter is not
+installed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from astromech.runner import RunOutcome
+from tests.test_runner import Env
+from tests.test_scripts import _approve, _has, _record, _run, _sample
+
+SAMPLES = [
+    ("examples.cosmos_failover_python", "python"),
+    ("examples.cosmos_failover_pwsh", "pwsh"),
+    ("examples.cosmos_failover_bash_az", "bash"),
+]
+
+FAKE_AZ = r'''
+import json, sys
+
+state_path, *args = sys.argv[1:]
+with open(state_path, encoding="utf-8") as f:
+    state = json.load(f)
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+if opt("--resource-group") != state["resourceGroup"] or opt("--name") != state["name"]:
+    print("(ResourceNotFound) no such account", file=sys.stderr)
+    sys.exit(3)
+
+if args[:2] == ["cosmosdb", "show"]:
+    queries = {
+        None: lambda: state,
+        "writeLocations[0].locationName": lambda: state["writeLocations"][0]["locationName"],
+        "sort_by(failoverPolicies, &failoverPriority)[].locationName": lambda: [
+            p["locationName"]
+            for p in sorted(state["failoverPolicies"], key=lambda p: p["failoverPriority"])],
+        "enableMultipleWriteLocations": lambda: state["enableMultipleWriteLocations"],
+        "provisioningState": lambda: state["provisioningState"],
+    }
+    query = opt("--query")
+    if query not in queries:
+        print(f"unexpected query: {query}", file=sys.stderr)
+        sys.exit(9)
+    value = queries[query]()
+    if opt("--output", "json") == "tsv":
+        for item in value if isinstance(value, list) else [value]:
+            print(item)
+    else:
+        print(json.dumps(value, indent=2))
+elif args[:2] == ["cosmosdb", "failover-priority-change"]:
+    given = []
+    for arg in args[args.index("--failover-policies") + 1:]:
+        if arg.startswith("--"):
+            break
+        name, priority = arg.rsplit("=", 1)
+        given.append({"locationName": name, "failoverPriority": int(priority)})
+    if sorted(p["locationName"] for p in given) != sorted(
+            p["locationName"] for p in state["failoverPolicies"]):
+        print(f"(BadRequest) every region must be listed: {given}", file=sys.stderr)
+        sys.exit(1)
+    state["failoverPolicies"] = given
+    state["writeLocations"] = [
+        {"locationName": next(p["locationName"] for p in given if p["failoverPriority"] == 0)}]
+    state["failovers"] += 1
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+else:
+    print(f"unexpected: {args}", file=sys.stderr)
+    sys.exit(9)
+'''
+
+
+def _account(**changes: Any) -> dict[str, Any]:
+    account: dict[str, Any] = {
+        "name": "db",
+        "resourceGroup": "rg",
+        "provisioningState": "Succeeded",
+        "enableMultipleWriteLocations": False,
+        "writeLocations": [{"locationName": "East US"}],
+        "failoverPolicies": [
+            {"locationName": "East US", "failoverPriority": 0},
+            {"locationName": "West US", "failoverPriority": 1},
+            {"locationName": "North Europe", "failoverPriority": 2},
+        ],
+        "failovers": 0,
+    }
+    account.update(changes)
+    return account
+
+
+@pytest.fixture
+def fake_az(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Put a stand-in `az` first on PATH. Returns a function that sets it up
+    for one shell and an account, and gives back the account's state file."""
+
+    def install(shell: str, **changes: Any) -> Path:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        program = tmp_path / "fake_az.py"
+        program.write_text(FAKE_AZ, encoding="utf-8")
+        state = tmp_path / "account.json"
+        state.write_text(json.dumps(_account(**changes)), encoding="utf-8")
+        python = Path(sys.executable)
+        # PowerShell and Python on Windows find az.cmd; Bash finds `az`.
+        if sys.platform == "win32" and shell != "bash":
+            (bin_dir / "az.cmd").write_text(
+                f'@"{python}" "{program}" "{state}" %*\r\n', encoding="utf-8")
+        else:
+            wrapper = bin_dir / "az"
+            wrapper.write_text(
+                "#!/usr/bin/env bash\n"
+                f'exec "{python.as_posix()}" "{program.as_posix()}" "{state.as_posix()}" "$@"\n',
+                encoding="utf-8")
+            wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        return state
+
+    return install
+
+
+def _state(path: Path) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
+
+
+def _priorities(state: dict[str, Any]) -> list[str]:
+    return [p["locationName"]
+            for p in sorted(state["failoverPolicies"], key=lambda p: p["failoverPriority"])]
+
+
+INPUTS = {"group": "rg", "account": "db"}
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+def test_failover_waits_at_the_gate_then_moves_the_write_region(
+    module: str, shell: str, fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell)
+    rb = _sample(module)
+    env = Env()
+
+    first = _run(env, rb, **INPUTS, region="West US")
+    assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL, first.message
+    assert first.stage == "failover"
+    preflight = _record(env, "stage-completed", "preflight")
+    assert "ready to move writes from eastus to westus" in preflight.after_state  # type: ignore[attr-defined]
+    assert _state(state)["failovers"] == 0
+
+    _approve(env, rb, "failover")
+    second = _run(env, rb, **INPUTS, region="West US")
+    assert second.outcome is RunOutcome.SUCCEEDED, second.message
+    after = _state(state)
+    assert after["failovers"] == 1
+    assert after["writeLocations"] == [{"locationName": "West US"}]
+    assert _priorities(after) == ["West US", "East US", "North Europe"]
+    done = _record(env, "stage-completed", "failover")
+    assert done.after_state.startswith("westus\n")  # type: ignore[attr-defined]
+    assert "westus, Succeeded" in _record(env, "stage-completed", "verify").after_state  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+@pytest.mark.parametrize("region,changes,reason", [
+    ("centralus", {}, "no replica in centralus"),
+    ("westus", {"enableMultipleWriteLocations": True}, "writes in several regions"),
+    ("westus", {"provisioningState": "Updating"}, "Updating, not Succeeded"),
+])
+def test_preflight_stops_the_run_before_anything_changes(
+    module: str, shell: str, region: str, changes: dict[str, Any], reason: str,
+    fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell, **changes)
+    rb = _sample(module)
+    env = Env()
+
+    result = _run(env, rb, **INPUTS, region=region)
+    assert result.outcome is RunOutcome.FAILED, result.message
+    assert result.stage == "preflight"
+    failed = _record(env, "stage-failed", "preflight")
+    assert failed.native_exit_codes == (1,)  # type: ignore[attr-defined]
+    assert reason in failed.after_state  # type: ignore[attr-defined]
+    assert _state(state)["failovers"] == 0
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+def test_an_account_already_writing_in_the_region_is_not_failed_over(
+    module: str, shell: str, fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell)
+    rb = _sample(module)
+    env = Env()
+
+    assert _run(env, rb, **INPUTS, region="eastus").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    _approve(env, rb, "failover")
+    result = _run(env, rb, **INPUTS, region="eastus")
+    assert result.outcome is RunOutcome.SUCCEEDED, result.message
+    assert _state(state)["failovers"] == 0
+
+
+def test_the_failover_scripts_are_pinned_with_the_runbook() -> None:
+    for module, scripts in [
+        ("examples.cosmos_failover_python",
+         {"preflight.py", "failover.py", "write_region.py", "verify.py"}),
+        ("examples.cosmos_failover_pwsh",
+         {"Test-Preflight.ps1", "Invoke-Failover.ps1", "Get-WriteRegion.ps1",
+          "Test-WriteRegion.ps1"}),
+        ("examples.cosmos_failover_bash_az",
+         {"preflight.sh", "failover.sh", "write_region.sh", "verify.sh"}),
+    ]:
+        assert scripts <= set(_sample(module).version.sources), module
