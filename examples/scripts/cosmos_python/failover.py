@@ -39,7 +39,9 @@ where = ["--resource-group", group, "--name", account]
 
 # Read the account's regions now, not from the preflight, because time has
 # passed while the run waited for approval and the regions may have changed.
-shown = subprocess.run([az, "cosmosdb", "show", *where, "--output", "json"],
+# flush=True puts each progress line in the pipeline log at once.
+print(f"reading the regions of {account}", flush=True)
+shown =subprocess.run([az, "cosmosdb", "show", *where, "--output", "json"],
                        capture_output=True, text=True)
 if shown.returncode:
     sys.exit(shown.stderr.strip() or f"az exited {shown.returncode}")
@@ -58,8 +60,11 @@ order = first + [n for n in names if norm(n) != target]
 print(f"failing {account} over to {first[0]}: {', '.join(order)}", flush=True)
 # `az cosmosdb failover-priority-change` takes "Region=priority" pairs. Giving
 # the target priority 0 makes it the write region. az waits for Azure to
-# finish, so when it returns 0 the failover is done.
-moved = subprocess.run([az, "cosmosdb", "failover-priority-change", *where,
+# finish, so when it returns 0 the failover is done. That can take many
+# minutes with nothing printed, so say so; Astromech adds a "still running"
+# line to the log every 30 seconds while az is quiet.
+print("waiting for Azure to finish the failover (this can take a while)", flush=True)
+moved =subprocess.run([az, "cosmosdb", "failover-priority-change", *where,
                         "--failover-policies", *[f"{n}={i}" for i, n in enumerate(order)],
                         "--output", "none"])
 # Pass az's exit code on, so a failed failover fails the stage with that code.

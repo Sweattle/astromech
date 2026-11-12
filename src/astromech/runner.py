@@ -38,6 +38,12 @@ A handler may also call `ctx.record_output(StageOutput(...))` to put exit codes,
 digests and a short piece of output on the stage's audit record, and may have a
 `pinned_sources()` method naming files it runs, which are then pinned with the
 runbook (`astromech.scripts.ScriptStage` does both).
+
+Progress. Give the Runner a `progress` callback and it is told about each stage
+as the run goes (`StageEvent`): started, completed, skipped (already done on an
+earlier run), waiting for approval, failed, or stopped (outcome unknown). The
+command line uses it to show a pipeline what is happening while a long stage
+runs. A callback that raises is logged and ignored: progress never stops a run.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -263,6 +270,93 @@ class Runbook:
 
 
 # --------------------------------------------------------------------------- #
+# Progress while a run goes
+# --------------------------------------------------------------------------- #
+
+
+@unique
+class StageEventKind(Enum):
+    """What just happened to a stage."""
+
+    STARTED = "started"      # the stage is about to run (observe, then act)
+    COMPLETED = "completed"  # it ran and finished
+    SKIPPED = "skipped"      # an earlier run already finished it
+    WAITING = "waiting"      # it needs an approval before it can run
+    FAILED = "failed"        # it failed, so the run stops here
+    STOPPED = "stopped"      # the run stopped here with its outcome unknown
+
+
+@dataclass(frozen=True)
+class StageEvent:
+    """One step of a run's progress, for a `Runner` progress callback.
+
+    `number` counts from 1, out of `total` stages. `finished` is how many stages
+    are done (completed or skipped) so far, this one included. `seconds` is how
+    long the stage ran, set on the event that ends a stage started on this run.
+    """
+
+    kind: StageEventKind
+    stage: Stage
+    number: int
+    total: int
+    finished: int
+    seconds: float | None = None
+    message: str | None = None
+
+
+ProgressCallback = Callable[[StageEvent], None]
+
+
+def format_duration(seconds: float) -> str:
+    """4.2s, 3m05s, 1h02m: short enough to read at a glance in a log."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, secs = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m{secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m"
+
+
+class _Progress:
+    """Tells the callback about one run's stages. Never raises."""
+
+    def __init__(self, callback: ProgressCallback | None, total: int) -> None:
+        self._callback = callback
+        self._total = total
+        self._number = 0
+        self._finished = 0
+        self._started_at: float | None = None
+
+    def begin(self, number: int) -> None:
+        """Move on to stage `number` (counting from 1)."""
+        self._number = number
+        self._started_at = None
+
+    @property
+    def ran(self) -> bool:
+        """True if the current stage was started on this run."""
+        return self._started_at is not None
+
+    def tell(self, kind: StageEventKind, stage: Stage,
+             message: str | None = None) -> None:
+        if kind is StageEventKind.STARTED:
+            self._started_at = time.monotonic()
+        if kind in (StageEventKind.COMPLETED, StageEventKind.SKIPPED):
+            self._finished += 1
+        seconds = None
+        if kind is not StageEventKind.STARTED and self._started_at is not None:
+            seconds = time.monotonic() - self._started_at
+        if self._callback is None:
+            return
+        try:
+            self._callback(StageEvent(kind, stage, self._number, self._total,
+                                      self._finished, seconds, message))
+        except Exception:
+            _log.exception("progress callback failed on stage %s", stage.value)
+
+
+# --------------------------------------------------------------------------- #
 # What the caller gets back
 # --------------------------------------------------------------------------- #
 
@@ -409,10 +503,13 @@ class Runner:
         audit_reader: AuditReader | None = None,
         lease_ttl: timedelta = timedelta(minutes=5),
         renew_every: timedelta | None = None,
+        progress: ProgressCallback | None = None,
     ) -> None:
         """`audit_reader` lets the Runner catch up audit records whose first
         write failed; pass the same store as the emitter's sink. Without it a
-        failed audit write still stops the run, but nothing is caught up."""
+        failed audit write still stops the run, but nothing is caught up.
+
+        `progress` is told about each stage as the run goes (see `StageEvent`)."""
         self._lock = lock
         self._ledger = ledger
         self._runs = runs
@@ -423,6 +520,7 @@ class Runner:
         self._workload_identity = workload_identity
         self._lease_ttl = lease_ttl
         self._renew_every = renew_every
+        self._progress = progress
 
     def run(
         self,
@@ -517,10 +615,22 @@ class Runner:
             return self._park(record, None, token, _audit_failed(
                 "the audit trail could not be written, so nothing was done", error))
 
-        for stage in definition:
-            stop = self._step(runbook, record, stage, keeper, trail)
-            if stop is not None:
-                return self._finish(record, stage, stop, token)
+        stages = list(definition)
+        progress = _Progress(self._progress, len(stages))
+        for number, stage in enumerate(stages, start=1):
+            progress.begin(number)
+            stop = self._step(runbook, record, stage, keeper, trail, progress)
+            if stop is None:
+                if progress.ran:
+                    progress.tell(StageEventKind.COMPLETED, stage)
+                continue
+            if stop.outcome is RunOutcome.WAITING_FOR_APPROVAL:
+                progress.tell(StageEventKind.WAITING, stage, stop.message)
+            elif stop.outcome is RunOutcome.FAILED:
+                progress.tell(StageEventKind.FAILED, stage, stop.message)
+            else:
+                progress.tell(StageEventKind.STOPPED, stage, stop.message)
+            return self._finish(record, stage, stop, token)
 
         return self._finish(
             record, None, _Stop(RunOutcome.SUCCEEDED, RunState.SUCCEEDED, None), token
@@ -667,7 +777,7 @@ class Runner:
 
     def _step(
         self, runbook: Runbook, run: RunRecord, stage: Stage, keeper: LeaseKeeper,
-        trail: _Trail,
+        trail: _Trail, progress: _Progress,
     ) -> _Stop | None:
         """Run one stage. Return None to go on to the next stage, or a `_Stop`."""
         token = keeper.fencing_token
@@ -693,6 +803,7 @@ class Runner:
                                    approval, trail, token)
             if error is not None:
                 return self._audit_stop(stage, error)
+            progress.tell(StageEventKind.SKIPPED, stage)
             return None
         if existing is not None and existing.state is OperationState.FAILED:
             error = self._catch_up(run, stage, "stage-failed", existing,
@@ -709,6 +820,7 @@ class Runner:
                          _audit_note(error).strip("; ") or None)
 
         reported: list[StageOutput] = []
+        progress.tell(StageEventKind.STARTED, stage)
         try:
             self._runs.set_state(
                 rb, run_id, fencing_token=token, state=RunState.RUNNING,
@@ -988,12 +1100,16 @@ def _policy(stage: Stage) -> str:
 
 __all__ = [
     "PinsSources",
+    "ProgressCallback",
     "ResumableStage",
     "RunOutcome",
     "RunResult",
     "Runbook",
     "Runner",
     "StageContext",
+    "StageEvent",
+    "StageEventKind",
     "StageHandler",
     "StageOutput",
+    "format_duration",
 ]

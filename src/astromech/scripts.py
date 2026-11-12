@@ -20,7 +20,9 @@ What the Runner and the stage do between them:
   nothing ran, so the stage fails as "safe to re-run". A script that runs past
   its `timeout` is stopped and its outcome is unknown.
 * **Output.** Every line is passed through to the log as it comes, prefixed
-  with the stage id. The stage's audit record gets the exit code, a SHA-256 of
+  with the stage id. A script that goes quiet for `heartbeat` seconds (30 by
+  default) gets a "still running, 4m10s elapsed" line, so a long wait (a
+  failover that ``az`` blocks on) does not look like a hung pipeline. The stage's audit record gets the exit code, a SHA-256 of
   the script and of everything it wrote, and the last few KB of its output.
   Strings that look like secrets (``sig=``, ``AccountKey=``, ``password=``...)
   are masked first.
@@ -76,12 +78,14 @@ from typing import IO, TextIO
 
 from .nativeedge import redact_for_log
 from .operations import PreIssuanceFailure, ProviderTerminalFailure
-from .runner import StageContext, StageOutput
+from .runner import StageContext, StageOutput, format_duration
 from .versioning import file_digest
 
 SHELLS = ("python", "pwsh", "bash", "dotnet")
 
 DEFAULT_TIMEOUT_SECONDS = 3600.0
+# After this many seconds with no output, say the script is still running.
+DEFAULT_HEARTBEAT_SECONDS = 30.0
 
 # What is kept of the output for the audit record (the log gets all of it).
 _STDOUT_TAIL_CHARS = 3000
@@ -140,6 +144,8 @@ class ScriptStage:
         want: The state `check` should print once the stage is done: a string,
             or a function of the stage context such as `from_input("value")`.
         timeout: Seconds before the script is stopped; None for no limit.
+        heartbeat: Seconds of silence before a "still running" line is
+            written; None for none.
         env: Extra environment variables for the script (not secrets: use the
             environment of the worker for those).
         cwd: Where the script runs; the current directory if None.
@@ -156,6 +162,7 @@ class ScriptStage:
         check: str | Path | None = None,
         want: str | Callable[[StageContext], str] | None = None,
         timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
+        heartbeat: float | None = DEFAULT_HEARTBEAT_SECONDS,
         env: Mapping[str, str] | None = None,
         cwd: str | Path | None = None,
         base: str | Path | None = None,
@@ -176,6 +183,9 @@ class ScriptStage:
         self.args = tuple(args)
         self.want = want
         self.timeout = timeout
+        if heartbeat is not None and heartbeat <= 0:
+            raise ValueError("heartbeat must be a positive number of seconds, or None")
+        self.heartbeat = heartbeat
         self.env = dict(env or {})
         self.cwd = Path(cwd) if cwd is not None else None
         self._pinned: dict[Path, str] = {}
@@ -270,7 +280,7 @@ class ScriptStage:
         out = _Pump(proc.stdout, sys.stdout, prefix, _STDOUT_TAIL_CHARS)
         err = _Pump(proc.stderr, sys.stderr, prefix, _STDERR_TAIL_CHARS)
         try:
-            self._wait(ctx, proc, started)
+            self._wait(ctx, proc, started, prefix, (out, err))
         except BaseException:
             _stop(proc)
             raise
@@ -290,7 +300,8 @@ class ScriptStage:
         )
 
     def _wait(self, ctx: StageContext, proc: subprocess.Popen[bytes],
-              started: float) -> None:
+              started: float, prefix: str, pumps: Sequence[_Pump]) -> None:
+        last_beat = started
         while True:
             try:
                 proc.wait(timeout=_POLL_SECONDS)
@@ -298,6 +309,13 @@ class ScriptStage:
             except subprocess.TimeoutExpired:
                 pass
             ctx.ensure_lease()  # raises LeaseLostError: stop the script
+            now = time.monotonic()
+            if self.heartbeat is not None:
+                quiet_since = max([last_beat, *(p.last_output for p in pumps)])
+                if now - quiet_since >= self.heartbeat:
+                    _say(f"{prefix}still running, "
+                         f"{format_duration(now - started)} elapsed")
+                    last_beat = now
             if self.timeout is not None and time.monotonic() - started > self.timeout:
                 raise ScriptTimeout(
                     f"ran past its {self.timeout:g}s timeout and was stopped; "
@@ -404,6 +422,15 @@ def _absolute(root: Path, path: str | Path) -> Path:
     return (p if p.is_absolute() else root / p).resolve()
 
 
+def _say(text: str) -> None:
+    """A line of Astromech's own in the log, among the script's lines."""
+    try:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass  # a closed console must not stop the script
+
+
 def _stop(proc: subprocess.Popen[bytes]) -> None:
     if proc.poll() is None:
         proc.kill()
@@ -452,12 +479,15 @@ class _Pump:
         self._hash = hashlib.sha256()
         self._lines: deque[str] = deque()
         self._kept = 0
+        # When the last line came (time.monotonic), for the heartbeat.
+        self.last_output = time.monotonic()
         self._thread = threading.Thread(target=self._read, daemon=True)
         self._thread.start()
 
     def _read(self) -> None:
         with self._pipe:
             for raw in iter(self._pipe.readline, b""):
+                self.last_output = time.monotonic()
                 self._hash.update(raw)
                 line = redact_for_log([raw.decode("utf-8", errors="replace")
                                        .rstrip("\r\n")])[0]
@@ -483,6 +513,7 @@ class _Pump:
 
 
 __all__ = [
+    "DEFAULT_HEARTBEAT_SECONDS",
     "SHELLS",
     "UNCHECKED",
     "CheckFailed",

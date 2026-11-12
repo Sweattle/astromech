@@ -46,6 +46,14 @@ writes logging commands: errors and warnings show up on the run summary, and the
 step gets output variables ``outcome``, ``exitCode``, ``stage`` and ``runId``.
 ``--result-file`` writes the full result as JSON; ``--json`` prints only that JSON.
 
+Progress: ``run`` says what it is doing as it goes, not only at the end. Each
+stage gets a line when it starts and when it finishes, is skipped, waits for
+approval or fails, and a script stage's output is shown line by line as it
+comes. Inside Azure DevOps each stage's output is a collapsible group, the
+finish lines are sections, and the step's progress shows stages done out of the
+total (``task.setprogress``). Every line is flushed at once, so a pipeline log
+never waits on a buffer.
+
 Settings can come from flags or environment variables (``ASTROMECH_*``), so a
 pipeline can set them once. See ``README.md`` for a sample pipeline.
 """
@@ -77,7 +85,14 @@ from .clock import Clock, SystemClock
 from .ledger import LedgerError, OperationLedger
 from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
-from .runner import RunOutcome, Runbook, Runner
+from .runner import (
+    RunOutcome,
+    Runbook,
+    Runner,
+    StageEvent,
+    StageEventKind,
+    format_duration,
+)
 from .runs import (
     RunError,
     RunLog,
@@ -294,6 +309,12 @@ def _escape_property(text: str) -> str:
     return _escape_data(text).replace(";", "%3B").replace("]", "%5D")
 
 
+def _one_line(text: str) -> str:
+    """A formatting command (``##[section]``...) is one line: fold the rest in."""
+    return " ".join(text.split())
+
+
+
 class Output:
     """Writes human lines, plus Azure DevOps logging commands when enabled."""
 
@@ -302,39 +323,92 @@ class Output:
         self._ado = azure_devops
         self._quiet = quiet  # --json: nothing but the JSON document
 
+    def _write(self, text: str) -> None:
+        # Flushed every time: a pipeline captures stdout through a pipe, which
+        # Python would otherwise buffer until the run ends.
+        print(text, file=self._stream, flush=True)
+
     def line(self, text: str = "") -> None:
         if not self._quiet:
-            print(text, file=self._stream)
+            self._write(text)
 
     def group(self, title: str) -> None:
         if self._ado and not self._quiet:
-            print(f"##[group]{title}", file=self._stream)
+            self._write(f"##[group]{title}")
         else:
             self.line(title)
 
     def end_group(self) -> None:
         if self._ado and not self._quiet:
-            print("##[endgroup]", file=self._stream)
+            self._write("##[endgroup]")
 
     def issue(self, kind: str, text: str) -> None:
         if self._quiet:
             return
         if self._ado:
-            print(f"##vso[task.logissue type={kind}]{_escape_data(text)}",
-                  file=self._stream)
+            self._write(f"##vso[task.logissue type={kind}]{_escape_data(text)}")
         else:
-            print(f"{kind.upper()}: {text}", file=self._stream)
+            self._write(f"{kind.upper()}: {text}")
 
     def variable(self, name: str, value: str) -> None:
         if self._ado and not self._quiet:
-            print(
+            self._write(
                 f"##vso[task.setvariable variable={_escape_property(name)};"
-                f"isOutput=true]{_escape_data(value)}",
-                file=self._stream,
+                f"isOutput=true]{_escape_data(value)}"
             )
 
     def document(self, payload: Mapping[str, Any]) -> None:
-        print(json.dumps(payload, indent=2, sort_keys=True), file=self._stream)
+        self._write(json.dumps(payload, indent=2, sort_keys=True))
+
+    # -- live progress, while `run` goes -------------------------------- #
+
+    def _mark(self, kind: str, text: str) -> None:
+        """A line Azure DevOps colours (section, warning, error); plain otherwise.
+
+        These are formatting commands, not ``task.logissue``: the run summary
+        still gets one issue, from the end of the run, not one per stage."""
+        if self._ado:
+            self._write(f"##[{kind}]{_one_line(text)}")
+        else:
+            self._write(text)
+
+    def _progress(self, event: StageEvent) -> None:
+        if self._ado:
+            percent = event.finished * 100 // max(event.total, 1)
+            self._write(f"##vso[task.setprogress value={percent};]"
+                        f"{event.finished} of {event.total} stages done")
+
+    def stage_event(self, event: StageEvent) -> None:
+        """Say what just happened to a stage. The Runner's progress callback."""
+        if self._quiet:
+            return
+        name = f"Stage {event.number} of {event.total}: {event.stage.value}"
+        took = f" in {format_duration(event.seconds)}" if event.seconds is not None else ""
+        after = (f" after {format_duration(event.seconds)}"
+                 if event.seconds is not None else "")
+        why = f": {event.message}" if event.message else ""
+        kind = event.kind
+        if kind is StageEventKind.STARTED:
+            # The stage's own output (a script's lines) lands inside the group.
+            if self._ado:
+                self._write(f"##[group]{name}")
+            else:
+                self._write(f"{name} started")
+            return
+        if event.seconds is not None:
+            self.end_group()  # close the group STARTED opened
+        if kind is StageEventKind.COMPLETED:
+            self._mark("section", f"{name} done{took}")
+            self._progress(event)
+        elif kind is StageEventKind.SKIPPED:
+            self._write(f"{name} already done on an earlier run, skipped")
+            self._progress(event)
+        elif kind is StageEventKind.WAITING:
+            self._mark("warning", f"{name} is waiting for approval")
+        elif kind is StageEventKind.FAILED:
+            self._mark("error", f"{name} failed{after}{why}")
+        else:
+            self._mark("error", f"{name} stopped{after}, outcome unknown{why}")
 
 
 # --------------------------------------------------------------------------- #
@@ -645,6 +719,7 @@ def cmd_run(
         audit=svc.audit, audit_reader=svc.audit_reader,
         clock=svc.clock, workload_identity=svc.workload_identity,
         lease_ttl=timedelta(seconds=args.lease_ttl),
+        progress=out.stage_event,
     )
     try:
         result = runner.run(

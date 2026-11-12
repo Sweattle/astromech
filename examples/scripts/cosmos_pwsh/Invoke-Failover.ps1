@@ -29,7 +29,8 @@ $where = @('--resource-group', $env:ASTROMECH_INPUT_GROUP, '--name', $account)
 
 # Read the regions now, not from the preflight: the run may have waited a long
 # time for approval, and the regions may have changed since.
-$json = az cosmosdb show @where --output json
+"reading the regions of $account"
+$json =az cosmosdb show @where --output json
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 # Keep the names as Azure spells them ("West US") for the az call.
 $names = @(($json | Out-String | ConvertFrom-Json).failoverPolicies |
@@ -44,7 +45,10 @@ $order = @($first[0]) + @($names | Where-Object { (Format-Region $_) -ne $target
 # Build the "Region=priority" pairs that failover-priority-change takes.
 $policies = for ($i = 0; $i -lt $order.Count; $i++) { "$($order[$i])=$i" }
 # Giving the target priority 0 makes it the write region. az waits for Azure
-# to finish, so exit code 0 means the failover is done.
+# to finish, so exit code 0 means the failover is done. That can take many
+# minutes with nothing printed, so say so; Astromech adds a "still running"
+# line to the log every 30 seconds while az is quiet.
+"waiting for Azure to finish the failover (this can take a while)"
 az cosmosdb failover-priority-change @where --failover-policies @policies --output none
 # Pass az's exit code on, so a failed failover fails the stage with that code.
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

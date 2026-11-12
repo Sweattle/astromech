@@ -122,9 +122,11 @@ tag = Runbook("tag-group", [
   outcome is unknown.
 - The run's inputs reach the script as `ASTROMECH_INPUT_<NAME>` environment
   variables. Arguments are a fixed list; no shell is involved.
-- Output streams to the log as it comes, with secret-looking strings masked. The
-  stage's audit record gets the exit code, SHA-256s of the script and its
-  output, and the end of the output.
+- Output streams to the log as it comes, with secret-looking strings masked. If
+  the script goes quiet for `heartbeat` seconds (default 30, `None` turns it
+  off), a `still running, 4m10s elapsed` line is added, so a long wait such as a
+  failover doesn't look like a hung pipeline. The stage's audit record gets the
+  exit code, SHA-256s of the script and its output, and the end of the output.
 - `check` is a script whose last line of output is the current state, and `want`
   is the state you want. A re-run that finds it already there does nothing, and
   a script that exits 0 without getting there fails. Without a check the stage
@@ -183,6 +185,26 @@ Inside Azure DevOps the command also writes logging commands: errors and warning
 appear on the run summary, and the step sets output variables `outcome`,
 `exitCode`, `stage` and `runId`. `--result-file result.json` saves the full result
 as JSON; `--json` prints only that.
+
+`run` shows progress while it goes, not only at the end. Each stage gets a line
+when it starts, and again when it finishes (with how long it took), is skipped
+because an earlier run did it, waits for approval, or fails. Inside Azure DevOps
+each stage's output is a collapsible group, the finish line is a section, a
+failure is a red error line straight away, and the step's progress shows how
+many stages are done (`task.setprogress`). The run summary still gets one issue
+for the run, from the end. Everything is flushed as it's written. `--json`
+prints no progress.
+
+```
+##[group]Stage 3 of 4: failover
+[failover] waiting for Azure to finish the failover (this can take a while)
+[failover] still running, 30.0s elapsed
+[failover] still running, 1m00s elapsed
+[failover] cosmos-demo now writes in West US (run 1234)
+##[endgroup]
+##[section]Stage 3 of 4: failover done in 6m12s
+##vso[task.setprogress value=75;]3 of 4 stages done
+```
 
 Every step writes to the audit trail, which by default lives in its own Azure
 Table (`--audit-table`, default `astromechaudit`) next to the state table. The

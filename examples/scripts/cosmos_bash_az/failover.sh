@@ -29,6 +29,7 @@ target=$(norm "$ASTROMECH_INPUT_REGION")
 # Read the regions now, not from the preflight: the run may have waited a long
 # time for approval, and the regions may have changed since. Split them into
 # the target (kept as Azure spells it, "West US") and the rest, in priority order.
+echo "reading the regions of $account"
 first=""
 rest=()
 while IFS= read -r name; do
@@ -49,6 +50,9 @@ policies=("$first=0")
 for i in "${!rest[@]}"; do policies+=("${rest[$i]}=$((i + 1))"); done
 echo "failing $account over to $first: ${policies[*]}"
 # az waits for Azure to finish, so when it returns 0 the failover is done.
+# That can take many minutes with nothing printed, so say so; Astromech adds a
+# "still running" line to the log every 30 seconds while az is quiet.
+echo "waiting for Azure to finish the failover (this can take a while)"
 az cosmosdb failover-priority-change "${where[@]}" \
     --failover-policies "${policies[@]}" --output none
 # The Runner now runs write_region.sh again; it must print the target region,
