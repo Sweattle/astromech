@@ -27,6 +27,13 @@ SAMPLES = [
     ("examples.cosmos_failover_bash_az", "bash"),
 ]
 
+# The stand-in `az`. It keeps one Cosmos DB account in a JSON file (its path
+# is the first argument) and answers only the calls the sample scripts make:
+#   az cosmosdb show ... [--query <one of the queries below>] [--output tsv|json]
+#   az cosmosdb failover-priority-change ... --failover-policies "Region=N" ...
+# A failover rewrites the priorities, moves the write region to priority 0 and
+# counts itself in "failovers", so a test can tell whether one really ran.
+# Anything else exits 9, so a script calling az in a new way fails loudly.
 FAKE_AZ = r'''
 import json, sys
 
@@ -85,6 +92,8 @@ else:
 
 
 def _account(**changes: Any) -> dict[str, Any]:
+    # A healthy, single-write account in three regions, writing in East US.
+    # A test passes `changes` to make it unhealthy, multi-write, and so on.
     account: dict[str, Any] = {
         "name": "db",
         "resourceGroup": "rg",
@@ -155,6 +164,9 @@ def test_failover_waits_at_the_gate_then_moves_the_write_region(
     rb = _sample(module)
     env = Env()
 
+    # First run: preflight passes, then the run stops at the approval gate
+    # and nothing has been failed over yet. "West US" (with a space) checks
+    # that region names are compared the same way everywhere.
     first = _run(env, rb, **INPUTS, region="West US")
     assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL, first.message
     assert first.stage == "failover"
@@ -162,6 +174,8 @@ def test_failover_waits_at_the_gate_then_moves_the_write_region(
     assert "ready to move writes from eastus to westus" in preflight.after_state  # type: ignore[attr-defined]
     assert _state(state)["failovers"] == 0
 
+    # Approve, run again: exactly one failover, West US now first and writing,
+    # the other regions kept in their old order, and verify saw the result.
     _approve(env, rb, "failover")
     second = _run(env, rb, **INPUTS, region="West US")
     assert second.outcome is RunOutcome.SUCCEEDED, second.message
@@ -190,6 +204,8 @@ def test_preflight_stops_the_run_before_anything_changes(
     rb = _sample(module)
     env = Env()
 
+    # The run fails at preflight with exit 1 and the reason in its output,
+    # before the approval gate, and the account is never touched.
     result = _run(env, rb, **INPUTS, region=region)
     assert result.outcome is RunOutcome.FAILED, result.message
     assert result.stage == "preflight"
@@ -209,6 +225,8 @@ def test_an_account_already_writing_in_the_region_is_not_failed_over(
     rb = _sample(module)
     env = Env()
 
+    # The account already writes in East US. The run still stops for approval,
+    # but once approved the check sees East US and skips the failover script.
     assert _run(env, rb, **INPUTS, region="eastus").outcome is RunOutcome.WAITING_FOR_APPROVAL
     _approve(env, rb, "failover")
     result = _run(env, rb, **INPUTS, region="eastus")
@@ -217,6 +235,8 @@ def test_an_account_already_writing_in_the_region_is_not_failed_over(
 
 
 def test_the_failover_scripts_are_pinned_with_the_runbook() -> None:
+    # Every script, checks included, is part of the runbook's version pin, so
+    # editing one stops a run that is waiting for approval.
     for module, scripts in [
         ("examples.cosmos_failover_python",
          {"preflight.py", "failover.py", "write_region.py", "verify.py"}),

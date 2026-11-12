@@ -18,15 +18,23 @@ from astromech.models import Reversibility, Stage
 from astromech.runner import Runbook
 from astromech.scripts import ScriptStage
 
+# The same region normalising `want` as the Python sample ("West US" ->
+# "westus"), so all three samples compare regions the same way.
 from examples.cosmos_failover_python import target_region
 
+# Same three stages as examples/cosmos_failover_python.py, which explains each
+# one in full. Only the scripts (and shell="bash") differ.
 runbook = Runbook("cosmos-failover-bash-az", [
+    # 1. Read-only checks; a failure here stops the run before the gate.
     (Stage("preflight", Reversibility.READ_ONLY),
      ScriptStage("scripts/cosmos_bash_az/preflight.sh", shell="bash")),
+    # 2. The approval gate and the failover itself. The check script makes it
+    #    a no-op when the account already writes in the target region.
     (Stage("failover", Reversibility.IRREVERSIBLE, gated=True),
      ScriptStage("scripts/cosmos_bash_az/failover.sh", shell="bash",
                  check="scripts/cosmos_bash_az/write_region.sh", want=target_region,
                  timeout=3600)),
+    # 3. Read-only confirmation that Azure reports the new write region.
     (Stage("verify", Reversibility.READ_ONLY),
      ScriptStage("scripts/cosmos_bash_az/verify.sh", shell="bash")),
 ])
