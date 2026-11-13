@@ -67,10 +67,10 @@
 
   <!-- product 2: the Azure Automation module -->
   <g>
-    <rect x="780" y="176" width="470" height="84" rx="18" fill="#13213a" stroke="#ff6b8b" stroke-width="3"/>
-    <rect x="796" y="190" width="56" height="56" rx="12" fill="#0b1020" stroke="#7fe3c4" stroke-width="2"/>
+    <rect x="780" y="176" width="470" height="84" rx="18" fill="#13213a" stroke="#0078d4" stroke-width="3"/>
+    <rect x="796" y="190" width="56" height="56" rx="12" fill="#0b1020" stroke="#0078d4" stroke-width="2"/>
     <!-- a simple cloud with a gear-ish dot, original glyph -->
-    <path d="M813 231 a9 9 0 0 1 3 -17 a12 12 0 0 1 22 -3 a9 9 0 0 1 4 20 z" fill="#7fe3c4"/>
+    <path d="M813 231 a9 9 0 0 1 3 -17 a12 12 0 0 1 22 -3 a9 9 0 0 1 4 20 z" fill="#0078d4"/>
     <circle cx="827" cy="225" r="4" fill="#0b1020"/>
     <text x="868" y="215" class="prod">Astromech.Automation</text>
     <text x="868" y="242" class="sub">PowerShell 7.4 · Azure Automation</text>
