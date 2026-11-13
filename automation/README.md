@@ -1,0 +1,116 @@
+# Astromech.Automation
+
+A PowerShell 7 module that runs inside Azure Automation and adds the safety layer Automation lacks.
+
+**Status:** built and tested locally: in memory, against the Azurite emulator, and against the Python CLI's own code. It has not yet run in a real Automation account. See "What is not proven yet".
+
+## What it adds to Azure Automation
+
+| Automation gap | What the module does |
+|---|---|
+| No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in their own table that the runbook's identity can only read. |
+| No checkpoints in PowerShell 7 | A ledger. A new job with the same run id skips finished stages and never repeats an irreversible one. |
+| Jobs stopped at 3 hours | A time budget stops the job cleanly between stages (`paused`). The next job carries on. |
+| No "one job at a time on this resource" | A lease row per resource, with a fencing token that shuts out a stale job. |
+| Logs kept 30 days, editable | A hash-chained audit in a write-once append blob. |
+| PowerShell 7 runbooks can't be signed | A version pin. A run refuses to resume on changed code until an approver accepts the change. |
+
+## A runbook
+
+```powershell
+param([string]$RunId, [string]$ResourceId, [string]$Value, [string]$StorageAccount)
+
+Import-Module Astromech.Automation
+Connect-AzAccount -Identity | Out-Null
+
+$runbook = New-AstroRunbook -Name 'tag-group' -Stages @(
+    New-AstroStage -Id 'show' -ReadOnly -Act { Get-AzResourceGroup -Id $ResourceId }
+    New-AstroStage -Id 'tag' -Gated -Irreversible `
+        -Observe { [string](Get-AzTag -ResourceId $ResourceId).Properties.TagsProperty['env'] } `
+        -Desired { $Value } `
+        -Act     { Update-AzTag -ResourceId $ResourceId -Tag @{ env = $Value } -Operation Merge | Out-Null }
+)
+
+Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
+    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+```
+
+The author writes only the stages. A full, commented copy is in [examples/Tag-ResourceGroup.ps1](examples/Tag-ResourceGroup.ps1).
+
+## How a gated run goes
+
+1. The Azure DevOps pipeline starts the Automation job with a run id.
+2. The job runs every stage it can, then stops at the gate. Its last output line is `ASTROMECH_SUMMARY {...}` with `"outcome":"waiting-for-approval"`.
+3. The pipeline waits on an ADO environment approval.
+4. The pipeline calls `Approve-AstroStage` under a **separate approver identity**, with the approver's name and a link to the ADO approval.
+5. The pipeline starts a new job with the **same run id**. Finished stages are skipped and the gated stage runs.
+
+## Outcomes
+
+| Outcome | Code | Meaning | Job ends |
+|---|---|---|---|
+| `succeeded` | 0 | All stages done | Completed |
+| `failed` | 1 | A stage failed | Failed |
+| `waiting-for-approval` | 2 | Stopped at a gate | Completed |
+| `indeterminate` | 3 | A person must look before anything more runs | Failed |
+| `lease-lost` | 3 | This job lost the lease and stopped | Failed |
+| `busy` | 4 | Another job holds the lease; nothing was done | Completed |
+| `runbook-changed` | 5 | The code is not what the run began with | Failed |
+| `paused` | 6 | Time budget nearly spent; start a new job | Completed |
+
+Codes 0 to 5 match the Astromech CLI.
+
+## Commands
+
+| Command | Who uses it | What it does |
+|---|---|---|
+| `New-AstroContext` | everyone | Says where the state lives and how to sign in |
+| `Initialize-AstroStorage` | setup | Creates the tables and the audit container |
+| `New-AstroStage`, `New-AstroRunbook` | author | Declare stages and bundle them |
+| `Invoke-AstroRunbook` | author | Runs or resumes a run |
+| `Stop-AstroStage` | author | Inside `Act`: say "nothing started" or "definitely refused" |
+| `Approve-AstroStage` | approver | Records an approval for a gated stage |
+| `Approve-AstroRepin` | approver | Accepts changed runbook code for one run |
+| `Reset-AstroStage` | operator | Reopens a failed or stuck stage |
+| `Get-AstroRunStatus` | operator | Shows a run across all its jobs |
+| `Get-AstroAudit`, `Test-AstroAudit` | operator | Reads the audit trail and checks its hash chain |
+
+Each has full help: `Get-Help Invoke-AstroRunbook -Full`.
+
+## Storage
+
+The layout is the same as the Astromech CLI (Python), so each tool can read the other's runs.
+
+| Where | Holds | Runbook identity | Approver identity |
+|---|---|---|---|
+| Table `astromech` | Lease, ledger and run records | read and write | read (optional) |
+| Table `astromechapprovals` | Approvals and repins | **read only** | write |
+| Container `astromech-audit` | One append blob per run | write | write (optional) |
+
+Set a time-based retention policy with protected append writes on the audit container. The module refuses to write the blob audit to a container without one, unless you pass `-AllowMutableAudit` (for an emulator or a trial).
+
+Sign-in uses the Automation managed identity through its identity endpoint. That endpoint only exists inside Azure, so the module cannot pick up a person's own Azure sign-in on a laptop. A connection string is accepted for local addresses only.
+
+## Tests
+
+```powershell
+Invoke-Pester -Path automation/tests
+```
+
+- `Astromech.Automation.Tests.ps1` runs in memory. No Azure, no emulator.
+- `Interop.Tests.ps1` runs the repo's Python audit code against trails this module writes, and the reverse.
+- `Azurite.Tests.ps1` runs against the Azurite emulator and is skipped when it isn't running.
+
+## What is not proven yet
+
+Nothing here has run in a real Automation account. Until the spike, each open question is built the safe way:
+
+| Open question | What is built |
+|---|---|
+| Does a background heartbeat run in the sandbox? | It is tried. The lease is also stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. |
+| Does Table and Blob REST work with the managed identity token? | The REST calls are proven on Azurite with its account key. Signing in with the identity token is not proven. |
+| Can a job read its own runbook file for the pin? | Not needed. The stage script blocks are hashed from memory. The file is hashed too when it can be read. |
+| Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m. |
+| Webhook JSON in PowerShell 7 | Not used. |
+
+Not built: stages that wait on an Azure long-running operation by handle. Split a long wait into a "start" stage and a read-only "check" stage.
