@@ -45,6 +45,9 @@ def target_region(ctx: StageContext) -> str:
     return ctx.inputs.get("region", "").replace(" ", "").lower()
 
 
+# needs_az=True on every stage: before each script (and its check) runs,
+# astromech.azguard checks that az is signed in to a personal account and
+# refuses a work one. See "The az account guard" in examples/README.md.
 # A runbook is an ordered list of (Stage, handler) pairs. The Runner runs them
 # in order, records each one in the ledger and the audit trail, and on a
 # re-run skips the stages that already finished.
@@ -53,7 +56,7 @@ runbook = Runbook("cosmos-failover-python", [
     #    again. A non-zero exit here stops the run before the approval gate,
     #    so nobody is asked to approve a failover that cannot work.
     (Stage("preflight", Reversibility.READ_ONLY),
-     ScriptStage("scripts/cosmos_python/preflight.py", shell="python")),
+     ScriptStage("scripts/cosmos_python/preflight.py", shell="python", needs_az=True)),
     # 2. Failover, behind the approval gate. gated=True makes the first run
     #    stop here (exit 2) until someone runs `astromech approve --stage
     #    failover`. IRREVERSIBLE because it moves live traffic: if it starts
@@ -64,12 +67,12 @@ runbook = Runbook("cosmos-failover-python", [
     #    must print the target or the stage fails.
     #    timeout=3600: a failover can take a while, so allow up to an hour.
     (Stage("failover", Reversibility.IRREVERSIBLE, gated=True),
-     ScriptStage("scripts/cosmos_python/failover.py", shell="python",
+     ScriptStage("scripts/cosmos_python/failover.py", shell="python", needs_az=True,
                  check="scripts/cosmos_python/write_region.py", want=target_region,
                  timeout=3600)),
     # 3. Verify. READ_ONLY: an independent look at the account after the
     #    failover, so the run only succeeds if Azure reports the new write
     #    region and a healthy (Succeeded) account.
     (Stage("verify", Reversibility.READ_ONLY),
-     ScriptStage("scripts/cosmos_python/verify.py", shell="python")),
+     ScriptStage("scripts/cosmos_python/verify.py", shell="python", needs_az=True)),
 ])

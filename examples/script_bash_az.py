@@ -19,11 +19,15 @@ from astromech.models import Reversibility, Stage
 from astromech.runner import Runbook
 from astromech.scripts import ScriptStage, from_input
 
+
+# needs_az=True on every stage: before each script (and its check) runs,
+# astromech.azguard checks that az is signed in to a personal account and
+# refuses a work one. See "The az account guard" in examples/README.md.
 runbook = Runbook("script-bash-az", [
     (Stage("show", Reversibility.READ_ONLY),
-     ScriptStage("scripts/bash_az/show_group.sh", shell="bash")),
+     ScriptStage("scripts/bash_az/show_group.sh", shell="bash", needs_az=True)),
     (Stage("tag", Reversibility.REVERSIBLE, gated=True),
-     ScriptStage("scripts/bash_az/set_tag.sh", shell="bash",
+     ScriptStage("scripts/bash_az/set_tag.sh", shell="bash", needs_az=True,
                  check="scripts/bash_az/get_tag.sh", want=from_input("value", "on"),
                  timeout=600)),
 ])

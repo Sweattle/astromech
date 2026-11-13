@@ -45,6 +45,33 @@ sample in the language you use.
    The account key above is Azurite's public, built-in development key, not a
    secret.
 
+## The az account guard
+
+Every sample that calls `az` refuses to run unless az is signed in to a
+personal account. Before each az script, Astromech runs `az account show`
+(which only reads az's local sign-in cache) and stops the stage if:
+
+* the tenant is the Microsoft corporate tenant, or the user ends in
+  `@microsoft.com`;
+* the tenant is in `ASTROMECH_AZ_BLOCK_TENANTS`, or the user's domain is in
+  `ASTROMECH_AZ_BLOCK_DOMAINS`;
+* `ASTROMECH_AZ_ALLOW_TENANTS` is set and the tenant is not in it;
+* az is not signed in, or its answer can't be read.
+
+Lists are separated by commas. A refused stage fails as "safe to re-run", so
+switch az to a personal account and run the same run id again. To check
+before a run:
+
+```powershell
+python -m astromech.azguard
+```
+
+To use a personal account without signing the work one out, give az its own
+folder: `$env:AZURE_CONFIG_DIR = "$HOME\.azure-personal"`, then `az login`.
+The guard checks whichever folder the scripts will use. Turn the guard on in
+your own runbooks with `ScriptStage(..., needs_az=True)` on every stage whose
+script calls az.
+
 ## How every sample runs
 
 All the samples follow the same pattern. Once you know it for one, you know it
@@ -262,3 +289,4 @@ To fail back, start a new run (a new `--run-id`) with the old region as
 | Exit 5 | The runbook's code or scripts changed since the run began | Put the old code back, or have an approver run `astromech repin` |
 | `set the run input group=<...>` | An input is missing | Add the `--input` it names |
 | `az is not on PATH` | The Azure CLI isn't installed or found | Install `az` and run `az login` |
+| `Astromech will not run az work on this account` | az is signed in to a work or blocked account | Sign az in to a personal account (see [the az account guard](#the-az-account-guard)), then run again |

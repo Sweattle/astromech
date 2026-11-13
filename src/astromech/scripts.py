@@ -40,6 +40,13 @@ What the Runner and the stage do between them:
   named in ``Runbook(..., sources=[...])``), so editing one makes a waiting run
   stop with RUNBOOK_CHANGED. Right before running, each file is hashed again and
   refused if it is no longer the file that was pinned.
+* **Azure account guard.** With ``needs_az=True`` (for any script that calls
+  ``az``), `astromech.azguard` checks who az is signed in as before the script
+  or its check runs, using the environment the script will get. A work account
+  (the Microsoft corporate tenant, an @microsoft.com user, or anything on
+  ``ASTROMECH_AZ_BLOCK_TENANTS``) is refused, and so is a tenant missing from
+  ``ASTROMECH_AZ_ALLOW_TENANTS`` when that is set. A refusal means nothing ran,
+  so the stage fails as "safe to re-run".
 * **Inputs.** The script gets the run's inputs as environment variables
   ``ASTROMECH_INPUT_<NAME>`` (upper case, anything not a letter or digit becomes
   ``_``), plus ``ASTROMECH_RUNBOOK_ID``, ``ASTROMECH_RUN_ID``, ``ASTROMECH_STAGE``,
@@ -76,6 +83,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TextIO
 
+from .azguard import check_az_account
 from .nativeedge import redact_for_log
 from .operations import PreIssuanceFailure, ProviderTerminalFailure
 from .runner import StageContext, StageOutput, format_duration
@@ -151,6 +159,9 @@ class ScriptStage:
         cwd: Where the script runs; the current directory if None.
         base: The folder relative paths are taken from; by default the folder
             of the calling module.
+        needs_az: True if the script (or its check) calls the Azure CLI. The
+            az account is then checked by `astromech.azguard` before each run,
+            and a work account is refused. Set it on every az-using stage.
     """
 
     def __init__(
@@ -166,6 +177,7 @@ class ScriptStage:
         env: Mapping[str, str] | None = None,
         cwd: str | Path | None = None,
         base: str | Path | None = None,
+        needs_az: bool = False,
     ) -> None:
         if shell not in SHELLS:
             raise ValueError(f"shell must be one of {', '.join(SHELLS)}: {shell!r}")
@@ -188,6 +200,7 @@ class ScriptStage:
         self.heartbeat = heartbeat
         self.env = dict(env or {})
         self.cwd = Path(cwd) if cwd is not None else None
+        self.needs_az = needs_az
         self._pinned: dict[Path, str] = {}
 
     def __repr__(self) -> str:
@@ -262,6 +275,15 @@ class ScriptStage:
         interpreter = find_interpreter(self.shell)
         argv = _argv(self.shell, interpreter, path, self.args)
         prefix = f"[{ctx.stage.value}{' ' + label if label else ''}] "
+        # Build the environment once, so the az guard checks exactly the
+        # environment (PATH, AZURE_CONFIG_DIR) that the script will run with.
+        env = self._environment(ctx)
+        if self.needs_az:
+            # Raises AzAccountRefused (a PreIssuanceFailure) on a work or
+            # unknown account, before the script is started: nothing ran.
+            account = check_az_account(environ=env)
+            _say(f"{prefix}az account allowed: {account.user_name} in tenant "
+                 f"{account.tenant_id}")
         started = time.monotonic()
         try:
             proc = subprocess.Popen(
@@ -271,7 +293,7 @@ class ScriptStage:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.cwd,
-                env=self._environment(ctx),
+                env=env,
             )
         except (OSError, ValueError) as exc:
             raise ScriptLaunchError(
