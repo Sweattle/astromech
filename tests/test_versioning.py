@@ -90,7 +90,10 @@ def test_the_same_code_gives_the_same_fingerprint(package: Path) -> None:
 def test_line_endings_do_not_change_it(package: Path) -> None:
     before = _load()
     for path in package.rglob("*.py"):
-        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        # On Windows the fixture's write_text already wrote CRLF. Go back to LF
+        # first, so the file ends up with plain CRLF and never "\r\r\n".
+        unix = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(unix.replace(b"\n", b"\r\n"))
     assert _load().fingerprint == before.fingerprint
 
 

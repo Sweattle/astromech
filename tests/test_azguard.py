@@ -193,10 +193,10 @@ def test_a_stage_without_needs_az_does_not_check(
 
 
 @pytest.mark.parametrize("module", [
-    "examples.script_bash_az",
-    "examples.cosmos_failover_bash_az",
-    "examples.cosmos_failover_pwsh",
-    "examples.cosmos_failover_python",
+    "examples.cli.script_bash_az",
+    "examples.cli.cosmos_failover_bash_az",
+    "examples.cli.cosmos_failover_pwsh",
+    "examples.cli.cosmos_failover_python",
 ])
 def test_every_az_sample_stage_is_guarded(module: str) -> None:
     # Every stage of an az sample must have the guard on, so a new stage

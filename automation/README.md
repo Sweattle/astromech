@@ -35,7 +35,9 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
     -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
 ```
 
-The author writes only the stages. A full, commented copy is in [examples/Tag-ResourceGroup.ps1](examples/Tag-ResourceGroup.ps1).
+The author writes only the stages. A full, commented copy is in [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
+
+More sample runbooks are in [examples/automation](../examples/automation/README.md): hello, script stages, and a Cosmos DB planned failover split into a start stage and a wait stage. They match the CLI's samples.
 
 ## How a gated run goes
 
@@ -100,6 +102,7 @@ Invoke-Pester -Path automation/tests
 - `Astromech.Automation.Tests.ps1` runs in memory. No Azure, no emulator.
 - `Interop.Tests.ps1` runs the repo's Python audit code against trails this module writes, and the reverse.
 - `Azurite.Tests.ps1` runs against the Azurite emulator and is skipped when it isn't running.
+- `Examples.Tests.ps1` runs every sample in `examples/automation` in memory, with stand-ins for the Az commands.
 
 ## What is not proven yet
 
@@ -113,4 +116,4 @@ Nothing here has run in a real Automation account. Until the spike, each open qu
 | Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m. |
 | Webhook JSON in PowerShell 7 | Not used. |
 
-Not built: stages that wait on an Azure long-running operation by handle. Split a long wait into a "start" stage and a read-only "check" stage.
+Not built: stages that wait on an Azure long-running operation by handle. Split a long wait into a "start" stage and a read-only "check" stage, as the [cosmos-failover sample](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) does.

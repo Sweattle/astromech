@@ -161,10 +161,10 @@ tag = Runbook("tag-group", [
 
 Interpreters are found on PATH; set `ASTROMECH_SHELL_PWSH`, `ASTROMECH_SHELL_BASH`
 and so on to an absolute path to choose one. Samples, one per language:
-[examples/script_python.py](examples/script_python.py),
-[examples/script_pwsh.py](examples/script_pwsh.py),
-[examples/script_bash_az.py](examples/script_bash_az.py) (tags a resource group
-with the Azure CLI) and [examples/script_csharp.py](examples/script_csharp.py).
+[examples/cli/script_python/runbook.py](examples/cli/script_python/runbook.py),
+[examples/cli/script_pwsh/runbook.py](examples/cli/script_pwsh/runbook.py),
+[examples/cli/script_bash_az/runbook.py](examples/cli/script_bash_az/runbook.py) (tags a resource group
+with the Azure CLI) and [examples/cli/script_csharp/runbook.py](examples/cli/script_csharp/runbook.py).
 
 When the change is a fix you want (stage 3 had a bug, stages 1 and 2 are done),
 an approver accepts it for that one run: `astromech repin --run-id 42 --by alice
@@ -180,15 +180,15 @@ call.
 Installing the package gives you an `astromech` command (or `python -m astromech`):
 
 ```
-astromech plan    --runbook examples.hello:runbook
-astromech run     --runbook examples.hello:runbook --run-id 42 --resource demo --input value=on
-astromech approve --runbook examples.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
-astromech run     --runbook examples.hello:runbook --run-id 42 --resource demo --input value=on
-astromech status  --runbook examples.hello:runbook --run-id 42
-astromech audit   --runbook examples.hello:runbook --run-id 42
-astromech reopen  --runbook examples.hello:runbook --run-id 42 --stage apply --by alice \
+astromech plan    --runbook examples.cli.hello:runbook
+astromech run     --runbook examples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech approve --runbook examples.cli.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
+astromech run     --runbook examples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech status  --runbook examples.cli.hello:runbook --run-id 42
+astromech audit   --runbook examples.cli.hello:runbook --run-id 42
+astromech reopen  --runbook examples.cli.hello:runbook --run-id 42 --stage apply --by alice \
                   --reason "checked the resource: nothing changed" --confirm-irreversible
-astromech repin   --runbook examples.hello:runbook --run-id 42 --by alice \
+astromech repin   --runbook examples.cli.hello:runbook --run-id 42 --by alice \
                   --reason "fix for the verify step"
 ```
 
@@ -302,8 +302,9 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
 
 Outcome codes 0 to 5 match the CLI; Automation adds `paused` (6). The
 [module README](automation/README.md) has the commands, outcomes and storage
-layout, [examples/Tag-ResourceGroup.ps1](automation/examples/Tag-ResourceGroup.ps1)
-is a full commented runbook, and Part 2 of the [user guide](docs/user-guide.md)
+layout, [Tag-ResourceGroup.ps1](examples/automation/tag-resource-group/Tag-ResourceGroup.ps1)
+is a full commented runbook, the [Automation samples guide](examples/automation/README.md)
+covers the rest (hello, script stages and a Cosmos DB failover), and Part 2 of the [user guide](docs/user-guide.md)
 walks through it on Azurite.
 
 ## Develop
@@ -323,10 +324,14 @@ Invoke-Pester -Path automation/tests
 The Azurite-backed tests skip unless Azurite is running, Table on
 `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
 
-[examples/hello.py](examples/hello.py) is a small runbook to try the command line with,
-and `examples/script_*.py` are the same idea written as scripts. The
-[samples guide](examples/README.md) walks through every sample, including the
-Cosmos DB failovers: what each one does, its inputs, its stages and how to run it.
+Samples are in [examples](examples/README.md), one folder per product and one
+folder per sample. [examples/cli/hello](examples/cli/hello/runbook.py) is a small
+runbook to try the command line with, and `examples/cli/script_*` are the same
+idea written as scripts. The [CLI samples guide](examples/cli/README.md) walks
+through every sample, including the Cosmos DB failovers: what each one does, its
+inputs, its stages and how to run it. The
+[Automation samples guide](examples/automation/README.md) does the same for the
+Astromech.Automation versions of those runbooks.
 
 See [docs/core-spine-components.md](docs/core-spine-components.md) for how the
 pieces fit together and [docs/api-reference.md](docs/api-reference.md) for the API.

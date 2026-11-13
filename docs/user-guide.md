@@ -82,7 +82,7 @@ mypy
 Check the install. `plan` only lists stages, so it needs no storage:
 
 ```bash
-astromech plan --runbook examples.hello:runbook
+astromech plan --runbook examples.cli.hello:runbook
 ```
 
 ## 2. Quick start on Azurite
@@ -124,7 +124,7 @@ not a secret. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
 it touches nothing real.
 
 ```bash
-astromech run --runbook examples.hello:runbook --run-id demo-1 --resource demo --input value=on
+astromech run --runbook examples.cli.hello:runbook --run-id demo-1 --resource demo --input value=on
 ```
 
 The run does `prepare`, then stops before `apply`, which is gated. It exits
@@ -141,8 +141,8 @@ WARNING: Run demo-1 is waiting for approval at stage apply. Approve it with: ast
 **Step 4. Approve it**, then run the same run id again:
 
 ```bash
-astromech approve --runbook examples.hello:runbook --run-id demo-1 --stage apply --by alice --evidence CHG-1
-astromech run     --runbook examples.hello:runbook --run-id demo-1 --resource demo --input value=on
+astromech approve --runbook examples.cli.hello:runbook --run-id demo-1 --stage apply --by alice --evidence CHG-1
+astromech run     --runbook examples.cli.hello:runbook --run-id demo-1 --resource demo --input value=on
 ```
 
 `prepare` is skipped because it is already done. `apply` and `verify` run, and
@@ -152,14 +152,14 @@ the command exits **0**. `hello-world.json` now holds `prepared`, `setting` and
 **Step 5. Look at the run and its audit trail:**
 
 ```bash
-astromech status --runbook examples.hello:runbook --run-id demo-1
-astromech audit  --runbook examples.hello:runbook --run-id demo-1
+astromech status --runbook examples.cli.hello:runbook --run-id demo-1
+astromech audit  --runbook examples.cli.hello:runbook --run-id demo-1
 ```
 
 `audit` lists every record (run started, intent recorded, stage completed,
 approval recorded...) and ends with `Hash chain intact. Last hash: ...`.
 
-> **Tip:** set `ASTROMECH_RUNBOOK=examples.hello:runbook` and
+> **Tip:** set `ASTROMECH_RUNBOOK=examples.cli.hello:runbook` and
 > `ASTROMECH_RUN_ID=demo-1` to stop typing `--runbook` and `--run-id`.
 
 ## 3. Write a runbook
@@ -303,7 +303,7 @@ runbook = Runbook("deploy", [...], version="1.4.0",
 checked out:
 
 ```bash
-astromech repin --runbook examples.hello:runbook --run-id 42 --by alice --reason "fix for the verify step"
+astromech repin --runbook examples.cli.hello:runbook --run-id 42 --by alice --reason "fix for the verify step"
 ```
 
 `repin` writes to the approvals table (which the runner identity can only read)
@@ -604,8 +604,8 @@ automation/
       Version.ps1               runbook fingerprint for the pin
       Runner.ps1                the stage loop, time budget, outcomes
       Core.ps1                  shared helpers
-  examples/Tag-ResourceGroup.ps1
-  tests/                        Pester: in memory, Python interop, Azurite
+  tests/                        Pester: in memory, Python interop, Azurite, the samples
+examples/automation/            sample runbooks, one folder each
 ```
 
 The module needs no other module. Storage is reached over REST, and sign-in
@@ -705,7 +705,7 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
 ```
 
 A full, commented copy is
-[automation/examples/Tag-ResourceGroup.ps1](../automation/examples/Tag-ResourceGroup.ps1).
+[examples/automation/tag-resource-group/Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
 
 **`New-AstroStage`**
 
@@ -901,23 +901,30 @@ uses a table `astromechaudit` instead.
 
 # Samples
 
+Samples are in [examples](../examples/README.md): `examples/cli` for the CLI and
+`examples/automation` for Astromech.Automation, with one folder per sample.
 Start with `hello`, then pick the sample in your language. The
-[samples guide](../examples/README.md) gives each one's inputs, stages and
-exact commands. Run the CLI samples from the repo root.
+[CLI samples guide](../examples/cli/README.md) and the
+[Automation samples guide](../examples/automation/README.md) give each one's
+inputs, stages and exact commands. Run the CLI samples from the repo root.
 
 | Sample | What it does | Written in | Needs |
 | --- | --- | --- | --- |
-| [hello](../examples/hello.py) | Sets a value in a local JSON file | Python classes | nothing extra |
-| [script_python](../examples/script_python.py) | Same, as scripts | Python scripts | nothing extra |
-| [script_pwsh](../examples/script_pwsh.py) | Same, as scripts | PowerShell 7 | `pwsh` |
-| [script_csharp](../examples/script_csharp.py) | Same, as scripts | single-file C# | .NET 10 SDK |
-| [script_bash_az](../examples/script_bash_az.py) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az` on a personal account |
-| [cosmos_failover_python](../examples/cosmos_failover_python.py), [_pwsh](../examples/cosmos_failover_pwsh.py), [_bash_az](../examples/cosmos_failover_bash_az.py) | Planned failover of a Cosmos DB account's write region | Python, PowerShell or Bash, with the Azure CLI | `az` on a personal account |
-| [Tag-ResourceGroup.ps1](../automation/examples/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
+| [hello](../examples/cli/hello/runbook.py) | Sets a value in a local JSON file | Python classes | nothing extra |
+| [script_python](../examples/cli/script_python/runbook.py) | Same, as scripts | Python scripts | nothing extra |
+| [script_pwsh](../examples/cli/script_pwsh/runbook.py) | Same, as scripts | PowerShell 7 | `pwsh` |
+| [script_csharp](../examples/cli/script_csharp/runbook.py) | Same, as scripts | single-file C# | .NET 10 SDK |
+| [script_bash_az](../examples/cli/script_bash_az/runbook.py) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az` on a personal account |
+| [cosmos_failover_python](../examples/cli/cosmos_failover_python/runbook.py), [_pwsh](../examples/cli/cosmos_failover_pwsh/runbook.py), [_bash_az](../examples/cli/cosmos_failover_bash_az/runbook.py) | Planned failover of a Cosmos DB account's write region | Python, PowerShell or Bash, with the Azure CLI | `az` on a personal account |
+| [Hello.ps1](../examples/automation/hello/Hello.ps1) | Sets a value in a local JSON file | Astromech.Automation | nothing extra; runs on Azurite too |
+| [Script-Stages.ps1](../examples/automation/script-stages/Script-Stages.ps1) | Same, with each stage a script file | Astromech.Automation | a Hybrid Worker or your own machine |
+| [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
+| [Cosmos-Failover.ps1](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region, as a start stage and a wait stage | Astromech.Automation | Azure Automation, Az.Accounts |
 | [Sample pipeline](../pipelines/azure-pipelines.yml) | Runs to the gate, waits on an ADO approval, approves, runs again | Azure DevOps YAML | see [section 7](#7-run-it-from-azure-devops) |
 
 The az samples (`script_bash_az` and the Cosmos failovers) act on real Azure and
-have only been run against a stand-in `az`. All of them use the az guard.
+have only been run against a stand-in `az`. The Automation samples have only
+been run in memory and on Azurite, with stand-ins for the Az commands. All of them use the az guard.
 
 ---
 

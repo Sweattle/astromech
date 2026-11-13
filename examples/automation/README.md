@@ -1,0 +1,220 @@
+# Astromech.Automation samples guide
+
+This folder holds sample runbooks for
+[Astromech.Automation](../../automation/README.md), the PowerShell 7 module
+that runs inside Azure Automation. They are the same runbooks as the
+[CLI samples](../cli/README.md), written the Automation way. Start with
+`hello`.
+
+| Sample | What it does | Runs in a cloud sandbox? | Needs |
+| --- | --- | --- | --- |
+| [hello](#hello) | Sets a value in a local JSON file | Yes | nothing extra |
+| [script-stages](#script-stages) | Same as hello, with each stage a script file | **No.** Hybrid Worker or your own machine | the `scripts` folder on disk |
+| [tag-resource-group](#tag-resource-group) | Tags an Azure resource group | Yes | Az.Resources |
+| [cosmos-failover](#cosmos-failover) | Moves a Cosmos DB account's write region | Yes | Az.Accounts |
+
+> **Not proven in Azure.** Like the module itself, these samples have only run
+> in memory and on the Azurite emulator, with stand-ins for the Az commands.
+> None has run in a real Automation account or against a real Azure resource.
+
+## What is different from the CLI samples
+
+| | CLI samples | Automation samples |
+| --- | --- | --- |
+| Language | Python runbook; stages in Python, PowerShell, C# or Bash | One PowerShell 7 file. A cloud sandbox has no `python`, `dotnet`, `bash` or `az` |
+| Talking to Azure | The Azure CLI (`az`), signed in as a person | Az cmdlets, signed in as the Automation managed identity |
+| Inputs | `--input name=value` | Runbook parameters |
+| Approving | `astromech approve` | `Approve-AstroStage`, under a separate approver identity |
+| A long wait | One stage waits up to an hour | Split into a quick "start" stage and a read-only "wait" stage, because a cloud job is stopped at 3 hours |
+| Script files | Beside the runbook | Only on a Hybrid Worker. A cloud job gets the runbook file and nothing else |
+
+**Need Python, C# or Bash stages?** Run the runbook on a Hybrid Runbook
+Worker that has them installed. [script-stages](#script-stages) shows how a
+stage runs another program.
+
+## How every sample runs
+
+All four follow the same pattern.
+
+1. **Job 1.** Start the runbook with a run id. It runs every stage it can and
+   stops at the gated stage. Its last output line is `ASTROMECH_SUMMARY {...}`
+   with `"outcome":"waiting-for-approval"`.
+2. **Approve.** An approver runs `Approve-AstroStage` for that stage.
+3. **Job 2.** Start the runbook again with the **same** run id. Finished
+   stages are skipped and the run carries on from the gate.
+
+Every sample takes these parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `RunId` | Names this piece of work. Pass the same value to every job of the run |
+| `StorageAccount` | The storage account that holds Astromech's state |
+| `StartedBy` | Who asked for the run. Default `automation` |
+| `Context` | For tests only. Leave it out |
+
+If a stage ends `failed`, fix the cause, reopen it with `Reset-AstroStage`,
+and start a job with the same run id. Or start again with a new run id.
+
+## Try one on your own machine
+
+`hello` and `script-stages` need no Azure, so you can run them against
+[Azurite](https://github.com/Azure/Azurite), the local storage emulator.
+
+```powershell
+# 1. Start Azurite in another window:  azurite --silent --location ./azurite-data
+
+# 2. Let "Import-Module Astromech.Automation" find the module in this repo.
+#    Run this from the repo root.
+$env:PSModulePath = "$PWD/automation" + [IO.Path]::PathSeparator + $env:PSModulePath
+Import-Module Astromech.Automation
+
+# 3. Job 1: runs "prepare", then stops at the gate.
+./examples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
+
+# 4. Approve the gated stage.
+$ctx = New-AstroContext -UseDevelopmentStorage -AllowMutableAudit
+Approve-AstroStage -Context $ctx -RunbookId hello -RunId demo-1 -StageId apply -By alice -Evidence CHG-1
+
+# 5. Job 2: the same run id carries on and finishes.
+./examples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
+
+# 6. Look at the run and its audit trail.
+Get-AstroRunStatus -Context $ctx -RunbookId hello -RunId demo-1
+Get-AstroAudit     -Context $ctx -RunbookId hello -RunId demo-1
+```
+
+`tag-resource-group` and `cosmos-failover` act on real Azure with the
+managed identity, so they have no `-UseAzurite` switch. The tests in
+[automation/tests/Examples.Tests.ps1](../../automation/tests/Examples.Tests.ps1)
+run all four with stand-ins for Azure.
+
+## hello
+
+**File:** [hello/Hello.ps1](hello/Hello.ps1). CLI twin: [cli/hello](../cli/hello).
+
+The simplest sample. It pretends to deploy a setting by writing keys into a
+JSON file, so it needs no Azure resource and no Az module. Each stage has
+`-Observe` (what's there now), `-Desired` (what we want) and `-Act` (make it
+so).
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `Value` | The value the `apply` stage sets | `on` |
+| `Path` | The JSON file to write | `hello-world.json` in the temp folder |
+| `UseAzurite` | Keep state in Azurite on this machine | off |
+
+**Stages**
+
+1. `prepare` sets `prepared` to `yes`.
+2. `apply` sets `setting` to `Value`. **Gated** and irreversible.
+3. `verify` sets `verified` to `yes`.
+
+In a cloud sandbox the temp folder is thrown away when a job ends, so job 2
+writes a new file without `prepared` in it. That is fine for a first look.
+
+## script-stages
+
+**File:** [script-stages/Script-Stages.ps1](script-stages/Script-Stages.ps1),
+scripts in [script-stages/scripts](script-stages/scripts). CLI twins:
+[cli/script_pwsh](../cli/script_pwsh), [script_python](../cli/script_python),
+[script_csharp](../cli/script_csharp).
+
+The same job as `hello`, but each stage runs a script file: `Set-Key.ps1`
+writes a key and `Get-Key.ps1` prints one (or `unset`). The scripts folder is
+pinned with the runbook (`-Sources`), so a run that comes back from the gate
+to an edited script is refused until an approver accepts the change.
+
+**This sample cannot run in a cloud sandbox**, because a cloud job gets only
+the runbook file. Run it on a Hybrid Runbook Worker with the folder copied to
+the worker, or on your own machine with `-UseAzurite`. In a cloud sandbox, put
+helper code in a module in the Runtime Environment instead.
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `Value` | The value the `apply` stage sets | `on` |
+| `Path` | The JSON file to write | `script-demo.json` in the temp folder |
+| `ScriptRoot` | The folder holding the two scripts | `scripts`, beside the runbook |
+| `UseAzurite` | Keep state in Azurite on this machine | off |
+
+**Stages**
+
+1. `prepare` runs the set script to write `prepared = yes`.
+2. `apply` runs the set script to write `setting = <Value>`. **Gated** and
+   irreversible. The get script is its check: if the value is already set, the
+   stage does nothing.
+3. `verify` (read-only) runs the get script to print `setting`.
+
+## tag-resource-group
+
+**File:** [tag-resource-group/Tag-ResourceGroup.ps1](tag-resource-group/Tag-ResourceGroup.ps1).
+CLI twin: [cli/script_bash_az](../cli/script_bash_az).
+
+A first real Azure sample. It sets the `env` tag on a resource group you
+already have, with `Get-AzTag` and `Update-AzTag`. Other tags are left alone.
+
+**Needs:** Az.Resources in the Runtime Environment, and a managed identity
+that can tag the group.
+
+| Parameter | Meaning |
+| --- | --- |
+| `ResourceId` | The group's full id: `/subscriptions/<id>/resourceGroups/<name>` |
+| `Value` | The value to set the `env` tag to |
+
+**Stages**
+
+1. `show` (read-only) prints the resource group.
+2. `tag` sets `env=<Value>`. **Gated** and irreversible. Its check reads the
+   tag, so if it's already set the stage does nothing.
+
+## cosmos-failover
+
+**File:** [cosmos-failover/Cosmos-Failover.ps1](cosmos-failover/Cosmos-Failover.ps1).
+CLI twins: [cli/cosmos_failover_python](../cli/cosmos_failover_python),
+[_pwsh](../cli/cosmos_failover_pwsh), [_bash_az](../cli/cosmos_failover_bash_az).
+
+Moves the write region of an Azure Cosmos DB account to another region the
+account already copies its data to.
+
+This is a **planned failover**, for a drill or a move, while both regions are
+up. If the current write region is down, Azure advises a *forced* failover
+instead. This sample doesn't do that. The account must write in **one**
+region.
+
+**Needs:** Az.Accounts in the Runtime Environment, and a managed identity that
+can read the account and fail it over (for example the DocumentDB Account
+Contributor role). The stages call Azure Resource Manager with
+`Invoke-AzRestMethod`, so no other Az module is needed.
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `ResourceId` | The account's full id, ending `/providers/Microsoft.DocumentDB/databaseAccounts/<name>` | required |
+| `Region` | The region to write in afterwards. `West US` and `westus` both work | required |
+| `WaitMinutes` | The longest one job waits for the failover to finish | `120` |
+| `PollSeconds` | Seconds between looks while waiting | `30` |
+
+**Stages**
+
+1. **`preflight`** (read-only) stops the run, before anyone is asked to
+   approve, if the account writes in more than one region, is busy or
+   unhealthy, or has no copy of the data in `Region`. It reports every problem
+   at once.
+2. **`start-failover`** is **gated** and **irreversible**. It reads the
+   regions again, puts `Region` first and keeps the others in their old order,
+   and asks Azure to start. It returns as soon as Azure accepts, in seconds.
+   - Already writing in `Region`: it starts nothing.
+   - Azure is throttling (429): nothing was started, so the next job tries again.
+   - Azure refuses (another 4xx): the stage is marked failed.
+   - No clear answer: the stage is never started again by itself. The run ends
+     `indeterminate` so a person can check the account.
+3. **`wait-failover`** (read-only) looks at the account every `PollSeconds`
+   until it writes in `Region` and is healthy. If `WaitMinutes` pass first, the
+   job ends `failed` with "safe to run again": start another job with the same
+   run id and it waits again. The failover is not started twice.
+4. **`verify`** (read-only) takes a fresh look and passes only if the account
+   writes in `Region` and is healthy.
+
+The CLI samples do steps 2 and 3 as one stage that waits up to an hour. Here
+they are two stages, so a job that hits the 3-hour limit is only ever cut off
+while reading, never in the middle of the irreversible step.
+
+To fail back, start a new run (a new `RunId`) with the old region as `Region`.

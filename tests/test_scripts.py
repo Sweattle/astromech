@@ -74,9 +74,9 @@ def _sample(module: str) -> Runbook:
 
 
 @pytest.mark.parametrize("module,shell", [
-    ("examples.script_python", "python"),
-    ("examples.script_pwsh", "pwsh"),
-    ("examples.script_csharp", "dotnet"),
+    ("examples.cli.script_python", "python"),
+    ("examples.cli.script_pwsh", "pwsh"),
+    ("examples.cli.script_csharp", "dotnet"),
 ])
 def test_sample_runbook_waits_at_the_gate_then_finishes(
     module: str, shell: str, tmp_path: Path,
@@ -110,10 +110,10 @@ def test_sample_runbook_waits_at_the_gate_then_finishes(
 
 def test_sample_scripts_are_pinned_with_the_runbook() -> None:
     for module, scripts in [
-        ("examples.script_python", {"set_key.py", "get_key.py"}),
-        ("examples.script_pwsh", {"Set-Key.ps1", "Get-Key.ps1"}),
-        ("examples.script_csharp", {"SetKey.cs", "GetKey.cs"}),
-        ("examples.script_bash_az", {"show_group.sh", "get_tag.sh", "set_tag.sh"}),
+        ("examples.cli.script_python", {"set_key.py", "get_key.py"}),
+        ("examples.cli.script_pwsh", {"Set-Key.ps1", "Get-Key.ps1"}),
+        ("examples.cli.script_csharp", {"SetKey.cs", "GetKey.cs"}),
+        ("examples.cli.script_bash_az", {"show_group.sh", "get_tag.sh", "set_tag.sh"}),
     ]:
         assert scripts <= set(_sample(module).version.sources), module
 
@@ -141,7 +141,7 @@ esac
     fake.chmod(0o755)
     path = os.environ.get("PATH", "")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{path}")
-    rb = _sample("examples.script_bash_az")
+    rb = _sample("examples.cli.script_bash_az")
     env = Env()
 
     first = _run(env, rb, group="rg", value="blue")

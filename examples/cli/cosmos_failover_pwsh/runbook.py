@@ -1,0 +1,49 @@
+"""Sample: fail a Cosmos DB account over to another region, in PowerShell 7.
+
+The same failover as `examples.cli.cosmos_failover_python`, with the scripts in
+examples/cli/cosmos_failover_pwsh/scripts. Needs `pwsh` and `az` on PATH and `az login`:
+
+    astromech run --runbook examples.cli.cosmos_failover_pwsh:runbook --run-id cf-1 \
+        --resource my-account --input group=my-group --input account=my-account \
+        --input region=westus
+
+`preflight` and `verify` only read. `failover` is gated and irreversible; its
+check reads the write region, so a run that finds it already moved does nothing.
+"""
+
+from __future__ import annotations
+
+from astromech.models import Reversibility, Stage
+from astromech.runner import Runbook, StageContext
+from astromech.scripts import ScriptStage
+
+
+def target_region(ctx: StageContext) -> str:
+    """The run's `region` input, as the check script prints region names."""
+    # The check script prints the write region as "westus" (no spaces, lower
+    # case). The run's input may say "West US", so it is put in the same form
+    # here, or the two would never match and the stage would always fail.
+    # (Each Cosmos sample has its own copy, so every sample folder stands
+    # alone and is pinned as one unit.)
+    return ctx.inputs.get("region", "").replace(" ", "").lower()
+
+
+# needs_az=True on every stage: before each script (and its check) runs,
+# astromech.azguard checks that az is signed in to a personal account and
+# refuses a work one. See "The az account guard" in examples/cli/README.md.
+# Same three stages as examples/cli/cosmos_failover_python/runbook.py, which explains each
+# one in full. Only the scripts (and shell="pwsh") differ.
+runbook = Runbook("cosmos-failover-pwsh", [
+    # 1. Read-only checks; a failure here stops the run before the gate.
+    (Stage("preflight", Reversibility.READ_ONLY),
+     ScriptStage("scripts/Test-Preflight.ps1", shell="pwsh", needs_az=True)),
+    # 2. The approval gate and the failover itself. The check script makes it
+    #    a no-op when the account already writes in the target region.
+    (Stage("failover", Reversibility.IRREVERSIBLE, gated=True),
+     ScriptStage("scripts/Invoke-Failover.ps1", shell="pwsh", needs_az=True,
+                 check="scripts/Get-WriteRegion.ps1", want=target_region,
+                 timeout=3600)),
+    # 3. Read-only confirmation that Azure reports the new write region.
+    (Stage("verify", Reversibility.READ_ONLY),
+     ScriptStage("scripts/Test-WriteRegion.ps1", shell="pwsh", needs_az=True)),
+])
