@@ -26,6 +26,11 @@ list of stages; Astromech supplies the safety machinery around them:
 It is designed to be triggered from a CI/CD pipeline (for example an Azure DevOps
 pipeline) and keeps its durable state in Azure Table Storage.
 
+**New here? Start with the [user guide](docs/user-guide.md).** It covers setup,
+a quick start on the Azurite emulator, writing runbooks, the command line, and
+[Astromech.Automation](automation/README.md), the PowerShell 7 module for Azure
+Automation.
+
 You write only the stages. The `Runner` owns the lease, its heartbeat, the
 gates, the ledger and the audit:
 

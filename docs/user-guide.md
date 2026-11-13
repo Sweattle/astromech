@@ -1,0 +1,939 @@
+# Astromech user guide
+
+Astromech wraps your runbooks in the safety machinery that Azure Automation and
+plain pipeline scripts lack: approval gates, a resume ledger, one worker per
+resource at a time, a pin on the runbook's code, and a hash-chained audit trail.
+
+It comes in two forms that share one storage layout:
+
+| | **Part 1: Astromech CLI** | **Part 2: Astromech.Automation** |
+| --- | --- | --- |
+| Language | Python 3.11+ | PowerShell 7.4+ |
+| Runs in | An Azure DevOps pipeline, or your machine | An Azure Automation job |
+| Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks |
+| Status | Tested locally and on Azurite; the sample pipeline has not run in a real ADO organization | Tested in memory and on Azurite only (see [What is not proven](#what-is-not-proven-yet)) |
+
+Each tool can read the other's runs, so you can, for example, check a
+PowerShell run's audit trail with the Python code.
+
+**Contents**
+
+- [Part 1: Astromech CLI](#part-1-astromech-cli)
+  - [1. Install](#1-install)
+  - [2. Quick start on Azurite](#2-quick-start-on-azurite)
+  - [3. Write a runbook](#3-write-a-runbook)
+  - [4. CLI reference](#4-cli-reference)
+  - [5. Use the Azure CLI safely: the az guard](#5-use-the-azure-cli-safely-the-az-guard)
+  - [6. Choose an audit store](#6-choose-an-audit-store)
+  - [7. Run it from Azure DevOps](#7-run-it-from-azure-devops)
+  - [8. Troubleshooting](#8-troubleshooting)
+- [Part 2: Astromech.Automation](#part-2-astromechautomation)
+  - [What is not proven yet](#what-is-not-proven-yet)
+  - [1. How the module is laid out](#1-how-the-module-is-laid-out)
+  - [2. Try it on Azurite](#2-try-it-on-azurite)
+  - [3. Write a runbook](#3-write-a-runbook-1)
+  - [4. Commands](#4-commands)
+  - [5. Gates, and how Azure DevOps supplies the approver](#5-gates-and-how-azure-devops-supplies-the-approver)
+  - [6. The 3-hour limit and the `paused` outcome](#6-the-3-hour-limit-and-the-paused-outcome)
+  - [7. Outcomes](#7-outcomes)
+  - [8. Storage shared with the CLI](#8-storage-shared-with-the-cli)
+  - [9. Troubleshooting](#9-troubleshooting)
+- [Samples](#samples)
+- [Words used in this guide](#words-used-in-this-guide)
+
+---
+
+# Part 1: Astromech CLI
+
+## 1. Install
+
+**You need:** Python 3.11 or later.
+
+**You need these only for script stages** in that language:
+
+| Tool | For | Override the path with |
+| --- | --- | --- |
+| `pwsh` (PowerShell 7) | `ScriptStage(..., shell="pwsh")` | `ASTROMECH_SHELL_PWSH` |
+| `bash` | `ScriptStage(..., shell="bash")` | `ASTROMECH_SHELL_BASH` |
+| `dotnet` (.NET 10 SDK) | single-file C#, `shell="dotnet"` | `ASTROMECH_SHELL_DOTNET` |
+| `az` (Azure CLI) | scripts that call Azure | (found on PATH) |
+
+Python script stages use the same Python that runs Astromech. Each override must
+be an absolute path. On Windows, `bash` prefers Git for Windows' bash over the
+WSL launcher.
+
+**Install from the repo root:**
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate        # Windows; on Linux or macOS: source .venv/bin/activate
+pip install -e .
+```
+
+This gives you the `astromech` command (`python -m astromech` works too). For
+development, install the extras and run the checks:
+
+```bash
+pip install -e .[dev]
+pytest
+mypy
+```
+
+Check the install. `plan` only lists stages, so it needs no storage:
+
+```bash
+astromech plan --runbook examples.hello:runbook
+```
+
+## 2. Quick start on Azurite
+
+[Azurite](https://github.com/Azure/Azurite) is Microsoft's local storage
+emulator. It lets you run everything on your own machine, with no Azure account.
+
+**Step 1. Start Azurite** in a folder of its own:
+
+```bash
+npm install -g azurite
+azurite --silent --location ./azurite-data
+```
+
+The Table service listens on `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
+
+**Step 2. Point Astromech at it.** From the repo root, in the same shell you run
+`astromech` from:
+
+Bash:
+
+```bash
+export ASTROMECH_TABLE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
+export ASTROMECH_AUDIT_STORE=file
+```
+
+PowerShell:
+
+```powershell
+$env:ASTROMECH_TABLE_CONNECTION_STRING = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
+$env:ASTROMECH_AUDIT_STORE = "file"
+```
+
+The account key is Azurite's public development key, the same on every machine,
+not a secret. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
+`astromech-audit.jsonl` in the current folder.
+
+**Step 3. Run the `hello` sample.** It "deploys" a setting into a JSON file, so
+it touches nothing real.
+
+```bash
+astromech run --runbook examples.hello:runbook --run-id demo-1 --resource demo --input value=on
+```
+
+The run does `prepare`, then stops before `apply`, which is gated. It exits
+**2** (waiting for approval). That is expected:
+
+```
+Stage 1 of 3: prepare started
+Stage 1 of 3: prepare done in 0.0s
+Stage 2 of 3: apply is waiting for approval
+...
+WARNING: Run demo-1 is waiting for approval at stage apply. Approve it with: astromech approve --run-id demo-1 --stage apply
+```
+
+**Step 4. Approve it**, then run the same run id again:
+
+```bash
+astromech approve --runbook examples.hello:runbook --run-id demo-1 --stage apply --by alice --evidence CHG-1
+astromech run     --runbook examples.hello:runbook --run-id demo-1 --resource demo --input value=on
+```
+
+`prepare` is skipped because it is already done. `apply` and `verify` run, and
+the command exits **0**. `hello-world.json` now holds `prepared`, `setting` and
+`verified`.
+
+**Step 5. Look at the run and its audit trail:**
+
+```bash
+astromech status --runbook examples.hello:runbook --run-id demo-1
+astromech audit  --runbook examples.hello:runbook --run-id demo-1
+```
+
+`audit` lists every record (run started, intent recorded, stage completed,
+approval recorded...) and ends with `Hash chain intact. Last hash: ...`.
+
+> **Tip:** set `ASTROMECH_RUNBOOK=examples.hello:runbook` and
+> `ASTROMECH_RUN_ID=demo-1` to stop typing `--runbook` and `--run-id`.
+
+## 3. Write a runbook
+
+### Stages and handlers
+
+A runbook is an ordered list of `(Stage, handler)` pairs. You write the
+handlers; Astromech owns the lease, the ledger, the gates and the audit.
+
+```python
+from astromech.models import Reversibility, Stage
+from astromech.runner import Runbook, StageContext
+
+
+class SetSetting:
+    def observe(self, ctx: StageContext) -> str:       # what is there now
+        return read_setting(ctx.resource_id)
+
+    def desired(self, ctx: StageContext) -> str | None:  # what it should be when done
+        return ctx.inputs["value"]
+
+    def act(self, ctx: StageContext) -> None:          # make it so
+        write_setting(ctx.resource_id, ctx.inputs["value"])
+
+
+runbook = Runbook("deploy", [
+    (Stage("prepare"), Prepare()),
+    (Stage("apply", Reversibility.IRREVERSIBLE, gated=True), SetSetting()),
+    (Stage("verify", Reversibility.READ_ONLY), Verify()),
+])
+```
+
+- **Ids.** Runbook and stage ids use lowercase letters, digits and `-`, up to 63
+  characters, starting with a letter or digit. Stage ids must be unique.
+- **`observe` and `desired`.** Before acting, the Runner compares them. If the
+  world is already in the desired state, `act` is skipped. After `act`, the
+  result is checked against `desired`. Return `None` from `desired` only when
+  nothing observable tells "done" from "not done"; the stage then runs at most
+  once.
+- **`act`.** Return `None` when the work is finished. To make a failure safe to
+  retry, raise `PreIssuanceFailure` (nothing started) or
+  `ProviderTerminalFailure` (definitely refused), both from
+  `astromech.operations`. Any other exception means "outcome unknown".
+- **`ctx`** gives you `runbook_id`, `run_id`, `resource_id`, `stage`, `inputs`
+  and `fencing_token`. Call `ctx.ensure_lease()` between side effects in a long
+  `act`.
+
+The CLI loads a runbook by `package.module:name`, where `name` is a `Runbook`
+or a function with no arguments that returns one. The current folder is
+searched first.
+
+### Gates
+
+`gated=True` means a stage needs a recorded approval before it runs. A run that
+reaches it stops with outcome `waiting-for-approval` (exit 2). After someone
+runs `astromech approve`, the next `run` of the same run id carries on.
+
+Approvals live in their own table (`astromechapprovals`). Give the identity that
+runs runbooks **read-only** access to it, and only the approver identity write
+access. Then a run can never approve its own gate. Astromech records whoever
+`--by` names, plus your pointer to the evidence (`--evidence`). The first
+approval for a stage stands.
+
+### Reversibility
+
+| Value | Meaning | If the worker dies mid-stage |
+| --- | --- | --- |
+| `REVERSIBLE` (default) | Safe to do again | Next run tries again |
+| `READ_ONLY` | Changes nothing | Next run tries again |
+| `SOFT_GATE` | Treated like reversible for re-runs | Next run tries again |
+| `IRREVERSIBLE` | Cannot simply be undone | Never re-run by itself: exit 3 for a person to check |
+| `POINT_OF_NO_RETURN` | As irreversible | As irreversible |
+
+When an irreversible stage is stuck, check the real system. If the step did not
+happen, use `astromech reopen ... --confirm-irreversible` and run again.
+
+### Script stages (`ScriptStage`)
+
+If a step already exists as a script, run it as a stage:
+
+```python
+from astromech.scripts import ScriptStage, from_input
+
+runbook = Runbook("tag-group", [
+    (Stage("show", Reversibility.READ_ONLY),
+     ScriptStage("scripts/show_group.sh", shell="bash", needs_az=True)),
+    (Stage("tag", gated=True),
+     ScriptStage("scripts/set_tag.sh", shell="bash", needs_az=True,
+                 check="scripts/get_tag.sh", want=from_input("value", "on"))),
+])
+```
+
+| Argument | What it does | Default |
+| --- | --- | --- |
+| `script` | The `.py`, `.ps1`, `.sh` or `.cs` file. Relative paths start from the folder of the module that creates the stage | required |
+| `shell` | `python`, `pwsh`, `bash` or `dotnet` | required |
+| `args` | Fixed arguments, as a list of strings | none |
+| `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_input("name", default)`). Give both or neither | none |
+| `timeout` | Seconds before the script is stopped. Its outcome is then unknown | 3600 |
+| `heartbeat` | Seconds of silence before a `still running, 4m10s elapsed` line. `None` turns it off | 30 |
+| `env` | Extra environment variables (not secrets) | none |
+| `cwd` | Where the script runs | current folder |
+| `needs_az` | Check the az account before the script runs (see [section 5](#5-use-the-azure-cli-safely-the-az-guard)) | `False` |
+
+How a script stage behaves:
+
+- **Exit 0** means done. Any other code fails the stage, with the code and the
+  end of stderr as the reason. A missing interpreter fails it as "safe to re-run".
+- **Inputs** arrive as environment variables `ASTROMECH_INPUT_<NAME>`
+  (upper case; other characters become `_`). The script also gets
+  `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
+  `ASTROMECH_RESOURCE_ID` and `ASTROMECH_FENCING_TOKEN`. No shell is involved, so
+  no input can be read as a command.
+- **Output** streams to the log as it comes, with secret-looking strings masked.
+  The audit record gets the exit code, SHA-256s of the script and its output,
+  and the end of the output.
+- **With a check**, a re-run that finds the state already there does nothing,
+  and a script that exits 0 without reaching it fails. **Without a check**, the
+  stage runs at most once.
+
+### Version pin and repin
+
+A run can wait at a gate for days. If someone edits the runbook in the
+meantime, the resume would run code nobody approved. So a run is pinned to a
+fingerprint of its runbook when it starts. A later `run`, `approve` or `reopen`
+that finds different code does nothing and exits **5** (`runbook-changed`).
+Putting the old code back resumes the run.
+
+The fingerprint covers the stage declaration, the module the `Runbook` is built
+in, each handler's module, every `.py` file in those modules' package folders,
+and each `ScriptStage`'s script and check. Line endings are ignored. It does not
+cover third-party packages, Astromech itself, or files you don't list. Add those
+and a readable label like this:
+
+```python
+runbook = Runbook("deploy", [...], version="1.4.0",
+                  sources=["scripts/apply.ps1", "templates"])
+```
+
+**To accept a change for one run**, an approver runs `repin` with the new code
+checked out:
+
+```bash
+astromech repin --runbook examples.hello:runbook --run-id 42 --by alice --reason "fix for the verify step"
+```
+
+`repin` writes to the approvals table (which the runner identity can only read)
+and to the audit trail, with both fingerprints. The next `run` moves the pin and
+carries on. A repin accepts one change, from the pinned code to the code `repin`
+ran with; a further edit needs another. Approvals already given stay in force.
+
+## 4. CLI reference
+
+### Commands
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `plan` | Lists the stages. With `--run-id`, shows where that run is | `--runbook` |
+| `run` | Runs or resumes a run. Safe to repeat with the same run id | `--run-id`, `--resource` |
+| `status` | One line per stage for a run | `--run-id` |
+| `approve` | Records who approved a gated stage | `--run-id`, `--stage`, `--by` |
+| `reopen` | Puts a failed or in-progress stage back to "not started" | `--run-id`, `--stage`, `--reason`, `--by` |
+| `repin` | Accepts that the runbook's code changed since a run began | `--run-id`, `--by`, `--reason` |
+| `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
+
+Command-specific options:
+
+| Option | Command | Meaning |
+| --- | --- | --- |
+| `--resource` | `run` | What the run acts on. One lease per resource |
+| `--input KEY=VALUE` | `run` | A run input; repeat for more |
+| `--inputs-file` | `run` | A JSON object of string inputs |
+| `--started-by` | `run` | Who asked for the run. Default `BUILD_REQUESTEDFOR`, then your user name |
+| `--wait-ok` | `run` | Exit 0 instead of 2 when the run stops at a gate |
+| `--evidence` (or `--reference`) | `approve` | Where the approval is recorded: a URL or ticket id |
+| `--confirm-irreversible` | `reopen` | Required to reopen an irreversible stage |
+
+`reopen --by` defaults to `BUILD_REQUESTEDFOR` or your user name. `approve` and
+`repin` have no default for `--by`.
+
+### Settings
+
+Every setting is a flag or an environment variable, so a pipeline can set them
+once.
+
+| Flag | Environment variable | Default |
+| --- | --- | --- |
+| `--runbook` | `ASTROMECH_RUNBOOK` | none |
+| `--run-id` | `ASTROMECH_RUN_ID`, then `BUILD_BUILDID` | none |
+| `--table-endpoint` | `ASTROMECH_TABLE_ENDPOINT` | none |
+| `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for an emulator) |
+| `--table-name` | `ASTROMECH_TABLE_NAME` | `astromech` |
+| `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
+| `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`) |
+| `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
+| `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | the sign-in's client id, `managed-identity` or `connection-string` |
+| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `table` (or `blob`, `file`) |
+| `--audit-table` | `ASTROMECH_AUDIT_TABLE` | `astromechaudit` |
+| `--audit-container` | `ASTROMECH_AUDIT_CONTAINER` | `astromech-audit` |
+| `--blob-endpoint` | `ASTROMECH_BLOB_ENDPOINT` | the table endpoint's account |
+| `--audit-allow-mutable` | `ASTROMECH_AUDIT_ALLOW_MUTABLE=true` | off |
+| `--audit-file` | `ASTROMECH_AUDIT_FILE` | `astromech-audit.jsonl` |
+| `--lease-ttl` | `ASTROMECH_LEASE_TTL` | `300` seconds |
+| `--result-file` | `ASTROMECH_RESULT_FILE` | none |
+| `--log-format` | `ASTROMECH_LOG_FORMAT` | `auto` (or `plain`, `azure-devops`) |
+| `--json` | | off: print only the JSON result |
+| `-v`, `--verbose` | | off |
+
+The state, approvals and audit tables must all have different names.
+
+**Signing in.** With `--table-endpoint`, Astromech signs in with a managed
+identity by default. With `--credential azure-pipelines` it uses the pipeline's
+service connection by workload identity federation, with no secrets. That needs
+`AZURESUBSCRIPTION_TENANT_ID`, `AZURESUBSCRIPTION_CLIENT_ID`,
+`AZURESUBSCRIPTION_SERVICE_CONNECTION_ID` (an `AzureCLI@2` task sets these) and
+`SYSTEM_ACCESSTOKEN`, which you must map yourself:
+`env: SYSTEM_ACCESSTOKEN: $(System.AccessToken)`.
+
+### Exit codes
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Done (for `approve`, `reopen`, `repin` and `plan`: the command did what it said) | Nothing |
+| 1 | Failed. The reason is printed and saved. (`audit`: chain broken or empty) | Fix the cause, run the same run id again |
+| 2 | Waiting for approval (`--wait-ok` makes this 0) | `approve`, then `run` again |
+| 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
+| 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
+| 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
+| 64 | Bad request: unknown runbook, run or stage, or a missing setting | Read the message and fix the command |
+
+### Azure DevOps output
+
+Inside Azure DevOps (`TF_BUILD=True`, or `--log-format azure-devops`):
+
+- Errors and warnings appear on the run summary.
+- Each stage's output is a collapsible group; finish lines are sections; a
+  failure is a red error line straight away.
+- The step's progress shows stages done out of the total (`task.setprogress`).
+- The step sets these **output variables**:
+
+| Variable | Value |
+| --- | --- |
+| `outcome` | `succeeded`, `failed`, `waiting-for-approval`, `indeterminate`, `busy`, `runbook-changed`, `bad-request`, or the command's own outcome (`approved`, `reopened`, `repinned`, `plan`...) |
+| `exitCode` | The exit code |
+| `stage` | The stage the run stopped on, if any |
+| `runId` | The run id |
+| `auditHeadHash` | Set by `audit` when the chain is intact |
+
+Reference them from a later stage as
+`dependencies.<stage>.outputs['<job>.<step name>.outcome']`.
+
+`--result-file result.json` saves the full result as JSON. `--json` prints only
+that JSON, with no progress lines.
+
+## 5. Use the Azure CLI safely: the az guard
+
+The machine you develop on may have `az` signed in to a work account. A script
+stage that calls `az` would then act on work Azure. The az guard stops that.
+
+**Check before a run:**
+
+```bash
+python -m astromech.azguard
+```
+
+It prints `allowed: <user> ... in tenant <id>` and exits 0, or
+`REFUSED: <reason>` and exits 1. It only runs `az account show`, which reads
+az's local sign-in cache. It does not call Azure or change your sign-in.
+
+**Turn it on for your stages** with `needs_az=True` on every `ScriptStage` whose
+script or check calls `az`. Every az sample in this repo does this.
+
+**What it refuses** (the first match wins):
+
+1. az is missing, not signed in, or prints something unreadable.
+2. The Microsoft corporate tenant, always, plus any tenant in
+   `ASTROMECH_AZ_BLOCK_TENANTS`.
+3. A user name ending in `@microsoft.com`, always, plus any domain in
+   `ASTROMECH_AZ_BLOCK_DOMAINS`.
+4. When `ASTROMECH_AZ_ALLOW_TENANTS` is set: any tenant not on it.
+
+Lists are separated by commas, spaces or semicolons. The environment can only
+add to the block lists; it cannot remove the built-in entries.
+
+A refused stage fails as "safe to re-run". **To use a personal account without
+signing the work one out**, give az its own folder, sign in there, and run again:
+
+```powershell
+$env:AZURE_CONFIG_DIR = "$HOME\.azure-personal"
+az login --tenant <personal tenant>
+python -m astromech.azguard
+```
+
+The guard checks whichever `AZURE_CONFIG_DIR` the script will get.
+
+## 6. Choose an audit store
+
+Every step writes an audit record. Each record carries the hash of the one
+before it, so `astromech audit` can show a record that was changed or removed.
+
+| Store | Flag | Use it for | Write-once? |
+| --- | --- | --- | --- |
+| Table (default) | `--audit-store table` | Everyday use | No: anyone with write access can edit a row. The hash chain shows it |
+| Blob | `--audit-store blob` | A trail storage itself refuses to change | Yes, with a retention policy |
+| File | `--audit-store file` | Trying things out | No |
+
+**Blob store.** Each run's trail is one append blob in a container that has a
+time-based retention policy with protected append writes. Records can be added;
+nothing written can be changed or deleted until the retention period ends.
+Astromech refuses to write to a container without such a policy
+(`--audit-allow-mutable` turns that off for an emulator). Setting the policy is
+a one-time step in Azure; see
+[Write-once audit container](core-spine-components.md#write-once-audit-container).
+For Azurite, add `BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;` to the
+connection string and pass `--audit-allow-mutable`.
+
+**Whatever the store**, keep the `auditHeadHash` that `astromech audit` prints in
+the pipeline log. It is a copy outside the storage account that proves nothing
+was cut off the end.
+
+If an audit write fails, the run stops with exit 3 and says so. On the next run
+of the same run id, the Runner writes any missing record (marked "recorded
+late") before it goes on. Nothing is acted on twice.
+
+## 7. Run it from Azure DevOps
+
+[pipelines/azure-pipelines.yml](../pipelines/azure-pipelines.yml) is a sample.
+**It has not run in a real Azure DevOps organization yet.**
+
+How it works:
+
+1. **Stage `Run`** runs `astromech run --wait-ok` with the runner service
+   connection. It does every stage up to the first gate.
+2. **Stage `Approve`** runs only if `outcome` is `waiting-for-approval`. Its
+   deployment job targets the `astromech-approvals` environment, so it waits for
+   a person to approve in ADO.
+3. It then looks up who approved this build in the ADO approvals API, and runs
+   `astromech approve --by <approver> --evidence <build URL>` under the
+   **approver** service connection. If it finds no approver, it fails; it never
+   records a guess.
+4. It runs `astromech run` again under the runner connection, then `status` and
+   `audit`.
+
+**Set up before you use it:**
+
+1. Make two Azure Resource Manager service connections with workload identity
+   federation: `astromech-wif` (runner) and `astromech-approver-wif` (approver).
+2. Create the tables once. Astromech can't when its grants are scoped to single
+   tables.
+3. Grant each role on one table only (`.../tableServices/default/tables/<name>`):
+
+   | Identity | `astromech` table | `astromechapprovals` table |
+   | --- | --- | --- |
+   | Runner | Storage Table Data Contributor | Storage Table Data Reader |
+   | Approver | Storage Table Data Reader | Storage Table Data Contributor |
+
+   Don't give either identity a Table role on the whole account.
+4. For the blob audit store (the sample's default), set the retention policy on
+   the container and give **both** identities Storage Blob Data Contributor on it.
+5. Make an environment named `astromech-approvals` with an Approvals check, and
+   add the same check to the `astromech-approver-wif` service connection.
+6. Set `ASTROMECH_RUNBOOK` and `ASTROMECH_TABLE_ENDPOINT` in the YAML.
+
+The run id is `$(Build.BuildId)`, so re-running a failed job resumes the same
+run. The sample handles one gate; a runbook with more gates needs one approval
+stage per gate.
+
+## 8. Troubleshooting
+
+| You see | What it means | What to do |
+| --- | --- | --- |
+| Exit 2 | Waiting for approval | `astromech approve`, then `run` again |
+| Exit 3, "outcome unknown" | A stage started and never reported back | Check the real system. If nothing changed: `astromech reopen --stage <s> --by <you> --reason "..."` (add `--confirm-irreversible` for an irreversible stage), then `run` |
+| Exit 3, "audit write failed" | The audit store was unreachable | Fix the store, run the same run id again |
+| Exit 3, "error, nothing more was done" | Sign-in, network or a bug | Run with `-v` to see more, fix, run again |
+| Exit 4 | Another run holds the resource | Wait for it. `status` says whether a worker holds the lease |
+| `status` says "marked running but no worker holds the lease" | The worker stopped part way | Run the same run id again to resume |
+| Exit 5 | Code or scripts changed since the run began | Put the old code back, or have an approver `repin` |
+| Exit 64, `say where the state lives` | No storage set | Set `ASTROMECH_TABLE_ENDPOINT` or a connection string |
+| Exit 64, `cannot import runbook module` | Wrong `--runbook`, or wrong folder | Run from the folder that holds the package |
+| `must all differ` | Two stores share a table name | Give state, approvals and audit their own tables |
+| `the azure-pipelines credential needs these environment variables` | Not in an `AzureCLI@2` task, or `SYSTEM_ACCESSTOKEN` not mapped | Use `AzureCLI@2` and map `SYSTEM_ACCESSTOKEN` |
+| `Astromech will not run az work on this account` | The az guard refused a work or blocked account | Use a personal account ([section 5](#5-use-the-azure-cli-safely-the-az-guard)) and run again |
+| `... was not found on PATH (or set ASTROMECH_SHELL_...)` | An interpreter is missing | Install it, or set the override to its absolute path |
+| Blob audit refuses the container | No retention policy on the container | Set the policy, or `--audit-allow-mutable` on an emulator only |
+
+---
+
+# Part 2: Astromech.Automation
+
+A PowerShell 7 module that runs inside Azure Automation and adds the safety
+layer Automation lacks.
+
+| Automation gap | What the module adds |
+| --- | --- |
+| No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in a table the runbook's identity can only read |
+| No checkpoints in PowerShell 7 | A ledger. A new job with the same run id skips finished stages and never repeats an irreversible one |
+| Jobs stopped at 3 hours | A time budget stops the job cleanly between stages (`paused`). The next job carries on |
+| No "one job at a time on this resource" | A lease per resource, with a fencing token that shuts out a stale job |
+| Logs kept 30 days, editable | A hash-chained audit in a write-once append blob |
+| PowerShell 7 runbooks can't be signed | A version pin. A run refuses changed code until an approver accepts it |
+
+## What is not proven yet
+
+> **Astromech.Automation has only been tested in memory and on the Azurite
+> emulator.** It has never run in a real Azure Automation account. In
+> particular, **signing in with the managed identity is unproven**: the REST
+> calls pass on Azurite with its account key, but the identity-token path has
+> not run against real Azure Storage.
+
+| Open question | What is built meanwhile |
+| --- | --- |
+| Does a background heartbeat run in the Automation sandbox? | It is tried. The lease is also stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus |
+| Does Table and Blob REST work with the managed identity token? | Unproven. Proven on Azurite with its account key only |
+| Can a job read its own runbook file for the pin? | Not needed. Stage script blocks are hashed from memory; the file is hashed too when readable |
+| Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m by default |
+| Webhook JSON in PowerShell 7 | Not used |
+
+Also not built yet: a sample ADO pipeline for the approve step, a packaging
+script for the Runtime Environment, a scheduled resumer for `paused` runs, and
+stages that wait on an Azure long-running operation by handle. The module
+targets PowerShell 7.4 but has only run on 7.7.
+
+## 1. How the module is laid out
+
+```
+automation/
+  Astromech.Automation/
+    Astromech.Automation.psd1   manifest: PowerShell 7.4+, Core edition, no module dependencies
+    Astromech.Automation.psm1   loads Private/ then Public/, exports the 12 commands
+    Public/
+      Context.ps1               New-AstroContext, Initialize-AstroStorage
+      Runbook.ps1               New-AstroStage, New-AstroRunbook, Invoke-AstroRunbook, Stop-AstroStage
+      Operate.ps1               Approve-AstroStage, Approve-AstroRepin, Reset-AstroStage,
+                                Get-AstroRunStatus, Get-AstroAudit, Test-AstroAudit
+    Private/                    the safety machinery
+      Storage.ps1               Table and Blob REST, managed identity sign-in, the in-memory store
+      Lease.ps1                 lease and fencing token, background heartbeat
+      Ledger.ps1                intended, in-progress, completed, failed
+      Runs.ps1                  run records, approvals, repins
+      Audit.ps1                 hash-chained audit, append blob or table
+      Version.ps1               runbook fingerprint for the pin
+      Runner.ps1                the stage loop, time budget, outcomes
+      Core.ps1                  shared helpers
+  examples/Tag-ResourceGroup.ps1
+  tests/                        Pester: in memory, Python interop, Azurite
+```
+
+The module needs no other module. Storage is reached over REST, and sign-in
+uses the Automation managed identity endpoint (`IDENTITY_ENDPOINT`). That
+endpoint only exists inside Azure, so on a laptop the module can never pick up
+your own Azure sign-in by accident.
+
+**To use it in Azure Automation**, zip the `Astromech.Automation` folder and
+upload it to a Runtime Environment with PowerShell 7.4 or later. (There is no
+packaging script yet.)
+
+**To run the tests:**
+
+```powershell
+Invoke-Pester -Path automation/tests
+```
+
+The Azurite tests are skipped when Azurite isn't running; the interop tests use
+the repo's `.venv` Python when it exists.
+
+## 2. Try it on Azurite
+
+With Azurite running ([Part 1, step 1](#2-quick-start-on-azurite)), save this as
+`try.ps1` and run it with `pwsh -File try.ps1` from the repo root. It runs
+entirely on your machine.
+
+```powershell
+Import-Module ./automation/Astromech.Automation
+
+# Azurite's well-known account. -AllowMutableAudit because Azurite has no
+# retention policy on the audit container.
+$ctx = New-AstroContext -UseDevelopmentStorage -AllowMutableAudit
+Initialize-AstroStorage -Context $ctx
+
+# A stand-in for a real setting. (In one process for the demo; in Azure each
+# Invoke-AstroRunbook below would be a separate job.)
+$script:setting = 'off'
+
+$runbook = New-AstroRunbook -Name 'try-local' -Stages @(
+    New-AstroStage -Id 'look' -ReadOnly -Act { "setting is $script:setting" }
+    New-AstroStage -Id 'apply' -Gated -Irreversible `
+        -Observe { $script:setting } `
+        -Desired { $args[0].Inputs['value'] } `
+        -Act     { $script:setting = $args[0].Inputs['value'] }
+)
+
+$id = "local-$(Get-Random)"
+
+# Job 1: runs 'look', stops at the gate.
+Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Inputs @{ value = 'on' } -Context $ctx
+
+# The approver records the approval.
+Approve-AstroStage -Context $ctx -Runbook $runbook -RunId $id -StageId 'apply' -By 'alice' -Evidence 'CHG-1' | Out-Null
+
+# Job 2: same run id. 'look' is skipped, 'apply' runs.
+Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Inputs @{ value = 'on' } -Context $ctx
+
+Get-AstroRunStatus -Context $ctx -Runbook $runbook -RunId $id
+(Test-AstroAudit -Context $ctx -Runbook $runbook -RunId $id).Ok   # True
+```
+
+You'll see one line per stage, then a summary line per job:
+
+```
+[1/2] look started
+setting is off
+[1/2] look completed in 0.2s
+[2/2] apply waiting for approval
+ASTROMECH_SUMMARY {"astromech":"summary",...,"outcome":"waiting-for-approval",...,"stage":"apply",...}
+[1/2] look skipped (already done)
+[2/2] apply started
+[2/2] apply completed in 0.2s
+ASTROMECH_SUMMARY {"astromech":"summary",...,"outcome":"succeeded",...}
+```
+
+## 3. Write a runbook
+
+A runbook is an ordinary Automation runbook that imports the module, declares
+stages, and calls `Invoke-AstroRunbook`:
+
+```powershell
+param([string]$RunId, [string]$ResourceId, [string]$Value, [string]$StorageAccount)
+
+Import-Module Astromech.Automation
+Connect-AzAccount -Identity | Out-Null      # for the Az cmdlets your stages use
+
+$runbook = New-AstroRunbook -Name 'tag-group' -Version '1.0.0' -Stages @(
+    New-AstroStage -Id 'show' -ReadOnly -Act { Get-AzResourceGroup -Id $ResourceId }
+    New-AstroStage -Id 'tag' -Gated -Irreversible -MaxMinutes 10 `
+        -Observe { [string](Get-AzTag -ResourceId $ResourceId).Properties.TagsProperty['env'] } `
+        -Desired { $Value } `
+        -Act     { Update-AzTag -ResourceId $ResourceId -Tag @{ env = $Value } -Operation Merge | Out-Null }
+)
+
+Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
+    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+```
+
+A full, commented copy is
+[automation/examples/Tag-ResourceGroup.ps1](../automation/examples/Tag-ResourceGroup.ps1).
+
+**`New-AstroStage`**
+
+| Parameter | Meaning |
+| --- | --- |
+| `-Id` | Lowercase letters, digits and `-`, up to 63 characters |
+| `-Act` | Does the work. Required |
+| `-Observe` | Reports the current state as text |
+| `-Desired` | The text `-Observe` should report when done: a script block or a string. Needs `-Observe` |
+| `-Gated` | Needs an approval before it runs |
+| `-ReadOnly` | Changes nothing |
+| `-Irreversible` | Once started, never started again by itself |
+| `-Reversibility` | Or name it: `reversible`, `read-only`, `soft-gate`, `irreversible`, `point-of-no-return` |
+| `-MaxMinutes` | The longest the stage may take, 1 to 170. Default 15. Sets the lease and the time-budget check |
+
+With no reversibility switch, a stage is reversible. Give `-Observe` and
+`-Desired` whenever you can: a stage already done is then skipped, and the
+result is checked after `-Act`. Without them, the stage runs at most once.
+
+Each script block gets one argument (`$args[0]`) with `RunbookId`, `RunId`,
+`ResourceId`, `StageId`, `Inputs`, `FencingToken`, and `EnsureLease()` to
+re-check the lease inside a long `-Act`.
+
+**Failing on purpose.** By default an error thrown in `-Act` means "outcome
+unknown", so an irreversible stage waits for a person. When you know better,
+say so:
+
+```powershell
+Stop-AstroStage -NotStarted 'throttled, nothing was sent'      # next job tries again
+Stop-AstroStage -Rejected 'the provider refused: name taken'   # stage fails, run stops
+```
+
+Only use `-NotStarted` when you are sure.
+
+**`New-AstroRunbook`** takes `-Name`, `-Stages`, and optionally `-Version` (your
+label), `-Path` (the runbook file; defaults to the calling script) and
+`-Sources` (extra files or folders to pin). Don't rename a runbook that has runs
+in flight: the name is part of every storage key.
+
+**`Invoke-AstroRunbook`**
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `-Runbook` | From `New-AstroRunbook` | required |
+| `-RunId` | Names this piece of work. Pass the same value to every job of the run | required |
+| `-ResourceId` | What the run acts on; one lease per resource | required |
+| `-Inputs` | Run parameters, fixed for the life of the run id | `@{}` |
+| `-StartedBy` | Who asked for the run | `automation` |
+| `-Context` | From `New-AstroContext` | built from `ASTROMECH_STORAGE_ACCOUNT` |
+| `-TimeBudgetMinutes` | When to stop cleanly between stages | 165 |
+| `-LeaseMinutes` | Lease length between renewals | 5 |
+| `-NoHeartbeat` | Don't renew the lease in the background | off |
+| `-PassThru` | Return the summary as an object: no output lines, no error | off |
+
+Each Automation job has a new job id, so the run id must be one you choose (a
+change number, the pipeline run id).
+
+**Version pin.** As in the CLI, a run is pinned to a fingerprint. It covers the
+stage declaration (ids, reversibility, gates and the text of each script block),
+the runbook file when readable, `-Sources`, the module version and the `-Version`
+label. A job that finds different code ends `runbook-changed` and does nothing.
+An approver accepts the change for one run with `Approve-AstroRepin`.
+
+## 4. Commands
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `New-AstroContext` | everyone | Says where the state lives and how to sign in |
+| `Initialize-AstroStorage` | setup | Creates the tables and the audit container (not the retention policy). `-ApprovalsOnly` for the approver |
+| `New-AstroStage`, `New-AstroRunbook` | author | Declare stages and bundle them |
+| `Invoke-AstroRunbook` | author | Runs or resumes a run |
+| `Stop-AstroStage` | author | Inside `-Act`: "nothing started" or "definitely refused" |
+| `Approve-AstroStage` | approver | Records an approval for a gated stage |
+| `Approve-AstroRepin` | approver | Accepts changed runbook code for one run |
+| `Reset-AstroStage` | operator | Reopens a failed or stuck stage (`-ConfirmIrreversible` for an irreversible one) |
+| `Get-AstroRunStatus` | operator | Shows a run across all its jobs, including whether a job holds the lease |
+| `Get-AstroAudit`, `Test-AstroAudit` | operator | Reads the audit trail; checks its hash chain |
+
+Each has full help: `Get-Help Invoke-AstroRunbook -Full`.
+
+**`New-AstroContext`** has four forms:
+
+```powershell
+New-AstroContext -StorageAccount mystorageacct                 # Azure: managed identity
+New-AstroContext -StorageAccount mystorageacct -ClientId <id>  # user-assigned identity
+New-AstroContext -UseDevelopmentStorage -AllowMutableAudit     # Azurite on this machine
+New-AstroContext -InMemory                                     # tests
+```
+
+`-ConnectionString` is also accepted, for local addresses only, so it can never
+point at a real storage account. Other options: `-StateTable`, `-ApprovalsTable`,
+`-AuditStore Blob|Table` (default `Blob`), `-AuditContainer`, `-AuditTable`,
+`-WorkloadIdentity`.
+
+## 5. Gates, and how Azure DevOps supplies the approver
+
+The intended flow, with an Azure DevOps pipeline driving Automation:
+
+1. The pipeline starts the Automation job with a run id.
+2. The job runs every stage it can, then stops at the gate. Its last output line
+   is `ASTROMECH_SUMMARY {...}` with `"outcome":"waiting-for-approval"`.
+3. The pipeline waits on an ADO environment approval.
+4. The pipeline calls `Approve-AstroStage` under a **separate approver
+   identity**, with the approver's name (`-By`) and a link to the ADO approval
+   (`-Evidence`).
+5. The pipeline starts a new job with the **same run id**. Finished stages are
+   skipped and the gated stage runs.
+
+Why a separate identity: the runbook's identity can only read the approvals
+table, so a run can never approve its own gate. Approvals are insert-only; the
+first for a stage stands. Astromech doesn't decide who may approve. The caller
+says who did and points at its evidence.
+
+> **Not built yet:** there is no sample pipeline for this flow. Note that
+> `Approve-AstroStage` signs in only through the managed identity endpoint, which
+> a Microsoft-hosted ADO agent doesn't have. How the approver step signs in from
+> the pipeline is part of that open work. Pass `-Runbook` (not just
+> `-RunbookId`) so the approval is checked against the runbook's gates.
+
+## 6. The 3-hour limit and the `paused` outcome
+
+Azure Automation stops a cloud job after three hours, with no warning assumed.
+So the module keeps a **time budget** (`-TimeBudgetMinutes`, default 165, which
+is 2h45m).
+
+Before each stage, it checks: time used so far plus the stage's `-MaxMinutes`.
+If that would pass the budget, the job stops cleanly **before** the stage with
+outcome `paused` (code 6). The job ends Completed, nothing is half-done, and the
+message says how much time was used.
+
+**To continue, start a new job with the same run id.** Finished stages are
+skipped. (A scheduled resumer that does this for you is not built yet.)
+
+Keep each stage well inside the limit. `-MaxMinutes` can be at most 170, and a
+stage whose `-MaxMinutes` is larger than the budget is refused up front, because
+it could never start. Split a long wait into a "start" stage and a read-only
+"check" stage.
+
+## 7. Outcomes
+
+`Invoke-AstroRunbook` ends every job with an `ASTROMECH_SUMMARY` line. Read
+`outcome` from it:
+
+| Outcome | Code | Meaning | Job ends |
+| --- | --- | --- | --- |
+| `succeeded` | 0 | All stages done | Completed |
+| `failed` | 1 | A stage failed | Failed |
+| `waiting-for-approval` | 2 | Stopped at a gate | Completed |
+| `indeterminate` | 3 | A person must look before anything more runs | Failed |
+| `lease-lost` | 3 | This job lost the lease and stopped | Failed |
+| `busy` | 4 | Another job holds the lease; nothing was done | Completed |
+| `runbook-changed` | 5 | The code is not what the run began with | Failed |
+| `paused` | 6 | Time budget nearly spent; start a new job | Completed |
+
+Codes 0 to 5 match the CLI. The summary also holds `stage`, `message`, each
+stage's state, and `audit_head`, the hash of the last audit record. Keep it (the
+job log does) and compare it later with `Test-AstroAudit`'s `.HeadHash`.
+
+## 8. Storage shared with the CLI
+
+The layout is the same as the CLI's (same table names, keys, columns, audit JSON
+and hash), so each tool can read the other's runs. Tests on Azurite check both
+directions.
+
+| Where | Holds | Runbook identity | Approver identity |
+| --- | --- | --- | --- |
+| Table `astromech` | Lease, ledger and run records | read and write | read (optional) |
+| Table `astromechapprovals` | Approvals and repins | **read only** | write |
+| Container `astromech-audit` | One append blob per run | write | write (optional) |
+
+Set a time-based retention policy with protected append writes on the audit
+container (see
+[Write-once audit container](core-spine-components.md#write-once-audit-container)).
+The module refuses to write the blob audit to a container without one, unless
+you pass `-AllowMutableAudit` (emulator or trial only). `-AuditStore Table`
+uses a table `astromechaudit` instead.
+
+## 9. Troubleshooting
+
+| You see | What to do |
+| --- | --- |
+| `no managed identity here (IDENTITY_ENDPOINT is not set)` | You're outside Azure. Use `New-AstroContext -UseDevelopmentStorage` locally |
+| `a connection string is for a local emulator only` | Use `-StorageAccount` in Azure |
+| `say where the state lives` | Pass `-Context`, or set `ASTROMECH_STORAGE_ACCOUNT` |
+| `stage '...' may take N minutes, more than the job's budget` | Lower that stage's `-MaxMinutes` or raise `-TimeBudgetMinutes` |
+| Outcome `paused` | Start a new job with the same run id |
+| Outcome `busy` | Another job holds the lease. `Get-AstroRunStatus` shows it |
+| Outcome `indeterminate` | Check the resource. If the step didn't happen, `Reset-AstroStage ... -Reason "..."` (with `-ConfirmIrreversible` if needed), then a new job |
+| Outcome `runbook-changed` | Put the old code back, or have the approver run `Approve-AstroRepin` |
+| Blob audit refuses the container | Set the retention policy, or `-AllowMutableAudit` on an emulator |
+
+---
+
+# Samples
+
+Start with `hello`, then pick the sample in your language. The
+[samples guide](../examples/README.md) gives each one's inputs, stages and
+exact commands. Run the CLI samples from the repo root.
+
+| Sample | What it does | Written in | Needs |
+| --- | --- | --- | --- |
+| [hello](../examples/hello.py) | Sets a value in a local JSON file | Python classes | nothing extra |
+| [script_python](../examples/script_python.py) | Same, as scripts | Python scripts | nothing extra |
+| [script_pwsh](../examples/script_pwsh.py) | Same, as scripts | PowerShell 7 | `pwsh` |
+| [script_csharp](../examples/script_csharp.py) | Same, as scripts | single-file C# | .NET 10 SDK |
+| [script_bash_az](../examples/script_bash_az.py) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az` on a personal account |
+| [cosmos_failover_python](../examples/cosmos_failover_python.py), [_pwsh](../examples/cosmos_failover_pwsh.py), [_bash_az](../examples/cosmos_failover_bash_az.py) | Planned failover of a Cosmos DB account's write region | Python, PowerShell or Bash, with the Azure CLI | `az` on a personal account |
+| [Tag-ResourceGroup.ps1](../automation/examples/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
+| [Sample pipeline](../pipelines/azure-pipelines.yml) | Runs to the gate, waits on an ADO approval, approves, runs again | Azure DevOps YAML | see [section 7](#7-run-it-from-azure-devops) |
+
+The az samples (`script_bash_az` and the Cosmos failovers) act on real Azure and
+have only been run against a stand-in `az`. All of them use the az guard.
+
+---
+
+# Words used in this guide
+
+| Word | Meaning |
+| --- | --- |
+| **Runbook** | An ordered list of stages, with an id |
+| **Stage** | One step, with its own gate and reversibility |
+| **Run** | One piece of work through a runbook, named by a run id you choose. Re-running the same id resumes it |
+| **Job** | (Automation) One execution. A run can span several jobs |
+| **Resource** | What a run acts on. Only one worker holds its lease at a time |
+| **Lease** | A time-limited claim on a resource, renewed by a heartbeat |
+| **Fencing token** | A number that rises with each new lease, so a stale worker's writes are refused |
+| **Ledger** | The record of each stage's state, so a resume skips finished work |
+| **Gate** | A stage that needs a recorded approval first |
+| **Pin** | The fingerprint of the runbook's code a run began with |
+| **Repin** | An approver accepting one code change for one run |
+| **Audit trail** | Hash-chained records of everything a run did |
