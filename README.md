@@ -1,35 +1,53 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Astromech: a helper robot walks a runbook through lease, ledger, gate and audit" width="100%">
+  <img src="assets/banner.svg" alt="Astromech: a helper robot with two products, the Astromech CLI for Python and Astromech.Automation for Azure Automation (preview), sharing lease, ledger, gate and audit" width="100%">
 </p>
 
 <p align="center">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-ffb648?style=flat-square&labelColor=13213a">
   <img alt="mypy strict" src="https://img.shields.io/badge/mypy-strict-7fe3c4?style=flat-square&labelColor=13213a">
+  <img alt="PowerShell 7.4+" src="https://img.shields.io/badge/PowerShell-7.4%2B-7fe3c4?style=flat-square&labelColor=13213a">
+  <img alt="Azure Automation: preview, tested on Azurite only" src="https://img.shields.io/badge/Azure%20Automation-preview%2C%20Azurite%20only-ffb648?style=flat-square&labelColor=13213a">
   <img alt="Azure Table Storage" src="https://img.shields.io/badge/state-Azure%20Tables-ff6b8b?style=flat-square&labelColor=13213a">
 </p>
 
 # Astromech
 
 A general-purpose runbook-executor harness. You declare a runbook as an ordered
-list of stages; Astromech supplies the safety machinery around them:
+list of stages; Astromech supplies the safety machinery around them.
+
+It comes as two products that share one storage layout, so each can read the
+other's runs:
+
+| | **Astromech CLI** | **Astromech.Automation** |
+| --- | --- | --- |
+| Language | Python 3.11+ | PowerShell 7.4+ |
+| Runs in | An Azure DevOps pipeline, or your machine | An Azure Automation job |
+| Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks |
+| Status | Tested locally and on Azurite; the sample pipeline has not run in a real Azure DevOps organization | **Preview.** Tested in memory and on Azurite only; it has not run in a real Automation account yet ([what is not proven](automation/README.md#what-is-not-proven-yet)) |
+
+Both give you:
 
 - a **fenced lease** so only one worker acts on a resource at a time,
 - an **idempotent operation ledger** so a crashed worker resumes instead of
   repeating an irreversible step,
 - an **audit trail**, hash-chained, that can be kept write-once in Azure Blob
   Storage,
-- a **gate policy** each stage declares for itself (`gated=True` means "needs
-  approval first"),
-- a **sealed native edge** for calling external scripts and tools by a closed,
-  digest-pinned catalog.
+- a **gate policy** each stage declares for itself (`gated=True` in Python,
+  `-Gated` in PowerShell, means "needs approval first"),
+- a **pin on the runbook's code**, so a run waiting at a gate never resumes on
+  code nobody approved.
 
-It is designed to be triggered from a CI/CD pipeline (for example an Azure DevOps
-pipeline) and keeps its durable state in Azure Table Storage.
+Both keep their durable state in Azure Table Storage and are meant to be
+triggered from a CI/CD pipeline, for example an Azure DevOps pipeline.
 
-**New here? Start with the [user guide](docs/user-guide.md).** It covers setup,
-a quick start on the Azurite emulator, writing runbooks, the command line, and
-[Astromech.Automation](automation/README.md), the PowerShell 7 module for Azure
-Automation.
+**New here? Start with the [user guide](docs/user-guide.md).** Part 1 covers the
+CLI: setup, a quick start on the Azurite emulator, writing runbooks and the
+command line. Part 2 covers Astromech.Automation.
+
+## Astromech CLI
+
+The Python runner. It also has a **sealed native edge** for calling external
+scripts and tools by a closed, digest-pinned catalog.
 
 You write only the stages. The `Runner` owns the lease, its heartbeat, the
 gates, the ledger and the audit:
@@ -157,7 +175,7 @@ the pinned code to the code `repin` was run with; a further edit needs another.
 Approvals already given stay in force: accepting the change is the approver's
 call.
 
-## Run it from a pipeline
+### Run it from a pipeline
 
 Installing the package gives you an `astromech` command (or `python -m astromech`):
 
@@ -253,12 +271,53 @@ To try it locally, start [Azurite](https://github.com/Azure/Azurite) and set
 `ASTROMECH_TABLE_CONNECTION_STRING` to its development connection string (with
 both `TableEndpoint` and, for `--audit-store blob`, `BlobEndpoint`).
 
+## Astromech.Automation (preview)
+
+A PowerShell 7.4 module that runs inside an Azure Automation job and adds what
+Automation lacks: approval gates, a resume ledger (PowerShell 7 runbooks have no
+checkpoints), a lease per resource, a clean `paused` stop before the 3-hour job
+limit, a write-once hash-chained audit, and a pin on the runbook's code.
+
+> **Not proven in Azure yet.** The module is tested in memory, against the
+> Azurite emulator, and against the CLI's own audit code. It has not run in a
+> real Automation account, and signing in to Table and Blob storage with a
+> managed identity token is untested. See
+> [what is not proven yet](automation/README.md#what-is-not-proven-yet).
+
+```powershell
+Import-Module Astromech.Automation
+Connect-AzAccount -Identity | Out-Null
+
+$runbook = New-AstroRunbook -Name 'tag-group' -Stages @(
+    New-AstroStage -Id 'show' -ReadOnly -Act { Get-AzResourceGroup -Id $ResourceId }
+    New-AstroStage -Id 'tag' -Gated -Irreversible `
+        -Observe { [string](Get-AzTag -ResourceId $ResourceId).Properties.TagsProperty['env'] } `
+        -Desired { $Value } `
+        -Act     { Update-AzTag -ResourceId $ResourceId -Tag @{ env = $Value } -Operation Merge | Out-Null }
+)
+
+Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
+    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+```
+
+Outcome codes 0 to 5 match the CLI; Automation adds `paused` (6). The
+[module README](automation/README.md) has the commands, outcomes and storage
+layout, [examples/Tag-ResourceGroup.ps1](automation/examples/Tag-ResourceGroup.ps1)
+is a full commented runbook, and Part 2 of the [user guide](docs/user-guide.md)
+walks through it on Azurite.
+
 ## Develop
 
 ```
 pip install -e .[dev]
 pytest
 mypy
+```
+
+For the PowerShell module, with Pester:
+
+```powershell
+Invoke-Pester -Path automation/tests
 ```
 
 The Azurite-backed tests skip unless Azurite is running, Table on
