@@ -370,6 +370,88 @@ Describe 'Irreversible steps are never repeated by themselves' {
         ($result.stages | Where-Object id -eq 'tag').state | Should -Be 'completed'
     }
 
+    It 'saves the Azure operation URL the moment Act hands it over, and never starts the step again' {
+        # A stage shaped like a Cosmos DB failover: Azure accepts at once and
+        # gives back an operation URL, then the job dies during the wait.
+        $url = 'https://management.azure.com/subscriptions/0/operations/abc?api-version=2024-11-15'
+        $w = @{ region = 'eastus'; acts = 0; die = $true; url = $url }
+        $slow = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Irreversible `
+                -Observe { $w.region }.GetNewClosure() -Desired 'westus' `
+                -Act {
+                    $w.acts++
+                    # Azure said "202 Accepted": save where to ask, before waiting.
+                    Save-AstroOperation -Url $w.url
+                    if ($w.die) { throw 'the job was stopped during the wait' }
+                    $w.region = 'westus'
+                }.GetNewClosure()
+        )
+        $first = Invoke-TestRun $ctx $slow
+        $first.outcome | Should -Be 'indeterminate'
+        $first.message | Should -BeLike '*accepted by Azure*'
+
+        # The URL is on the ledger record, with the prefix the Python CLI uses.
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; url = $url } {
+            $rec = Get-AstroLedgerRecord $ctx 'failover' 'run1' 'failover' '/subs/1/rg/demo'
+            $rec.state | Should -Be 'in-progress'
+            $rec.lro_token | Should -BeExactly "astromech:arm-op:$url"
+            Get-AstroSavedOperation $rec.lro_token | Should -BeExactly $url
+        }
+        # It stays in the ledger: not copied into the audit trail.
+        (Get-AstroAudit -Context $ctx -Runbook $slow -RunId 'run1' | Out-String) | Should -Not -BeLike "*operations/abc*"
+
+        # Azure is still working. The next job must not act again, and must
+        # not mistake the saved URL for an "Act finished" marker.
+        $w.die = $false
+        $second = Invoke-TestRun $ctx $slow
+        $second.outcome | Should -Be 'indeterminate'
+        $second.message | Should -BeLike '*accepted by Azure*'
+        $w.acts | Should -Be 1
+
+        # Azure finishes. The next job sees the desired state and completes.
+        $w.region = 'westus'
+        (Invoke-TestRun $ctx $slow).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+    }
+
+    It 'completes as usual when Act saves a URL and then finishes' {
+        $w = @{ region = 'eastus' }
+        $slow = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Irreversible -Observe { $w.region }.GetNewClosure() -Desired 'westus' -Act {
+                Save-AstroOperation -Url 'https://management.azure.com/operations/1'
+                $w.region = 'westus'
+            }.GetNewClosure()
+        )
+        (Invoke-TestRun $ctx $slow).outcome | Should -Be 'succeeded'
+    }
+
+    It 'refuses a value that is not an https URL, and saves nothing' {
+        foreach ($bad in '', '  ', '/subscriptions/0/operations/abc', 'http://management.azure.com/x', 'https://a b') {
+            $c = New-TestContext
+            $w = @{ bad = $bad }
+            $slow = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+                New-AstroStage -Id 'failover' -Irreversible -Act { Save-AstroOperation -Url $w.bad }.GetNewClosure()
+            )
+            $result = Invoke-TestRun $c $slow
+            $result.outcome | Should -Be 'indeterminate'
+            $result.message | Should -BeLike '*needs the https URL*'
+            InModuleScope Astromech.Automation -Parameters @{ c = $c } {
+                (Get-AstroLedgerRecord $c 'failover' 'run1' 'failover' '/subs/1/rg/demo').lro_token | Should -BeNullOrEmpty
+            }
+        }
+    }
+
+    It 'only works inside Act' {
+        { Save-AstroOperation -Url 'https://management.azure.com/operations/1' } | Should -Throw '*only works inside*'
+        # ... and not after a stage has finished either.
+        $w = @{ region = 'eastus' }
+        $slow = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Act { $w.region = 'westus' }.GetNewClosure()
+        )
+        [void](Invoke-TestRun $ctx $slow)
+        { Save-AstroOperation -Url 'https://management.azure.com/operations/1' } | Should -Throw '*only works inside*'
+    }
+
     It 'retries a step the author says never started' {
         $world.throwIn = 'notstarted'
         $first = Invoke-TestRun $ctx $book

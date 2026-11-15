@@ -43,6 +43,29 @@ $script:AstroExitCodes = @{
 $script:AstroSyncDone = 'astromech:sync-done:'
 $script:AstroSyncFailed = 'astromech:sync-failed:'
 
+# The handle of a request Azure has accepted but not finished: the Azure
+# Resource Manager "async operation" URL (the Azure-AsyncOperation or Location
+# header of a 202 answer). A stage saves it with Save-AstroOperation the
+# moment Azure accepts, so a job that dies during the wait leaves proof that
+# the request landed, and somewhere to ask how it went. It is kept in the same
+# ledger column as the markers above, with this prefix to tell them apart.
+# The Python CLI uses the same prefix, so each tool can read the other's rows.
+$script:AstroArmOperation = 'astromech:arm-op:'
+
+# The stage whose Act block is running right now: @{ S; Record }, or $null
+# between stages. Save-AstroOperation is called from inside Act with no
+# arguments about the run, so it finds the run here.
+$script:AstroActive = $null
+
+function Get-AstroSavedOperation {
+    # The URL saved by Save-AstroOperation, if this ledger marker holds one;
+    # otherwise $null (no marker, or one of the "Act finished" markers).
+    param($Marker)
+    $text = [string]$Marker
+    if ($text.StartsWith($script:AstroArmOperation)) { return $text.Substring($script:AstroArmOperation.Length) }
+    return $null
+}
+
 # --------------------------------------------------------------------------- #
 # Audit helpers
 # --------------------------------------------------------------------------- #
@@ -178,7 +201,12 @@ function Invoke-AstroAct {
     }
 
     try {
-        $output = @(& $Stage.Act $StageContext)
+        # Tell Save-AstroOperation which stage is acting, for exactly as long
+        # as Act runs. "finally" clears it even when Act throws, so a later
+        # stage can never save a URL onto this stage's record.
+        $script:AstroActive = @{ S = $S; Record = $Record }
+        try { $output = @(& $Stage.Act $StageContext) }
+        finally { $script:AstroActive = $null }
     } catch {
         $kind = Get-AstroErrorKind $_
         $text = $_.Exception.Message
@@ -240,7 +268,11 @@ function Invoke-AstroOperation {
                 # stage is done, whatever happened to the earlier job.
                 $current = Get-AstroObserved $S
                 if ($null -ne $Desired -and $current -ceq $Desired) { return Complete-AstroOrFail $S $adopted $current }
-                if ($adopted.lro_token) {
+                # A saved operation URL means Azure accepted the request but
+                # Act never returned. That is not an "Act finished" marker, so
+                # it must not be treated as one below.
+                $saved = Get-AstroSavedOperation $adopted.lro_token
+                if ($adopted.lro_token -and -not $saved) {
                     # Act did return last time. Do not run it again: just
                     # record the result.
                     $marker = [string]$adopted.lro_token
@@ -254,6 +286,12 @@ function Invoke-AstroOperation {
                     # may not have happened. Never run it again: a person
                     # must look. The caller reports this as "indeterminate".
                     if ($adopted.last_error) { return $adopted }
+                    if ($saved) {
+                        # We do know one thing: the request landed. Say so.
+                        # (Asking the saved URL how it went is the next step
+                        # of this work; until then a person confirms.)
+                        return Add-AstroLedgerNote $S $adopted 'Azure accepted the request (its operation URL is saved) but the job stopped before it finished'
+                    }
                     return Add-AstroLedgerNote $S $adopted 'the step was started but there is no record that it finished (the job probably stopped mid-step)'
                 }
                 # A reversible stage is safe to simply run again.
@@ -295,6 +333,15 @@ function Get-AstroUnknownOutcome {
     if ($Record -and $Record.state -eq 'in-progress' -and -not $Record.lro_token -and (Test-AstroIrreversible $Stage.Reversibility)) {
         return ("irreversible step was started but its outcome is unknown$cause. It will not be run again by itself. " +
             'A person must check the resource, then use Reset-AstroStage -ConfirmIrreversible if it is safe to try again')
+    }
+    if ($Record -and $Record.state -eq 'in-progress' -and (Get-AstroSavedOperation $Record.lro_token) -and (Test-AstroIrreversible $Stage.Reversibility)) {
+        # Better news than the case above: the saved URL proves Azure accepted
+        # the request. Running the same run id again does no harm: the stage
+        # completes by itself once Observe reports the desired state, and it
+        # is never started a second time.
+        return ("irreversible step was accepted by Azure but did not finish on this job$cause. It will not be started again. " +
+            'Run the same run id again once Azure has finished: the stage completes if Observe reports the desired state. ' +
+            'Otherwise a person must check the resource')
     }
     $state = if ($Record) { $Record.state } else { 'not started' }
     return "stage left $state; its outcome is not known yet$cause. Run the same run id again to resume it"

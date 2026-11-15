@@ -151,6 +151,54 @@ function Stop-AstroStage {
     throw (New-AstroException 'Rejected' $Rejected)
 }
 
+function Save-AstroOperation {
+    <#
+    .SYNOPSIS
+    Inside Act: save the URL Azure gave for a request it has accepted.
+
+    .DESCRIPTION
+    A slow Azure change (a Cosmos DB failover, say) answers "202 Accepted"
+    straight away and does the work in the background. The answer carries an
+    Azure-AsyncOperation header (or Location, if there is no such header): a
+    URL to ask how the work is going.
+
+    Call this straight after Azure accepts, BEFORE waiting. The URL is written
+    to the ledger at once, under the lease. If the job then dies, the ledger
+    still shows that the request landed and where to ask about it, so the
+    stage is not left as "nobody knows whether anything was sent".
+
+    The URL is stored in the ledger only. It is not written to the job log or
+    the audit trail, since Azure may put a signature in it.
+
+    .EXAMPLE
+    $response = Invoke-AzRestMethod -Method POST -Path $path -Payload $body
+    if ($response.StatusCode -eq 202) {
+        Save-AstroOperation -Url $response.Headers.GetValues('Azure-AsyncOperation')[0]
+    }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Url)
+
+    # Only meaningful while a stage's Act block is running: that is the only
+    # time there is an "in-progress" ledger record to save the URL on.
+    $active = $script:AstroActive
+    if ($null -eq $active) { throw 'Save-AstroOperation only works inside a stage''s Act block' }
+
+    # Check the shape before anything is written. A blank or relative value
+    # could never be asked about later, so refuse it now, while the runbook's
+    # author can still see the mistake.
+    $text = $Url.Trim()
+    if ($text -notmatch '^https://\S+$') {
+        throw 'Save-AstroOperation needs the https URL from the Azure-AsyncOperation or Location header'
+    }
+
+    # Still our lease? A job that lost it must not write.
+    Assert-AstroLease $active.S.Ctx $active.S.Keeper
+    # Write it now, not when Act returns. The write is guarded by the fencing
+    # token and re-reads the stored row first, like every ledger write.
+    [void](Update-AstroLedger $active.S.Ctx $active.Record token $active.S.Token "$script:AstroArmOperation$text")
+}
+
 function Invoke-AstroRunbook {
     <#
     .SYNOPSIS

@@ -17,7 +17,14 @@ from astromech.ledger import OperationLedger
 from astromech.locking import FencedLock
 from astromech.models import OperationState, Reversibility, Stage
 from astromech.operations import LongRunningOperation, PreIssuanceFailure
-from astromech.runner import RunOutcome, Runbook, Runner, StageContext
+from astromech.runner import (
+    ARM_OPERATION,
+    RunOutcome,
+    Runbook,
+    Runner,
+    StageContext,
+    saved_operation_url,
+)
 from astromech.approvals import Approval, Repin
 from astromech.runs import RunLog, RunMismatchError, RunState
 from tests.doubles import (
@@ -761,3 +768,110 @@ def test_a_stale_worker_cannot_move_the_pin() -> None:
     assert result.outcome is RunOutcome.LEASE_LOST
     stored = env.runs.get("deploy", "42")
     assert stored is not None and stored.runbook_version == rb.version.fingerprint
+
+
+# --------------------------------------------------------------------------- #
+# Saving the Azure operation URL (ctx.save_operation)
+# --------------------------------------------------------------------------- #
+
+OPERATION_URL = "https://management.azure.com/subscriptions/0/operations/abc?api-version=2024-11-15"
+
+
+class StartsSlowly:
+    """An irreversible stage shaped like a Cosmos DB failover: Azure accepts
+    the request at once (and hands back an operation URL), then takes a long
+    time to do the work. `act` saves the URL, then waits."""
+
+    def __init__(self, world: World, *, url: str = OPERATION_URL,
+                 die_while_waiting: bool = False) -> None:
+        self.world = world
+        self.url = url
+        self.die_while_waiting = die_while_waiting
+
+    def observe(self, ctx: StageContext) -> str:
+        return self.world.state.get("region", "eastus")
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return "westus"
+
+    def act(self, ctx: StageContext) -> LongRunningOperation | None:
+        self.world.acts["failover"] = self.world.acts.get("failover", 0) + 1
+        # Azure said "202 Accepted": save where to ask about it, before waiting.
+        ctx.save_operation(self.url)
+        if self.die_while_waiting:
+            # The worker dies during the wait. Azure has not finished, so the
+            # world has not changed yet.
+            raise Crash()
+        self.world.state["region"] = "westus"  # the wait ended: Azure finished
+        return None
+
+
+FAILOVER = Stage("failover", Reversibility.IRREVERSIBLE)
+
+
+def test_a_saved_operation_url_is_on_the_ledger_when_the_worker_dies() -> None:
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, StartsSlowly(world, die_while_waiting=True))])
+
+    with pytest.raises(Crash):
+        _run(env, rb)
+    rec = env.ledger.lookup("deploy", "42", FAILOVER, RESOURCE)
+    # Still IN_PROGRESS (nobody knows the result yet), but no longer empty
+    # handed: the URL is there, marked with the shared prefix.
+    assert rec is not None and rec.state is OperationState.IN_PROGRESS
+    assert rec.lro_token == ARM_OPERATION + OPERATION_URL
+    assert saved_operation_url(rec.lro_token) == OPERATION_URL
+    # The URL stays in the ledger only: it is not copied into the audit trail.
+    assert not any(OPERATION_URL in str(r) for r in env.sink.records)
+
+
+def test_a_rerun_never_starts_an_accepted_step_again_and_keeps_the_url() -> None:
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, StartsSlowly(world, die_while_waiting=True))])
+    with pytest.raises(Crash):
+        _run(env, rb)
+    env.clock.advance(TTL * 2)  # the dead worker's lease runs out
+
+    # Azure is still working, so the check does not show the new region yet.
+    again = _run(env, rb)
+    assert again.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "accepted by Azure" in (again.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}  # not started a second time
+    rec = env.ledger.lookup("deploy", "42", FAILOVER, RESOURCE)
+    assert rec is not None and saved_operation_url(rec.lro_token) == OPERATION_URL
+
+    # Azure finishes. The next run sees the desired state and completes the
+    # stage without acting.
+    world.state["region"] = "westus"
+    done = _run(env, rb)
+    assert done.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_stage_that_saves_a_url_and_finishes_completes_as_usual() -> None:
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, StartsSlowly(world))])
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert env.ledger.stage_state("deploy", "42", FAILOVER, RESOURCE) is OperationState.COMPLETED
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "/subscriptions/0/operations/abc",
+                                 "http://management.azure.com/x", "https://a b"])
+def test_save_operation_refuses_anything_but_an_https_url(bad: str) -> None:
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, StartsSlowly(world, url=bad))])
+    # The ValueError is raised inside act, after the stage was started, so the
+    # run stops with the outcome unknown and nothing is saved as a handle.
+    result = _run(env, rb)
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "save_operation needs the https URL" in (result.message or "")  # type: ignore[attr-defined]
+    rec = env.ledger.lookup("deploy", "42", FAILOVER, RESOURCE)
+    assert rec is not None and rec.lro_token is None
+
+
+def test_save_operation_outside_the_runner_says_so() -> None:
+    ctx = StageContext(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
+                       stage=FAILOVER, inputs={}, fencing_token=1,
+                       _guard=lambda: None)
+    with pytest.raises(RuntimeError, match="only works while the Runner"):
+        ctx.save_operation(OPERATION_URL)

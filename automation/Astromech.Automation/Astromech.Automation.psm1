@@ -31,6 +31,7 @@ Export-ModuleMember -Function @(
     'New-AstroRunbook'
     'Invoke-AstroRunbook'
     'Stop-AstroStage'
+    'Save-AstroOperation'
     'Approve-AstroStage'
     'Approve-AstroRepin'
     'Reset-AstroStage'
