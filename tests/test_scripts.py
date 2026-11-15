@@ -17,8 +17,16 @@ import pytest
 
 from astromech.approvals import Approval
 from astromech.models import Reversibility, Stage
-from astromech.runner import RunOutcome, Runbook, RunResult
+from astromech.runner import (
+    RunOutcome,
+    Runbook,
+    RunResult,
+    StageContext,
+    stage_busy,
+)
 from astromech.scripts import (
+    CheckFailed,
+    ScriptPinError,
     ScriptStage,
     find_interpreter,
     from_input,
@@ -360,3 +368,69 @@ def test_python_scripts_run_on_the_same_python() -> None:
                     reason="Windows with Git for Windows only")
 def test_bash_on_windows_is_git_bash_not_wsl() -> None:
     assert "system32" not in find_interpreter("bash").lower()
+
+
+# --------------------------------------------------------------------------- #
+# The busy check ("is the resource in the middle of a change?")
+# --------------------------------------------------------------------------- #
+
+
+def _busy_stage(folder: Path, body: str) -> tuple[ScriptStage, StageContext]:
+    """A stage whose busy check is a script with `body`, pinned as the Runner
+    would pin it, plus a stage context to call it with."""
+    _write(folder, "go.py", "print('go')\n")
+    _write(folder, "busy.py", body)
+    stage = Stage("go", Reversibility.IRREVERSIBLE)
+    handler = ScriptStage("go.py", shell="python", busy_check="busy.py", base=folder)
+    # Working out the version pins the scripts, as a real run does first.
+    _book(stage, handler).version
+    ctx = StageContext(runbook_id="scripts", run_id="1", resource_id=RESOURCE,
+                       stage=stage, inputs={}, fencing_token=1, _guard=lambda: None)
+    return handler, ctx
+
+
+@pytest.mark.parametrize("printed,expected", [
+    ("busy", True), ("idle", False),
+    # Only the last non-empty line counts, in any case.
+    ("looking at the account\\nBUSY\\n", True), ("Idle\\n\\n", False),
+])
+def test_a_busy_check_answers_busy_or_idle(
+    tmp_path: Path, printed: str, expected: bool,
+) -> None:
+    handler, ctx = _busy_stage(tmp_path, f"print('{printed}')\n")
+    assert handler.busy(ctx) is expected
+    # stage_busy is what the Runner calls: same answer.
+    assert stage_busy(handler, ctx) is expected
+
+
+def test_a_stage_with_no_busy_check_cannot_tell(tmp_path: Path) -> None:
+    _write(tmp_path, "go.py", "print('go')\n")
+    handler = ScriptStage("go.py", shell="python", base=tmp_path)
+    stage = Stage("go")
+    _book(stage, handler).version
+    ctx = StageContext(runbook_id="scripts", run_id="1", resource_id=RESOURCE,
+                       stage=stage, inputs={}, fencing_token=1, _guard=lambda: None)
+    assert handler.busy(ctx) is None  # not "idle": it simply does not know
+
+
+def test_a_busy_check_that_says_something_else_is_an_error(tmp_path: Path) -> None:
+    handler, ctx = _busy_stage(tmp_path, "print('Updating')\n")
+    with pytest.raises(CheckFailed, match="must print busy or idle"):
+        handler.busy(ctx)
+
+
+def test_a_busy_check_that_fails_is_an_error(tmp_path: Path) -> None:
+    handler, ctx = _busy_stage(
+        tmp_path, "import sys\nsys.exit('cannot read the account')\n")
+    with pytest.raises(CheckFailed, match="cannot read the account"):
+        handler.busy(ctx)
+
+
+def test_the_busy_check_is_pinned_with_the_runbook(tmp_path: Path) -> None:
+    handler, ctx = _busy_stage(tmp_path, "print('idle')\n")
+    assert tmp_path / "busy.py" in handler.pinned_sources()
+    # Edited after pinning: refused before it runs, like any other script.
+    handler.pinned_sources()
+    (tmp_path / "busy.py").write_text("print('busy')\n", encoding="utf-8")
+    with pytest.raises(ScriptPinError):
+        handler.busy(ctx)

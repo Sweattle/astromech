@@ -17,8 +17,11 @@ from typing import Any
 
 import pytest
 
-from astromech.runner import RunOutcome
-from tests.test_runner import Env
+from datetime import timedelta
+
+from astromech.audit import AuditEmitter
+from astromech.runner import RunOutcome, Runbook, Runner, RunResult
+from tests.test_runner import TTL, Env
 from tests.test_scripts import _approve, _has, _record, _run, _sample
 
 SAMPLES = [
@@ -239,11 +242,129 @@ def test_the_failover_scripts_are_pinned_with_the_runbook() -> None:
     # editing one stops a run that is waiting for approval.
     for module, scripts in [
         ("examples.cli.cosmos_failover_python",
-         {"preflight.py", "failover.py", "write_region.py", "verify.py"}),
+         {"preflight.py", "failover.py", "write_region.py", "busy.py", "verify.py"}),
         ("examples.cli.cosmos_failover_pwsh",
          {"Test-Preflight.ps1", "Invoke-Failover.ps1", "Get-WriteRegion.ps1",
-          "Test-WriteRegion.ps1"}),
+          "Get-Busy.ps1", "Test-WriteRegion.ps1"}),
         ("examples.cli.cosmos_failover_bash_az",
-         {"preflight.sh", "failover.sh", "write_region.sh", "verify.sh"}),
+         {"preflight.sh", "failover.sh", "write_region.sh", "busy.sh", "verify.sh"}),
     ]:
         assert scripts <= set(_sample(module).version.sources), module
+
+
+# --------------------------------------------------------------------------- #
+# The restart gap: a worker that died while az was waiting on the failover
+# --------------------------------------------------------------------------- #
+
+
+def _dead_worker_mid_failover(env: Env, rb: Runbook) -> None:
+    """Leave the ledger as a worker leaves it when it dies while the failover
+    script is still waiting on az: the stage is recorded as started
+    (IN_PROGRESS), with nothing saved about how it went."""
+    lease = env.lock.acquire("demo", TTL)
+    record = env.ledger.record_intent(
+        runbook_id=rb.runbook_id, run_id="1", stage=rb.definition.stage("failover"),
+        resource_id="demo", intent="run stage failover", fencing_token=lease.token,
+        observed_pre_state="eastus", expected_post_condition="westus")
+    env.ledger.begin(record, fencing_token=lease.token)
+    env.lock.release(lease)
+
+
+def _rerun(env: Env, rb: Runbook, sleep: Any) -> RunResult:
+    """Run again with a Runner that waits up to 2 minutes for Azure, looking
+    every 30 seconds. `sleep` stands in for the waiting."""
+    runner = Runner(
+        lock=env.lock, ledger=env.ledger, runs=env.runs, approvals=env.approvals,
+        audit=AuditEmitter(env.sink, env.clock), audit_reader=env.sink,
+        clock=env.clock, workload_identity="test-worker", lease_ttl=TTL,
+        operation_wait=timedelta(minutes=2), operation_poll=timedelta(seconds=30),
+        sleep=sleep,
+    )
+    return runner.run(rb, run_id="1", resource_id="demo", started_by="pipeline",
+                      inputs={**INPUTS, "region": "West US"})
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+def test_a_rerun_waits_for_a_failover_azure_is_still_working_on(
+    module: str, shell: str, fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell)
+    rb = _sample(module)
+    env = Env()
+    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    _approve(env, rb, "failover")
+    _dead_worker_mid_failover(env, rb)
+    # Azure took the request before the worker died and is still working on
+    # it: the account is "Updating" and the write region has not moved yet.
+    account = _state(state)
+    account["provisioningState"] = "Updating"
+    state.write_text(json.dumps(account), encoding="utf-8")
+
+    waits = []
+
+    def azure_finishes(seconds: float) -> None:
+        # While the Runner waits, Azure finishes the failover.
+        waits.append(seconds)
+        env.clock.advance(timedelta(seconds=seconds))
+        done = _state(state)
+        done["provisioningState"] = "Succeeded"
+        done["writeLocations"] = [{"locationName": "West US"}]
+        done["failoverPolicies"] = [
+            {"locationName": "West US", "failoverPriority": 0},
+            {"locationName": "East US", "failoverPriority": 1},
+            {"locationName": "North Europe", "failoverPriority": 2},
+        ]
+        state.write_text(json.dumps(done), encoding="utf-8")
+
+    result = _rerun(env, rb, azure_finishes)
+    assert result.outcome is RunOutcome.SUCCEEDED, result.message
+    assert waits == [30.0]  # it saw "busy", waited once, then saw the result
+    # "failovers" counts runs of the failover command: the script was NOT run
+    # again. The run finished by waiting, not by failing over a second time.
+    assert _state(state)["failovers"] == 0
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+def test_a_rerun_pauses_while_azure_is_still_working(
+    module: str, shell: str, fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell, provisioningState="Succeeded")
+    rb = _sample(module)
+    env = Env()
+    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    _approve(env, rb, "failover")
+    _dead_worker_mid_failover(env, rb)
+    account = _state(state)
+    account["provisioningState"] = "Updating"  # and it stays that way
+    state.write_text(json.dumps(account), encoding="utf-8")
+
+    result = _rerun(env, rb, lambda s: env.clock.advance(timedelta(seconds=s)))
+    assert result.outcome is RunOutcome.PAUSED, result.message
+    assert result.outcome.exit_code == 6
+    assert result.stage == "failover"
+    assert _state(state)["failovers"] == 0
+
+
+@pytest.mark.parametrize("module,shell", SAMPLES)
+def test_a_rerun_needs_a_person_when_azure_is_idle_and_nothing_moved(
+    module: str, shell: str, fake_az: Any,
+) -> None:
+    if not _has(shell):
+        pytest.skip(f"{shell} is not installed")
+    state = fake_az(shell)  # healthy, still writing in East US
+    rb = _sample(module)
+    env = Env()
+    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    _approve(env, rb, "failover")
+    _dead_worker_mid_failover(env, rb)
+
+    # Nothing is in flight and the region has not moved: the request was
+    # refused or never arrived. It is not sent again without a person's say.
+    result = _rerun(env, rb, lambda s: env.clock.advance(timedelta(seconds=s)))
+    assert result.outcome is RunOutcome.INDETERMINATE, result.message
+    assert "Azure is not working on it now" in (result.message or "")
+    assert _state(state)["failovers"] == 0

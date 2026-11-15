@@ -189,8 +189,8 @@ Contributor role). The stages call Azure Resource Manager with
 | --- | --- | --- |
 | `ResourceId` | The account's full id, ending `/providers/Microsoft.DocumentDB/databaseAccounts/<name>` | required |
 | `Region` | The region to write in afterwards. `West US` and `westus` both work | required |
-| `WaitMinutes` | The longest one job waits for the failover to finish | `120` |
-| `PollSeconds` | Seconds between looks while waiting | `30` |
+| `WaitMinutes` | The longest one job waits for the failover to finish. A job that runs out ends `paused` | `120` |
+| `PollSeconds` | Seconds between looks at Azure while waiting | `30` |
 
 **Stages**
 
@@ -198,23 +198,24 @@ Contributor role). The stages call Azure Resource Manager with
    approve, if the account writes in more than one region, is busy or
    unhealthy, or has no copy of the data in `Region`. It reports every problem
    at once.
-2. **`start-failover`** is **gated** and **irreversible**. It reads the
-   regions again, puts `Region` first and keeps the others in their old order,
-   and asks Azure to start. It returns as soon as Azure accepts, in seconds.
+2. **`failover`** is **gated** and **irreversible**. It reads the regions
+   again, puts `Region` first and keeps the others in their old order, and
+   asks Azure to start. The moment Azure accepts, it saves Azure's operation
+   URL with `Save-AstroOperation` and returns. Astromech then waits for Azure,
+   asking that URL every `PollSeconds`.
    - Already writing in `Region`: it starts nothing.
    - Azure is throttling (429): nothing was started, so the next job tries again.
    - Azure refuses (another 4xx): the stage is marked failed.
-   - No clear answer: the stage is never started again by itself. The run ends
+   - Azure is still working after `WaitMinutes`: the job ends `paused`. Start
+     another job with the same run id and it waits again.
+   - The job dies while Azure is working: the next job reads the saved URL
+     and waits on. If the job died before the URL was saved, the stage's
+     `-Busy` block (is the account "Updating"?) tells it Azure is working.
+   - Nothing is in flight and the write region has not moved: the run ends
      `indeterminate` so a person can check the account.
-3. **`wait-failover`** (read-only) looks at the account every `PollSeconds`
-   until it writes in `Region` and is healthy. If `WaitMinutes` pass first, the
-   job ends `failed` with "safe to run again": start another job with the same
-   run id and it waits again. The failover is not started twice.
-4. **`verify`** (read-only) takes a fresh look and passes only if the account
-   writes in `Region` and is healthy.
 
-The CLI samples do steps 2 and 3 as one stage that waits up to an hour. Here
-they are two stages, so a job that hits the 3-hour limit is only ever cut off
-while reading, never in the middle of the irreversible step.
+   The failover is never sent twice in any of these cases.
+3. **`verify`** (read-only) takes a fresh look and passes only if the account
+   writes in `Region` and is healthy.
 
 To fail back, start a new run (a new `RunId`) with the old region as `Region`.

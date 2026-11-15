@@ -16,7 +16,12 @@ from astromech.audit import AuditEmitter
 from astromech.ledger import OperationLedger
 from astromech.locking import FencedLock
 from astromech.models import OperationState, Reversibility, Stage
-from astromech.operations import LongRunningOperation, PreIssuanceFailure
+from astromech.operations import (
+    LongRunningOperation,
+    OperationStatus,
+    PreIssuanceFailure,
+    Progress,
+)
 from astromech.runner import (
     ARM_OPERATION,
     RunOutcome,
@@ -24,6 +29,7 @@ from astromech.runner import (
     Runner,
     StageContext,
     saved_operation_url,
+    stage_busy,
 )
 from astromech.approvals import Approval, Repin
 from astromech.runs import RunLog, RunMismatchError, RunState
@@ -875,3 +881,318 @@ def test_save_operation_outside_the_runner_says_so() -> None:
                        _guard=lambda: None)
     with pytest.raises(RuntimeError, match="only works while the Runner"):
         ctx.save_operation(OPERATION_URL)
+
+
+# --------------------------------------------------------------------------- #
+# The busy check (stage_busy)
+# --------------------------------------------------------------------------- #
+
+
+class WithBusy(SetState):
+    """A plain stage that also has a busy check returning `answer`."""
+
+    def __init__(self, world: World, answer: object) -> None:
+        super().__init__(world, "apply")
+        self.answer = answer
+
+    def busy(self, ctx: StageContext) -> bool | None:
+        return self.answer  # type: ignore[return-value]
+
+
+def _ctx() -> StageContext:
+    return StageContext(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
+                        stage=FAILOVER, inputs={}, fencing_token=1,
+                        _guard=lambda: None)
+
+
+def test_a_handler_without_a_busy_check_cannot_tell() -> None:
+    # None means "cannot tell". It must never be read as "idle".
+    assert stage_busy(SetState(World(), "apply"), _ctx()) is None
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_stage_busy_passes_a_clear_answer_through(answer: bool | None) -> None:
+    assert stage_busy(WithBusy(World(), answer), _ctx()) is answer
+
+
+@pytest.mark.parametrize("answer", ["False", "busy", 0, 1])
+def test_stage_busy_refuses_an_answer_that_is_not_a_bool(answer: object) -> None:
+    # "False" is truthy in Python: reading it loosely would get it backwards.
+    with pytest.raises(TypeError, match="must return True, False or None"):
+        stage_busy(WithBusy(World(), answer), _ctx())
+
+
+# --------------------------------------------------------------------------- #
+# A rerun goes back to waiting for Azure (the restart gap)
+# --------------------------------------------------------------------------- #
+
+RUNNING = OperationStatus(Progress.RUNNING, "InProgress")
+DONE = OperationStatus(Progress.SUCCEEDED)
+
+
+class Failover:
+    """A pretend Cosmos DB failover, with a pretend Azure behind it.
+
+    `act` sends the request. What happens next is set per test:
+      die        "before-save": the worker dies after sending, before the URL
+                 is saved. "after-save": it dies during the wait.
+                 None: `act` returns straight after saving and leaves the
+                 waiting to the Runner.
+      answers    what Azure says each time the saved URL is asked. When an
+                 answer is SUCCEEDED the pretend account moves to westus, as
+                 the real one would.
+      busy_for   how many looks the account stays "Updating" for the busy
+                 check (None: the stage has no busy check to give).
+    """
+
+    def __init__(self, world: World, *, die: str | None = "after-save",
+                 answers: list[OperationStatus] | None = None,
+                 busy_for: int | None = None, lands: bool = True) -> None:
+        self.world = world
+        self.die = die
+        self.answers = list(answers or [])
+        self.busy_for = busy_for
+        self.lands = lands  # does the change arrive once Azure settles?
+        self.polls = 0
+
+    def observe(self, ctx: StageContext) -> str:
+        return self.world.state.get("region", "eastus")
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return "westus"
+
+    def act(self, ctx: StageContext) -> LongRunningOperation | None:
+        self.world.acts["failover"] = self.world.acts.get("failover", 0) + 1
+        die, self.die = self.die, None  # only the first worker dies
+        if die == "before-save":
+            raise Crash()
+        ctx.save_operation(OPERATION_URL)
+        if die == "after-save":
+            raise Crash()
+        return None  # accepted: the Runner does the waiting
+
+    def operation_status(self, ctx: StageContext, url: str) -> OperationStatus:
+        assert url == OPERATION_URL
+        self.polls += 1
+        answer = self.answers.pop(0) if self.answers else RUNNING
+        if answer.progress is Progress.SUCCEEDED:
+            self.world.state["region"] = "westus"
+        return answer
+
+    def busy(self, ctx: StageContext) -> bool | None:
+        if self.busy_for is None:
+            return None
+        if self.busy_for > 0:
+            self.busy_for -= 1
+            return True
+        if self.lands:
+            self.world.state["region"] = "westus"
+        return False
+
+
+def _waiting_runner(env: Env, minutes: float = 2) -> Runner:
+    """A Runner that waits up to `minutes` for Azure, looking every 30 seconds.
+    Its "sleep" just moves the fake clock on, so tests take no time."""
+    return Runner(
+        lock=env.lock, ledger=env.ledger, runs=env.runs, approvals=env.approvals,
+        audit=AuditEmitter(env.sink, env.clock), audit_reader=env.sink,
+        clock=env.clock, workload_identity="test-worker", lease_ttl=TTL,
+        operation_wait=timedelta(minutes=minutes),
+        operation_poll=timedelta(seconds=30),
+        sleep=lambda seconds: env.clock.advance(timedelta(seconds=seconds)),
+    )
+
+
+def _go(env: Env, rb: Runbook, minutes: float = 2) -> "object":
+    return _waiting_runner(env, minutes).run(
+        rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+
+
+def _dead_worker(env: Env, rb: Runbook) -> None:
+    """The first worker dies part way; its lease then runs out."""
+    with pytest.raises(Crash):
+        _go(env, rb)
+    env.clock.advance(TTL * 2)
+
+
+def test_a_rerun_polls_the_saved_url_and_finishes_when_azure_does() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=[RUNNING, RUNNING, DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}  # the failover was never sent twice
+    assert handler.polls == 3             # asked, waited, asked, waited, asked
+    assert env.ledger.stage_state("deploy", "42", FAILOVER, RESOURCE) is OperationState.COMPLETED
+
+
+def test_a_rerun_that_runs_out_of_time_is_paused_not_indeterminate() -> None:
+    env, world = Env(), World()
+    handler = Failover(world)  # Azure keeps saying "InProgress"
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+
+    result = _go(env, rb, minutes=2)
+    assert result.outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    assert result.outcome.exit_code == 6  # type: ignore[attr-defined]
+    assert "still working" in (result.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+    # The run is still RUNNING and the stage still has its URL: nothing is
+    # marked as needing a person.
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.RUNNING
+    rec = env.ledger.lookup("deploy", "42", FAILOVER, RESOURCE)
+    assert rec is not None and rec.state is OperationState.IN_PROGRESS
+    assert saved_operation_url(rec.lro_token) == OPERATION_URL
+    assert "stage-still-running" in env.actions()
+    assert env.actions()[-1] == "run-paused"
+
+    # The next run carries on waiting, and Azure finishes this time.
+    handler.answers = [RUNNING, DONE]
+    again = _go(env, rb)
+    assert again.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_rerun_fails_the_stage_when_azure_says_the_operation_failed() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=[
+        RUNNING, OperationStatus(Progress.FAILED, "Failed: Conflict: region offline")])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    assert "operation-failed" in (result.message or "")  # type: ignore[attr-defined]
+    assert "region offline" in (result.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_azure_saying_succeeded_is_still_checked_against_the_world() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=[DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+    # Azure says done, but the account ends up somewhere unexpected.
+    handler.operation_status = (  # type: ignore[method-assign]
+        lambda ctx, url: OperationStatus(Progress.SUCCEEDED))
+    world.state["region"] = "northeurope"
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    assert "post-condition-failed" in (result.message or "")  # type: ignore[attr-defined]
+
+
+def test_with_no_url_a_rerun_waits_while_the_account_is_busy() -> None:
+    # The worker died between sending the request and saving the URL.
+    env, world = Env(), World()
+    handler = Failover(world, die="before-save", busy_for=2)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+    rec = env.ledger.lookup("deploy", "42", FAILOVER, RESOURCE)
+    assert rec is not None and rec.lro_token is None  # nothing was saved
+
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+    assert handler.polls == 0  # there was no URL to ask
+
+
+def test_with_no_url_and_an_idle_account_a_person_still_decides() -> None:
+    # The one case left for a person: nothing saved, Azure is not working on
+    # anything, and the change is not there. "Never arrived" cannot be told
+    # from "arrived and was refused", so it is not sent again.
+    env, world = Env(), World()
+    handler = Failover(world, die="before-save", busy_for=0, lands=False)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "Azure is not working on it now" in (result.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_an_unreadable_url_falls_back_to_the_busy_check() -> None:
+    env, world = Env(), World()
+    gone = OperationStatus(Progress.UNKNOWN, "Azure no longer has the operation (HTTP 404)")
+    handler = Failover(world, answers=[gone, gone, gone], busy_for=1)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_url_nobody_can_ask_about_still_needs_a_person() -> None:
+    # A URL was saved, but the handler cannot poll it and has no busy check.
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, StartsSlowly(world, die_while_waiting=True))])
+    _dead_worker(env, rb)
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "accepted by Azure" in (result.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_act_may_return_after_saving_and_leave_the_waiting_to_the_runner() -> None:
+    # No crash at all: act sends the request, saves the URL and returns. The
+    # Runner waits for Azure in the same run.
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING, RUNNING, DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1} and handler.polls == 3
+
+
+def test_a_wait_left_to_the_runner_pauses_and_resumes_across_runs() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None)  # "InProgress" for now
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb).outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    assert _go(env, rb).outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    handler.answers = [DONE]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_reversible_stage_in_flight_is_waited_for_not_run_again() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=[RUNNING, DONE])
+    rb = Runbook("deploy", [(Stage("failover"), handler)])  # reversible
+    _dead_worker(env, rb)
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_stage_that_returns_while_the_resource_is_still_busy_is_waited_for() -> None:
+    # Azure accepted the request but gave no operation URL, and act returned.
+    # Checking the result at once would fail a change that is still on its
+    # way, so the Runner waits for the busy check to clear first.
+    class NoUrl(Failover):
+        def act(self, ctx: StageContext) -> LongRunningOperation | None:
+            self.world.acts["failover"] = self.world.acts.get("failover", 0) + 1
+            return None  # sent; nothing saved
+
+    env, world = Env(), World()
+    handler = NoUrl(world, die=None, busy_for=3)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_that_wait_also_pauses_and_resumes_without_acting_again() -> None:
+    class NoUrl(Failover):
+        def act(self, ctx: StageContext) -> LongRunningOperation | None:
+            self.world.acts["failover"] = self.world.acts.get("failover", 0) + 1
+            return None
+
+    env, world = Env(), World()
+    handler = NoUrl(world, die=None, busy_for=6)  # longer than one run waits
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb).outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}

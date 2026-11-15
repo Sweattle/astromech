@@ -895,3 +895,57 @@ def test_completing_after_an_error_clears_it() -> None:
     )
     assert done.state is OperationState.COMPLETED
     assert done.last_error is None
+
+
+# --------------------------------------------------------------------------- #
+# Reading Azure's answer about a saved operation URL
+# --------------------------------------------------------------------------- #
+
+import pytest as _pytest  # noqa: E402
+
+from astromech.operations import (  # noqa: E402
+    ARM_OPERATION,
+    Progress,
+    arm_operation_status,
+    saved_operation_url,
+)
+
+
+@_pytest.mark.parametrize("code,body,progress", [
+    # Azure-AsyncOperation style: HTTP 200 and a status in the body.
+    (200, '{"status": "Succeeded"}', Progress.SUCCEEDED),
+    (200, '{"status": "InProgress"}', Progress.RUNNING),
+    (200, '{"status": "Updating"}', Progress.RUNNING),
+    (200, '{"Status": "succeeded"}', Progress.SUCCEEDED),  # any case
+    (200, '{"status": "Failed", "error": {"code": "Conflict", "message": "no"}}',
+     Progress.FAILED),
+    (200, '{"status": "Canceled"}', Progress.FAILED),
+    # Location style: 202 while working, then 200 or 204 with no status.
+    (202, "", Progress.RUNNING),
+    (204, None, Progress.SUCCEEDED),
+    (200, "", Progress.SUCCEEDED),
+    (200, '{"id": "/subscriptions/0/x", "properties": {}}', Progress.SUCCEEDED),
+    # Not an answer: never guessed at.
+    (404, "", Progress.UNKNOWN),
+    (401, "", Progress.UNKNOWN),
+    (429, "", Progress.UNKNOWN),
+    (500, "oops", Progress.UNKNOWN),
+    (200, "<html>", Progress.UNKNOWN),
+])
+def test_arm_operation_status_reads_both_styles_of_answer(
+    code: int, body: str | None, progress: Progress,
+) -> None:
+    assert arm_operation_status(code, body).progress is progress
+
+
+def test_a_failed_operation_carries_azures_reason() -> None:
+    status = arm_operation_status(
+        200, '{"status": "Failed", "error": {"code": "Conflict", "message": "region offline"}}')
+    assert status.detail == "Failed: Conflict: region offline"
+
+
+def test_saved_operation_url_only_reads_its_own_prefix() -> None:
+    assert saved_operation_url(ARM_OPERATION + "https://x/y") == "https://x/y"
+    assert saved_operation_url("ct-42") is None           # an SDK poller token
+    assert saved_operation_url("astromech:sync-done:go") is None
+    assert saved_operation_url(None) is None

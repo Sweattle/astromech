@@ -68,10 +68,15 @@ from .ledger import FenceError, LedgerRecord, OperationLedger
 from .locking import FencedLock, LockConflictError
 from .models import OperationState, RunbookDefinition, Stage, UnknownStageError
 from .operations import (
+    ARM_OPERATION,
     LongRunningOperation,
+    OperationStatus,
+    OperationWatch,
     PreIssuanceFailure,
     ProviderTerminalFailure,
+    StillRunning,
     run_operation,
+    saved_operation_url,
 )
 from .runs import RunLog, RunRecord, RunState
 from .versioning import (
@@ -90,15 +95,8 @@ _log = logging.getLogger(__name__)
 _SYNC_DONE = "astromech:sync-done:"
 _SYNC_FAILED = "astromech:sync-failed:"
 
-# The handle of a request Azure has accepted but not finished: the Azure
-# Resource Manager "async operation" URL (the Azure-AsyncOperation or Location
-# header of a 202 answer). A stage saves it with `ctx.save_operation(url)` the
-# moment Azure accepts, so a run that dies during the wait leaves proof that
-# the request landed, and somewhere to ask how it went. It is kept in the same
-# ledger column as the tokens above, with this prefix to tell them apart.
-# Astromech.Automation (PowerShell) uses the same prefix, so each tool can read
-# a row the other wrote.
-ARM_OPERATION = "astromech:arm-op:"
+# A third kind of token in that column is `operations.ARM_OPERATION`: the URL
+# of a request Azure accepted, saved by `ctx.save_operation(url)`.
 
 # Added to `after_state` of an audit record written on a later run because the
 # first attempt to write it failed.
@@ -172,6 +170,12 @@ class StageContext:
         during the wait the ledger still shows that the request landed and
         where to ask about it.
 
+        After saving, `act` may wait for Azure itself, or simply return and
+        leave the waiting to the Runner. The Runner then asks the URL (if the
+        handler has `operation_status`) or the handler's `busy` check until
+        Azure finishes, and a run that runs out of time ends "paused": running
+        the same run id again carries on waiting.
+
         The URL is only stored in the ledger. It is not copied to the log or
         the audit trail, since Azure may put a signature in it.
 
@@ -188,14 +192,6 @@ class StageContext:
                 "save_operation needs the https URL from the Azure-AsyncOperation "
                 "or Location header")
         self._save(text)
-
-
-def saved_operation_url(token: str | None) -> str | None:
-    """The URL saved by `save_operation`, if `token` (a ledger record's
-    `lro_token`) holds one; otherwise None."""
-    if token is not None and token.startswith(ARM_OPERATION):
-        return token[len(ARM_OPERATION):]
-    return None
 
 
 class StageHandler(Protocol):
@@ -232,6 +228,54 @@ class ResumableStage(StageHandler, Protocol):
     def resume(self, ctx: StageContext, continuation_token: str) -> LongRunningOperation:
         """Rehydrate the poller for `continuation_token` (never re-issue)."""
         ...
+
+
+@runtime_checkable
+class PollsOperation(StageHandler, Protocol):
+    """A handler that can ask Azure about a URL it saved with `save_operation`."""
+
+    def operation_status(self, ctx: StageContext, url: str) -> OperationStatus:
+        """GET `url` with the handler's own Azure sign-in and say how the
+        operation is getting on. `operations.arm_operation_status(status_code,
+        body)` reads Azure's answer for you."""
+        ...
+
+
+@runtime_checkable
+class BusyCheck(StageHandler, Protocol):
+    """A handler that can tell whether its resource is in the middle of a change.
+
+    This is the fallback for a stage that was started and left no operation
+    URL behind (an `az` script never shows one, and a worker can die between
+    sending the request and saving the URL). The check only reads. For a
+    Cosmos DB account it is "is provisioningState something other than
+    Succeeded?".
+    """
+
+    def busy(self, ctx: StageContext) -> bool | None:
+        """True while the resource is mid-change, False once it has settled,
+        None if this handler has no way to tell."""
+        ...
+
+
+def stage_busy(handler: StageHandler, ctx: StageContext) -> bool | None:
+    """Ask `handler` whether its resource is mid-change.
+
+    Returns True (still changing), False (settled) or None (the handler cannot
+    tell, either because it has no `busy` method or because that returned None).
+    """
+    # Most handlers have no busy check at all: that is "cannot tell", not "idle".
+    if not isinstance(handler, BusyCheck):
+        return None
+    answer = handler.busy(ctx)
+    # Be strict about the answer. A handler that returns "False" (a string) or
+    # 0 by mistake would otherwise be read the wrong way round, and this
+    # answer decides whether a run keeps waiting.
+    if answer is not None and not isinstance(answer, bool):
+        raise TypeError(
+            f"stage {ctx.stage.value!r}: busy() must return True, False or None, "
+            f"not {answer!r}")
+    return answer
 
 
 @runtime_checkable
@@ -423,6 +467,9 @@ class RunOutcome(Enum):
     WAITING_FOR_APPROVAL = "waiting-for-approval"
     INDETERMINATE = "indeterminate"
     BUSY = "busy"  # another worker holds the lease; nothing was done
+    # Azure is still working on a step and this run has waited as long as it
+    # may. Nothing is wrong: run the same run id again to keep waiting.
+    PAUSED = "paused"
     LEASE_LOST = "lease-lost"  # this worker lost the lease part way and stopped
     # The runbook's code is not what the run began with; nothing was done.
     RUNBOOK_CHANGED = "runbook-changed"
@@ -441,6 +488,7 @@ _EXIT_CODES: Mapping[RunOutcome, int] = MappingProxyType(
         RunOutcome.LEASE_LOST: 3,
         RunOutcome.BUSY: 4,
         RunOutcome.RUNBOOK_CHANGED: 5,
+        RunOutcome.PAUSED: 6,  # the same number Astromech.Automation uses
     }
 )
 
@@ -463,10 +511,6 @@ class RunResult:
 class _LeaseLostBeforeAct(PreIssuanceFailure):
     """The lease was lost right before `act`: nothing was issued, so the ledger
     may safely return the record to INTENDED for the next holder."""
-
-
-class OperationNotPolled(Exception):
-    """A saved Azure operation URL was found, but nothing can poll it yet."""
 
 
 class _FinishedOperation:
@@ -502,16 +546,6 @@ class _StagePollerFactory:
         if continuation_token.startswith(_SYNC_FAILED):
             reason = continuation_token[len(_SYNC_FAILED):]
             return _FinishedOperation(continuation_token, failure=reason)
-        if saved_operation_url(continuation_token) is not None:
-            # Azure accepted the request and its operation URL is on record,
-            # but asking that URL how the operation went is not built yet (it
-            # is the next step of this work). Raising here leaves the record
-            # IN_PROGRESS with the URL kept: never marked failed, never run
-            # again. It must not be passed to handler.resume below, which
-            # expects a poller's own continuation token.
-            raise OperationNotPolled(
-                "Azure accepted the request (its operation URL is saved), but "
-                "this version cannot yet ask Azure how it went")
         if isinstance(self._handler, ResumableStage):
             return self._handler.resume(self._ctx, continuation_token)
         raise TypeError(
@@ -571,12 +605,21 @@ class Runner:
         lease_ttl: timedelta = timedelta(minutes=5),
         renew_every: timedelta | None = None,
         progress: ProgressCallback | None = None,
+        operation_wait: timedelta = timedelta(hours=1),
+        operation_poll: timedelta = timedelta(seconds=30),
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """`audit_reader` lets the Runner catch up audit records whose first
         write failed; pass the same store as the emitter's sink. Without it a
         failed audit write still stops the run, but nothing is caught up.
 
-        `progress` is told about each stage as the run goes (see `StageEvent`)."""
+        `progress` is told about each stage as the run goes (see `StageEvent`).
+
+        `operation_wait` is the longest one run waits for Azure to finish a
+        step that was started earlier (or that returned leaving the waiting to
+        the Runner); after that the run ends PAUSED. `operation_poll` is the
+        time between looks. `sleep` is how the Runner waits (tests pass a fake).
+        """
         self._lock = lock
         self._ledger = ledger
         self._runs = runs
@@ -588,6 +631,9 @@ class Runner:
         self._lease_ttl = lease_ttl
         self._renew_every = renew_every
         self._progress = progress
+        self._operation_wait = operation_wait
+        self._operation_poll = operation_poll
+        self._sleep = sleep
 
     def run(
         self,
@@ -897,6 +943,17 @@ class Runner:
                                    reported)
         except (_LeaseLostBeforeAct, LeaseLostError, FenceError) as exc:
             return self._lease_lost(run, stage, token, exc)
+        except StillRunning as exc:
+            # Not an error. Azure is still working and this run has waited as
+            # long as it may. The run stays RUNNING, the stage stays
+            # IN_PROGRESS with its handle, and the next run of the same run id
+            # picks the wait up again.
+            message = str(exc)
+            error = self._try_emit(run, stage, "stage-still-running",
+                                   fencing_token=token, approval=approval,
+                                   after_state=message, output=_last(reported))
+            return _Stop(RunOutcome.PAUSED, RunState.RUNNING,
+                         message + _audit_note(error))
         except PreIssuanceFailure as exc:
             message = f"rejected before anything started (safe to re-run): {exc}"
             error = self._try_emit(run, stage, "stage-pre-issuance-failure",
@@ -1011,8 +1068,45 @@ class Runner:
             except ProviderTerminalFailure as exc:
                 return _FinishedOperation(f"{_SYNC_FAILED}{exc}", str(exc))
             if operation is None:
+                # Did `act` save an operation URL? Then hand that same token
+                # back, so the ledger keeps the URL and run_operation settles
+                # the stage by asking Azure (waiting if it must), instead of
+                # the URL being overwritten by a plain "finished" marker.
+                stored = self._ledger.lookup(run.runbook_id, run.run_id, stage,
+                                             run.resource_id)
+                saved = stored.lro_token if stored is not None else None
+                if saved_operation_url(saved) is not None:
+                    assert saved is not None
+                    return _FinishedOperation(saved)
                 return _FinishedOperation(f"{_SYNC_DONE}{stage.value}")
             return operation
+
+        # How run_operation waits for a step that Azure is still working on.
+        waiting_since = self._clock.now()
+
+        def poll(url: str) -> OperationStatus:
+            keeper.ensure_held()
+            assert isinstance(handler, PollsOperation)
+            return handler.operation_status(ctx, url)
+
+        def busy() -> bool | None:
+            keeper.ensure_held()
+            return stage_busy(handler, ctx)
+
+        def pause() -> bool:
+            # Still our lease? (The keeper renews it in the background.)
+            keeper.ensure_held()
+            # Stop waiting once another interval would pass the limit.
+            waited = self._clock.now() - waiting_since
+            if waited + self._operation_poll > self._operation_wait:
+                return False
+            self._sleep(self._operation_poll.total_seconds())
+            return True
+
+        watch = OperationWatch(
+            poll=poll if isinstance(handler, PollsOperation) else None,
+            busy=busy, pause=pause,
+        )
 
         keeper.ensure_held()
         desired = handler.desired(ctx)
@@ -1039,6 +1133,7 @@ class Runner:
             observe=observe,
             begin=begin,
             poller_factory=_StagePollerFactory(handler, ctx),
+            watch=watch,
         )
 
     def _lease_lost(
@@ -1164,16 +1259,16 @@ def _unknown_outcome(
         and saved_operation_url(record.lro_token) is not None
         and stage.irreversible
     ):
-        # Better news than the case above: the saved URL proves Azure accepted
-        # the request. Until Astromech can poll that URL itself, a person
-        # still has to confirm the result. Re-running does no harm: the stage
+        # The saved URL proves Azure accepted the request, but nothing could
+        # say how it went (no way to ask the URL, and no busy check, or no
+        # clear answer from either). Re-running does no harm: the stage
         # completes by itself once its check shows the desired state, and it
         # is never started a second time.
         return (
-            f"irreversible step was accepted by Azure but did not finish on this "
-            f"run{cause}. It will not be started again. Re-run the same run_id "
-            "once Azure has finished: the stage completes if its check shows the "
-            "desired state. Otherwise an operator must check the resource"
+            f"irreversible step was accepted by Azure but its result could not "
+            f"be read{cause}. It will not be started again. Re-run the same "
+            "run_id once Azure has finished: the stage completes if its check "
+            "shows the desired state. Otherwise an operator must check the resource"
         )
     state = record.state.value if record is not None else "not started"
     return (

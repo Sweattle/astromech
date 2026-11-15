@@ -22,8 +22,17 @@ BeforeAll {
     $env:PSModulePath = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path + [System.IO.Path]::PathSeparator + $env:PSModulePath
 
     # A fresh in-memory store with its tables and container made.
+    # Its OperationReader stands in for Azure when Astromech asks about a
+    # saved operation URL (the Cosmos sample): "InProgress" while the pretend
+    # failover is pending, "Succeeded" once it has finished.
     function New-TestContext {
-        $ctx = New-AstroContext -InMemory -AllowMutableAudit
+        $ctx = New-AstroContext -InMemory -AllowMutableAudit -OperationReader {
+            param($url)
+            $global:FakeAzure.Calls.Add('GET operation')
+            Step-FakeAzure
+            $status = if ($global:FakeAzure.Pending) { 'InProgress' } else { 'Succeeded' }
+            return @{ StatusCode = 200; Content = "{`"status`":`"$status`"}" }
+        }
         Initialize-AstroStorage -Context $ctx
         return $ctx
     }
@@ -65,10 +74,25 @@ BeforeAll {
         foreach ($name in $Tag.Keys) { $global:FakeAzure.Tags[$name] = $Tag[$name] }
     }
 
+    # Time passing in the pretend cloud. Every look at it (a GET of the
+    # account, or of the operation URL) counts down "MovesAfter": when it
+    # reaches zero a started failover "finishes".
+    function global:Step-FakeAzure {
+        $azure = $global:FakeAzure
+        if ($azure.Pending) {
+            if ($azure.MovesAfter -le 0) {
+                $azure.Regions = $azure.Pending; $azure.Pending = $null; $azure.State = 'Succeeded'
+            } else { $azure.MovesAfter-- }
+        }
+    }
+
     # Stand-in for Azure Resource Manager (Az.Accounts), for the Cosmos sample.
-    #   GET   returns the pretend account. Each GET also counts down
-    #         "MovesAfter": when it reaches zero a started failover "finishes".
+    #   GET   returns the pretend account.
     #   POST  starts a failover, or answers with the status in "PostStatus".
+    #         A 202 carries an Azure-AsyncOperation header, as the real one
+    #         does. With "DieAfterPost" set, the failover is accepted and
+    #         then the call throws, once: what a job sees when it is cut off
+    #         before Azure's answer reaches it.
     function global:Invoke-AzRestMethod {
         param($Method, $Path, $Payload)
         $azure = $global:FakeAzure
@@ -79,13 +103,16 @@ BeforeAll {
             $azure.Pending = @(($Payload | ConvertFrom-Json).failoverPolicies |
                 Sort-Object failoverPriority | ForEach-Object { $_.locationName })
             $azure.State = 'Updating'
-            return [pscustomobject]@{ StatusCode = 202; Content = '' }
+            if ($azure.DieAfterPost) { $azure.DieAfterPost = $false; throw 'the connection dropped before Azure answered' }
+            # Real response headers, so the sample reads them the real way.
+            $headers = [System.Net.Http.HttpResponseMessage]::new().Headers
+            if (-not $azure.NoOperationHeader) {
+                [void]$headers.TryAddWithoutValidation('Azure-AsyncOperation',
+                    'https://management.azure.com/subscriptions/0000/providers/Microsoft.DocumentDB/locations/westus/operationsStatus/op1?api-version=2024-11-15')
+            }
+            return [pscustomobject]@{ StatusCode = 202; Content = ''; Headers = $headers }
         }
-        if ($azure.Pending) {
-            if ($azure.MovesAfter -le 0) {
-                $azure.Regions = $azure.Pending; $azure.Pending = $null; $azure.State = 'Succeeded'
-            } else { $azure.MovesAfter-- }
-        }
+        Step-FakeAzure
         $policies = for ($i = 0; $i -lt $azure.Regions.Count; $i++) {
             @{ locationName = $azure.Regions[$i]; failoverPriority = $i }
         }
@@ -105,6 +132,7 @@ BeforeAll {
             Tags = @{ env = 'old'; owner = 'bob' }
             Regions = @('East US', 'West US'); State = 'Succeeded'; MultiWrite = $false
             Pending = $null; MovesAfter = 0; PostStatus = 202
+            DieAfterPost = $false; NoOperationHeader = $false
         }
     }
 
@@ -113,7 +141,7 @@ BeforeAll {
 
 AfterAll {
     # Take the stand-ins away again, so they cannot leak into the session.
-    foreach ($name in 'Connect-AzAccount', 'Get-AzResourceGroup', 'Get-AzTag', 'Update-AzTag', 'Invoke-AzRestMethod') {
+    foreach ($name in 'Connect-AzAccount', 'Get-AzResourceGroup', 'Get-AzTag', 'Update-AzTag', 'Invoke-AzRestMethod', 'Step-FakeAzure') {
         Remove-Item "function:global:$name" -ErrorAction SilentlyContinue
     }
     Remove-Variable FakeAzure -Scope Global -ErrorAction SilentlyContinue
@@ -196,47 +224,89 @@ Describe 'cosmos-failover sample' {
     BeforeEach {
         New-FakeAzure
         $script:Ctx = New-TestContext
-        # -PollSeconds 0: the wait stage looks without sleeping.
-        $script:Params = @{ RunId = 'c1'; ResourceId = $script:Account; Region = 'West US'; PollSeconds = 0; WaitMinutes = 1; Context = $script:Ctx }
+        # The context's clock is a fake one, so "waiting" takes no real time.
+        # -WaitMinutes 1 gives the failover stage 6 minutes a job (12 looks).
+        $script:Params = @{ RunId = 'c1'; ResourceId = $script:Account; Region = 'West US'; WaitMinutes = 1; Context = $script:Ctx }
         function Approve-Failover {
-            Approve-AstroStage -Context $script:Ctx -RunbookId 'cosmos-failover' -RunId 'c1' -StageId 'start-failover' -By 'alice' -Evidence 'CHG-1'
+            Approve-AstroStage -Context $script:Ctx -RunbookId 'cosmos-failover' -RunId 'c1' -StageId 'failover' -By 'alice' -Evidence 'CHG-1'
+        }
+        function Get-PostCount { @($global:FakeAzure.Calls | Where-Object { $_ -eq 'POST failoverPriorityChange' }).Count }
+        # The failover stage's ledger record, to see what was saved on it.
+        function Get-FailoverRecord {
+            InModuleScope Astromech.Automation -Parameters @{ ctx = $script:Ctx; id = $script:Account } {
+                Get-AstroLedgerRecord $ctx 'cosmos-failover' 'c1' 'failover' $id
+            }
         }
     }
 
     It 'changes nothing before the approval' {
         $job = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
         $job.Summary.outcome | Should -Be 'waiting-for-approval'
-        $job.Summary.stage | Should -Be 'start-failover'
+        $job.Summary.stage | Should -Be 'failover'
         $global:FakeAzure.Calls | Should -Not -Contain 'POST failoverPriorityChange'
     }
 
     It 'starts the failover, waits for it and verifies it' {
-        # The failover "finishes" on the third look.
-        $global:FakeAzure.MovesAfter = 2
+        # The failover "finishes" a few looks after it starts.
+        $global:FakeAzure.MovesAfter = 3
         [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
         Approve-Failover
         $job = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
         $job.Summary.outcome | Should -Be 'succeeded'
         # The target is first and the other region keeps its place behind it.
         $global:FakeAzure.Regions | Should -Be @('West US', 'East US')
-        @($global:FakeAzure.Calls | Where-Object { $_ -eq 'POST failoverPriorityChange' }).Count | Should -Be 1
+        Get-PostCount | Should -Be 1
+        # Astromech did the waiting, by asking the operation URL.
+        $global:FakeAzure.Calls | Should -Contain 'GET operation'
         $job.Lines | Should -Contain 'verified: writes in westus and the account is Succeeded'
     }
 
     It 'keeps waiting in a later job, without starting the failover twice' {
-        # More looks than one job's wait allows (1 minute = 60 looks).
-        $global:FakeAzure.MovesAfter = 70
+        # More looks than one job's stage time allows.
+        $global:FakeAzure.MovesAfter = 20
         [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
         Approve-Failover
         $job2 = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
-        $job2.Summary.outcome | Should -Not -Be 'succeeded'
-        $job2.Summary.stage | Should -Be 'wait-failover'
-        ($job2.Summary.stages | Where-Object id -EQ 'start-failover').state | Should -Be 'completed'
+        # Not "failed", not "indeterminate": nothing is wrong, Azure is slow.
+        $job2.Summary.outcome | Should -Be 'paused'
+        $job2.Summary.exit_code | Should -Be 6
+        $job2.Summary.stage | Should -Be 'failover'
+        # The operation URL is on the ledger for the next job.
+        (Get-FailoverRecord).lro_token | Should -BeLike 'astromech:arm-op:https://management.azure.com/*operationsStatus/op1*'
 
-        # Job 3 only waits: "start-failover" is done and is not run again.
+        # Job 3 only waits: the request is not sent again.
         $job3 = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
         $job3.Summary.outcome | Should -Be 'succeeded'
-        @($global:FakeAzure.Calls | Where-Object { $_ -eq 'POST failoverPriorityChange' }).Count | Should -Be 1
+        Get-PostCount | Should -Be 1
+    }
+
+    It 'picks the failover up after a job that died before Azure''s answer arrived' {
+        # THE RESTART GAP. Azure accepts the failover, but the job is cut off
+        # before it sees the answer: no "accepted", no operation URL saved.
+        $global:FakeAzure.DieAfterPost = $true
+        $global:FakeAzure.MovesAfter = 6
+        [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
+        Approve-Failover
+        $job2 = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
+        $job2.Summary.outcome | Should -Be 'indeterminate'      # this job cannot know
+        (Get-FailoverRecord).lro_token | Should -BeNullOrEmpty  # nothing was saved
+
+        # The next job has no URL to ask, so it asks the Busy block. The
+        # account is "Updating": Azure IS failing over. It waits, and finishes.
+        $job3 = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
+        $job3.Summary.outcome | Should -Be 'succeeded'
+        Get-PostCount | Should -Be 1                            # never sent twice
+        $global:FakeAzure.Regions | Should -Be @('West US', 'East US')
+        $global:FakeAzure.Calls | Should -Not -Contain 'GET operation'
+    }
+
+    It 'still waits when Azure accepts but gives no operation URL' {
+        $global:FakeAzure.NoOperationHeader = $true
+        $global:FakeAzure.MovesAfter = 5
+        [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
+        Approve-Failover
+        (Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params).Summary.outcome | Should -Be 'succeeded'
+        Get-PostCount | Should -Be 1
     }
 
     It 'starts nothing when the account already writes in the target region' {
@@ -266,7 +336,7 @@ Describe 'cosmos-failover sample' {
         Approve-Failover
         $job = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
         $job.Summary.outcome | Should -Be 'failed'
-        ($job.Summary.stages | Where-Object id -EQ 'start-failover').state | Should -Be 'failed'
+        ($job.Summary.stages | Where-Object id -EQ 'failover').state | Should -Be 'failed'
     }
 
     It 'tries again in the next job when Azure throttles the request' {
@@ -279,15 +349,18 @@ Describe 'cosmos-failover sample' {
         (Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params).Summary.outcome | Should -Be 'succeeded'
     }
 
-    It 'leaves a person to check when Azure gives no clear answer' {
+    It 'leaves a person to check when Azure gave no clear answer and is doing nothing' {
         $global:FakeAzure.PostStatus = 500
         [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
         Approve-Failover
         [void](Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params)
-        # Even with Azure healthy again, the stage is not started a second time.
+        # The account is idle and unchanged. Was the request refused, or did
+        # it never arrive? Nothing can tell, so even with Azure healthy again
+        # the stage is not started a second time.
         $global:FakeAzure.PostStatus = 202
         $job = Invoke-Sample 'cosmos-failover/Cosmos-Failover.ps1' $script:Params
         $job.Summary.outcome | Should -Be 'indeterminate'
-        $global:FakeAzure.Calls | Where-Object { $_ -eq 'POST failoverPriorityChange' } | Should -HaveCount 1
+        $job.Summary.message | Should -BeLike '*Azure is not working on it now*'
+        Get-PostCount | Should -Be 1
     }
 }

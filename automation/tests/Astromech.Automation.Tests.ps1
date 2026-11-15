@@ -313,6 +313,205 @@ Describe 'A gated run across several jobs' {
     }
 }
 
+Describe 'A rerun goes back to waiting for Azure (the restart gap)' {
+    BeforeAll {
+        # A pretend Cosmos DB failover with a pretend Azure behind it.
+        #   die       'before-save': the job dies after sending, before the URL
+        #             is saved. 'after-save': it dies during the wait.
+        #             $null: Act returns straight after saving and leaves the
+        #             waiting to Astromech.
+        #   answers   what Azure says each time the saved URL is asked
+        #             ('InProgress' once they run out). On 'Succeeded' the
+        #             pretend account moves to westus, as the real one would.
+        #   busyFor   how many looks the account stays "Updating" for the Busy
+        #             block ($null: the stage has no Busy block).
+        #   lands     does the change arrive once the account settles?
+        function New-Failover {
+            param([string]$Die = 'after-save', [string[]]$Answers = @(), $BusyFor = $null, [bool]$Lands = $true, [string]$Policy = 'irreversible')
+            $w = @{ region = 'eastus'; acts = 0; polls = 0; die = $Die; busyFor = $BusyFor; lands = $Lands
+                answers = [System.Collections.Generic.List[string]]::new([string[]]$Answers)
+                url = 'https://management.azure.com/subscriptions/0/operations/abc?api-version=2024-11-15' }
+            $extra = @{}
+            if ($null -ne $BusyFor) {
+                $extra.Busy = {
+                    if ($w.busyFor -gt 0) { $w.busyFor--; return $true }
+                    if ($w.lands) { $w.region = 'westus' }
+                    return $false
+                }.GetNewClosure()
+            }
+            $stage = New-AstroStage -Id 'failover' -Reversibility $Policy -Observe { $w.region }.GetNewClosure() -Desired 'westus' @extra -Act {
+                $w.acts++
+                $die = $w.die; $w.die = $null      # only the first job dies
+                if ($die -eq 'before-save') { throw 'the job was stopped after sending the request' }
+                # Azure said "202 Accepted": save where to ask, before waiting.
+                Save-AstroOperation -Url $w.url
+                if ($die -eq 'after-save') { throw 'the job was stopped during the wait' }
+            }.GetNewClosure()
+            $w.book = New-AstroRunbook -Name 'failover' -Path '' -Stages @($stage)
+            return $w
+        }
+
+        # A context whose "Azure" answers a GET of the saved URL from the
+        # world's list of answers.
+        function New-FailoverContext {
+            param($World)
+            $w = $World
+            $ctx = New-AstroContext -InMemory -AllowMutableAudit -OperationReader {
+                param($url)
+                $w.polls++
+                $status = 'InProgress'
+                if ($w.answers.Count -gt 0) { $status = $w.answers[0]; $w.answers.RemoveAt(0) }
+                if ($status -eq '404') { return @{ StatusCode = 404; Content = '' } }
+                if ($status -eq 'Succeeded') { $w.region = 'westus' }
+                $body = @{ status = $status }
+                if ($status -eq 'Failed') { $body.error = @{ code = 'Conflict'; message = 'region offline' } }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Compress) }
+            }.GetNewClosure()
+            Initialize-AstroStorage -Context $ctx
+            return $ctx
+        }
+    }
+
+    It 'polls the saved URL and finishes when Azure does' {
+        $w = New-Failover -Answers 'InProgress', 'InProgress', 'Succeeded'
+        $ctx = New-FailoverContext $w
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'indeterminate'    # the first job dies mid-wait
+
+        $second = Invoke-TestRun $ctx $w.book
+        $second.outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1        # the failover was never sent twice
+        $w.polls | Should -Be 3       # asked, waited, asked, waited, asked
+    }
+
+    It 'ends paused, not indeterminate, when Azure is still working at the stage''s time limit' {
+        $w = New-Failover            # Azure keeps saying "InProgress"
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+
+        $second = Invoke-TestRun $ctx $w.book
+        $second.outcome | Should -Be 'paused'
+        $second.exit_code | Should -Be 6
+        $second.message | Should -BeLike '*still working*same run id*'
+        $w.acts | Should -Be 1
+        # Nothing is marked as needing a person: the run is still running and
+        # the stage still holds its URL.
+        (Get-AstroRunStatus -Context $ctx -Runbook $w.book -RunId 'run1').State | Should -Be 'running'
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
+            $rec = Get-AstroLedgerRecord $ctx 'failover' 'run1' 'failover' '/subs/1/rg/demo'
+            $rec.state | Should -Be 'in-progress'
+            Get-AstroSavedOperation $rec.lro_token | Should -BeLike 'https://management.azure.com/*'
+        }
+        (Get-AstroAudit -Context $ctx -Runbook $w.book -RunId 'run1').Action | Should -Contain 'stage-still-running'
+
+        # The next job carries on waiting, and Azure finishes this time.
+        $w.answers.Add('InProgress'); $w.answers.Add('Succeeded')
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+        (Test-AstroAudit -Context $ctx -Runbook $w.book -RunId 'run1').Ok | Should -BeTrue
+    }
+
+    It 'fails the stage when Azure says the operation failed' {
+        $w = New-Failover -Answers 'InProgress', 'Failed'
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+        $second = Invoke-TestRun $ctx $w.book
+        $second.outcome | Should -Be 'failed'
+        $second.message | Should -BeLike '*operation-failed*Conflict*region offline*'
+        $w.acts | Should -Be 1
+    }
+
+    It 'with no URL saved, waits while the Busy block says the account is mid-change' {
+        # The job died between sending the request and saving the URL.
+        $w = New-Failover -Die 'before-save' -BusyFor 2
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+        $second = Invoke-TestRun $ctx $w.book
+        $second.outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+        $w.polls | Should -Be 0       # there was no URL to ask
+    }
+
+    It 'with no URL and an idle account, still leaves the decision to a person' {
+        # The one case left: nothing saved, Azure is not working on anything,
+        # and the change is not there. "Never arrived" cannot be told from
+        # "arrived and was refused", so it is not sent again.
+        $w = New-Failover -Die 'before-save' -BusyFor 0 -Lands $false
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+        $second = Invoke-TestRun $ctx $w.book
+        $second.outcome | Should -Be 'indeterminate'
+        $second.message | Should -BeLike '*Azure is not working on it now*'
+        $w.acts | Should -Be 1
+    }
+
+    It 'falls back to the Busy block when Azure no longer has the operation' {
+        $w = New-Failover -Answers '404', '404', '404' -BusyFor 1
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+    }
+
+    It 'lets Act return after saving the URL and does the waiting itself, in one job' {
+        $w = New-Failover -Die $null -Answers 'InProgress', 'InProgress', 'Succeeded'
+        $ctx = New-FailoverContext $w
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+        $w.polls | Should -Be 3
+    }
+
+    It 'pauses and resumes a wait left to it, across jobs' {
+        $w = New-Failover -Die $null
+        $ctx = New-FailoverContext $w
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'paused'
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'paused'
+        $w.answers.Add('Succeeded')
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+    }
+
+    It 'waits for a reversible stage that is in flight, and does not run it again' {
+        $w = New-Failover -Answers 'InProgress', 'Succeeded' -Policy 'reversible'
+        $ctx = New-FailoverContext $w
+        [void](Invoke-TestRun $ctx $w.book)
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+    }
+
+    It 'reads both styles of answer from Azure, and never guesses' {
+        InModuleScope Astromech.Automation {
+            # Azure-AsyncOperation style: HTTP 200 and a status in the body.
+            (Get-AstroArmState 200 '{"status":"Succeeded"}').State | Should -Be 'succeeded'
+            (Get-AstroArmState 200 '{"status":"InProgress"}').State | Should -Be 'running'
+            (Get-AstroArmState 200 '{"Status":"succeeded"}').State | Should -Be 'succeeded'
+            (Get-AstroArmState 200 '{"status":"Canceled"}').State | Should -Be 'failed'
+            $failed = Get-AstroArmState 200 '{"status":"Failed","error":{"code":"Conflict","message":"region offline"}}'
+            $failed.State | Should -Be 'failed'
+            $failed.Detail | Should -Be 'Failed: Conflict: region offline'
+            # Location style: 202 while working, then 200 or 204 with no status.
+            (Get-AstroArmState 202 '').State | Should -Be 'running'
+            (Get-AstroArmState 204 $null).State | Should -Be 'succeeded'
+            (Get-AstroArmState 200 '').State | Should -Be 'succeeded'
+            (Get-AstroArmState 200 '{"id":"/subscriptions/0/x","properties":{}}').State | Should -Be 'succeeded'
+            # Not an answer.
+            foreach ($code in 401, 404, 429, 500) { (Get-AstroArmState $code '').State | Should -Be 'unknown' }
+            (Get-AstroArmState 200 '<html>').State | Should -Be 'unknown'
+        }
+    }
+
+    It 'only ever sends the identity''s token to Azure Resource Manager' {
+        InModuleScope Astromech.Automation {
+            $ctx = New-AstroContext -InMemory
+            { Read-AstroOperation $ctx 'https://evil.example/subscriptions/0/operations/abc' } | Should -Throw '*not an Azure Resource Manager address*'
+            { Read-AstroOperation $ctx 'http://management.azure.com/x' } | Should -Throw '*not an Azure Resource Manager address*'
+            # A real address gets as far as sign-in, which does not exist on
+            # a test machine: so nothing is ever sent from here.
+            $env:IDENTITY_ENDPOINT | Should -BeNullOrEmpty
+            { Read-AstroOperation $ctx 'https://management.azure.com/subscriptions/0/operations/abc' } | Should -Throw '*no managed identity here*'
+        }
+    }
+}
+
 Describe 'Irreversible steps are never repeated by themselves' {
     BeforeEach {
         $ctx = New-TestContext
@@ -452,6 +651,56 @@ Describe 'Irreversible steps are never repeated by themselves' {
         { Save-AstroOperation -Url 'https://management.azure.com/operations/1' } | Should -Throw '*only works inside*'
     }
 
+    It 'asks a stage''s Busy block whether the resource is mid-change' {
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
+            # What the runner holds while a stage is in hand: the context, the
+            # lease keeper, the stage and what its blocks are told.
+            $lease = Lock-AstroResource $ctx '/res' ([timespan]::FromMinutes(5))
+            $keeper = New-AstroKeeper $lease ([timespan]::FromMinutes(5))
+            $account = @{ provisioningState = 'Updating' }
+            $stage = New-AstroStage -Id 'failover' -Irreversible -Act { } `
+                -Busy { param($info) $account.provisioningState -ne 'Succeeded' }.GetNewClosure()
+            $S = @{ Ctx = $ctx; Keeper = $keeper; Stage = $stage; StageContext = [pscustomobject]@{ StageId = 'failover' } }
+
+            Test-AstroBusy $S | Should -BeTrue        # Azure is still working
+            $account.provisioningState = 'Succeeded'
+            Test-AstroBusy $S | Should -BeFalse       # settled
+
+            # No Busy block: "cannot tell" ($null), which is not "idle".
+            $S.Stage = New-AstroStage -Id 'plain' -Act { }
+            Test-AstroBusy $S | Should -BeNullOrEmpty
+            $null -eq (Test-AstroBusy $S) | Should -BeTrue
+        }
+    }
+
+    It 'refuses a Busy answer that is not $true or $false' {
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
+            $lease = Lock-AstroResource $ctx '/res' ([timespan]::FromMinutes(5))
+            $keeper = New-AstroKeeper $lease ([timespan]::FromMinutes(5))
+            # 'False' as text counts as true in PowerShell, so it is refused
+            # rather than read the wrong way round. So is no answer at all.
+            foreach ($block in { 'False' }, { 'Updating' }, { 0 }, { }) {
+                $S = @{ Ctx = $ctx; Keeper = $keeper; StageContext = $null
+                    Stage = New-AstroStage -Id 'failover' -Act { } -Busy $block }
+                { Test-AstroBusy $S } | Should -Throw '*must return $true or $false*'
+            }
+        }
+    }
+
+    It 'will not look once the lease is lost' {
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
+            $first = Lock-AstroResource $ctx '/res' ([timespan]::FromMinutes(5))
+            $keeper = New-AstroKeeper $first ([timespan]::FromMinutes(5))
+            # Another job takes the lease over after it expires.
+            $ctx.FakeClock.Utc = $ctx.FakeClock.Utc.AddMinutes(6)
+            [void](Lock-AstroResource $ctx '/res' ([timespan]::FromMinutes(5)))
+            [void](Invoke-AstroBeat $ctx $keeper -MinimumTtl ([timespan]::FromMinutes(30)))
+            $S = @{ Ctx = $ctx; Keeper = $keeper; StageContext = $null
+                Stage = New-AstroStage -Id 'failover' -Act { } -Busy { $true } }
+            { Test-AstroBusy $S } | Should -Throw '*lease*'
+        }
+    }
+
     It 'retries a step the author says never started' {
         $world.throwIn = 'notstarted'
         $first = Invoke-TestRun $ctx $book
@@ -557,6 +806,24 @@ Describe 'Runbook version pin' {
         $world = New-World
         $book = New-TestRunbook $world -Version '1.0'
         [void](Invoke-TestRun $ctx $book)     # stops at the gate, pinned to 1.0
+    }
+
+    It 'keeps the fingerprint of a runbook with no Busy block, and changes it when Busy is added or edited' {
+        InModuleScope Astromech.Automation {
+            # A runbook with no Busy block must keep the fingerprint it had
+            # before -Busy existed, or every run waiting at a gate would stop
+            # as "runbook changed". A stage made by the older module had no
+            # Busy property at all, so build one like that and compare.
+            $plain = New-AstroRunbook -Name 'pinned' -Path '' -Stages @(New-AstroStage -Id 'go' -Act { 'go' })
+            $older = New-AstroRunbook -Name 'pinned' -Path '' -Stages @(New-AstroStage -Id 'go' -Act { 'go' })
+            $older.Stages[0].PSObject.Properties.Remove('Busy')
+            (Get-AstroRunbookVersion $plain).Fingerprint | Should -Be (Get-AstroRunbookVersion $older).Fingerprint
+            $busy1 = New-AstroRunbook -Name 'pinned' -Path '' -Stages @(New-AstroStage -Id 'go' -Act { 'go' } -Busy { $true })
+            $busy2 = New-AstroRunbook -Name 'pinned' -Path '' -Stages @(New-AstroStage -Id 'go' -Act { 'go' } -Busy { $false })
+            $f = (Get-AstroRunbookVersion $busy1).Fingerprint
+            $f | Should -Not -Be (Get-AstroRunbookVersion $plain).Fingerprint
+            $f | Should -Not -Be (Get-AstroRunbookVersion $busy2).Fingerprint
+        }
     }
 
     It 'gives the same fingerprint for the same runbook, and a new one when a stage''s code changes' {

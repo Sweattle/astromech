@@ -32,6 +32,12 @@ What the Runner and the stage do between them:
   run the script again, and a script that exits 0 without getting there fails
   the stage. Without `check`, the stage cannot be observed, so it runs at most
   once and its exit code is the only evidence.
+* **Busy checks.** With `busy_check`, a third script says whether the resource
+  is in the middle of a change: its last non-empty line must be ``busy`` or
+  ``idle``. It only reads. It is for a stage that was started and never
+  reported back: "Azure is still working on it" is then told apart from
+  "nothing is happening". (For a Cosmos DB account: ``busy`` while
+  provisioningState is anything but Succeeded.)
 * **Reversibility.** As for every stage. An irreversible script that started and
   never reported back (the worker died, the lease was lost, the script timed
   out) is never run again: the run needs a look (exit 3). A reversible one is
@@ -149,6 +155,8 @@ class ScriptStage:
         shell: ``python``, ``pwsh``, ``bash`` or ``dotnet``.
         args: Fixed arguments, passed as they are.
         check: A script that prints the current state as its last line.
+        busy_check: A script that prints ``busy`` or ``idle`` as its last line:
+            whether the resource is in the middle of a change. Read-only.
         want: The state `check` should print once the stage is done: a string,
             or a function of the stage context such as `from_input("value")`.
         timeout: Seconds before the script is stopped; None for no limit.
@@ -172,6 +180,7 @@ class ScriptStage:
         args: Sequence[str] = (),
         check: str | Path | None = None,
         want: str | Callable[[StageContext], str] | None = None,
+        busy_check: str | Path | None = None,
         timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
         heartbeat: float | None = DEFAULT_HEARTBEAT_SECONDS,
         env: Mapping[str, str] | None = None,
@@ -191,6 +200,8 @@ class ScriptStage:
         root = Path(base)
         self.script = _absolute(root, script)
         self.check = _absolute(root, check) if check is not None else None
+        self.busy_check = (_absolute(root, busy_check)
+                           if busy_check is not None else None)
         self.shell = shell
         self.args = tuple(args)
         self.want = want
@@ -209,8 +220,13 @@ class ScriptStage:
     # -- pinning --------------------------------------------------------- #
 
     def pinned_sources(self) -> list[Path]:
-        """The script and its check; remembers their digests to verify later."""
+        """The script, its check and its busy check; remembers their digests
+        to verify later."""
         files = [self.script] + ([self.check] if self.check is not None else [])
+        # The busy check is pinned too: its answer decides whether a run keeps
+        # waiting, so it must be the file the run started with.
+        if self.busy_check is not None:
+            files.append(self.busy_check)
         for path in files:
             if not path.is_file():
                 raise FileNotFoundError(f"script not found: {path}")
@@ -244,9 +260,30 @@ class ScriptStage:
             raise CheckFailed(
                 f"check {self.check.name} exited {result.exit_code}"
                 f"{_reason(result.stderr_tail)}")
-        lines = [line.strip() for line in result.stdout_tail.splitlines()]
-        found = [line for line in lines if line]
-        return found[-1] if found else ""
+        return _last_line(result.stdout_tail)
+
+    def busy(self, ctx: StageContext) -> bool | None:
+        """Run the busy check: True for ``busy``, False for ``idle``, None if
+        the stage has no busy check."""
+        if self.busy_check is None:
+            return None  # cannot tell
+        # Same care as the state check: only the pinned file is run.
+        self._verify(self.busy_check)
+        result = self._run(ctx, self.busy_check, label="busy")
+        if result.exit_code != 0:
+            raise CheckFailed(
+                f"busy check {self.busy_check.name} exited {result.exit_code}"
+                f"{_reason(result.stderr_tail)}")
+        answer = _last_line(result.stdout_tail).lower()
+        if answer == "busy":
+            return True
+        if answer == "idle":
+            return False
+        # Anything else is not an answer. Guessing either way would be wrong:
+        # "idle" could end a wait too early, "busy" could wait for ever.
+        raise CheckFailed(
+            f"busy check {self.busy_check.name} must print busy or idle as its "
+            f"last line, not {answer!r}")
 
     def desired(self, ctx: StageContext) -> str | None:
         if self.want is None or isinstance(self.want, str):
@@ -442,6 +479,12 @@ def _argv(shell: str, interpreter: str, script: Path, args: Sequence[str]) -> li
 def _absolute(root: Path, path: str | Path) -> Path:
     p = Path(path)
     return (p if p.is_absolute() else root / p).resolve()
+
+
+def _last_line(text: str) -> str:
+    """The last non-empty line of a script's output ('' if there is none)."""
+    found = [line.strip() for line in text.splitlines() if line.strip()]
+    return found[-1] if found else ""
 
 
 def _say(text: str) -> None:

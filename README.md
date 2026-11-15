@@ -80,7 +80,7 @@ runner = Runner(lock=..., ledger=..., runs=..., approvals=..., audit=...,
 result = runner.run(deploy, run_id="20261110.1", resource_id="/subscriptions/...",
                     started_by="pipeline", inputs={"value": "on"})
 # result.outcome: SUCCEEDED / FAILED / WAITING_FOR_APPROVAL / INDETERMINATE / ...
-# result.outcome.exit_code: 0 / 1 / 2 / 3 / 4 / 5
+# result.outcome.exit_code: 0 / 1 / 2 / 3 / 4 / 5 / 6
 
 # After a human approves, the approving identity (not the runner's) records it:
 approvals.record(deploy.definition, "20261110.1",
@@ -157,7 +157,9 @@ tag = Runbook("tag-group", [
 - The scripts are pinned with the runbook, so editing one stops a waiting run
   with `RUNBOOK_CHANGED`, and each is hashed again right before it runs.
 - Gates and reversibility work as for any stage: an irreversible script that
-  started and never reported back is never run again (exit 3).
+  started and never reported back is never run again. With a `busy_check`
+  script the next run waits while Azure is still working (exit 6 if it runs
+  out of time: run it again); otherwise it stops for a person (exit 3).
 
 Interpreters are found on PATH; set `ASTROMECH_SHELL_PWSH`, `ASTROMECH_SHELL_BASH`
 and so on to an absolute path to choose one. Samples, one per language:
@@ -202,6 +204,7 @@ The exit code says how it went, so the pipeline can act on it:
 | 3 | needs a look: the outcome is unknown, or the worker stopped part way |
 | 4 | busy: another run holds the resource, nothing was done |
 | 5 | the runbook's code changed since the run began; nothing was done (see `repin`) |
+| 6 | paused: Azure is still working on a step; run the same run id again to keep waiting |
 | 64 | bad request: unknown runbook, run or stage, or a setting is missing |
 
 Inside Azure DevOps the command also writes logging commands: errors and warnings

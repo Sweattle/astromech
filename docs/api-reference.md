@@ -119,6 +119,16 @@ and release. A runbook author writes only stage handlers.
 A handler whose `act` returns pollers **must** implement it so a crashed run
 re-attaches instead of re-issuing.
 
+Two more optional protocols let the Runner wait for a slow Azure change that a
+stage started with a plain REST call (no SDK poller):
+
+| Protocol | Method | Description |
+| --- | --- | --- |
+| `PollsOperation` | `operation_status(ctx, url) -> OperationStatus` | GET a URL the stage saved with `ctx.save_operation` and say how the operation is getting on. `operations.arm_operation_status(status_code, body)` reads Azure's answer. |
+| `BusyCheck` | `busy(ctx) -> bool \| None` | `True` while the resource is mid-change, `False` once settled, `None` if it cannot tell. Read-only. The fallback when no URL was saved or it cannot be read. A non-bool answer raises `TypeError`. |
+
+`stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none).
+
 ### `StageContext` (frozen dataclass)
 
 `runbook_id`, `run_id`, `resource_id`, `stage`, `inputs: Mapping[str, str]`,
@@ -128,6 +138,14 @@ gone; call it between side effects inside a long `act`), and
 those on the stage's terminal audit record (`native_exit_codes`,
 `artifact_digests`, and `text` added to `after_state`). The last call wins; it is
 kept only for the run in progress.
+
+`save_operation(url)` saves the URL Azure gave for a request it accepted (the
+`Azure-AsyncOperation` or `Location` header of a 202). Call it inside `act`,
+straight after Azure accepts. It is written to the ledger at once, fenced, as
+`lro_token = "astromech:arm-op:<url>"` (`operations.ARM_OPERATION`; the same
+prefix Astromech.Automation uses). It raises `ValueError` unless `url` is an
+https URL. The URL is kept out of the log and the audit trail. After saving,
+`act` may wait itself or return and leave the waiting to the Runner.
 
 A handler with a `pinned_sources() -> Sequence[str | Path | ModuleType]` method
 (`PinsSources`) has those files pinned with the runbook, as if they were named in
@@ -149,8 +167,10 @@ handler. Duplicate stage ids raise `ValueError`.
 
 ### `Runner`
 
-`Runner(*, lock, ledger, runs, approvals, audit, clock, workload_identity, audit_reader=None, lease_ttl=5 min, renew_every=None)`
-(`renew_every` defaults to `lease_ttl / 3`). `approvals` is an `ApprovalLog` the
+`Runner(*, lock, ledger, runs, approvals, audit, clock, workload_identity, audit_reader=None, lease_ttl=5 min, renew_every=None, progress=None, operation_wait=1 hour, operation_poll=30 s, sleep=time.sleep)`
+(`renew_every` defaults to `lease_ttl / 3`). `operation_wait` is the longest one
+run waits for Azure to finish a step that is in flight (then `PAUSED`),
+`operation_poll` the time between looks, `sleep` how it waits. `approvals` is an `ApprovalLog` the
 Runner only reads. `audit_reader` (the same store as the emitter's sink) lets it
 write audit records an earlier run failed to; without it a failed write still
 stops the run, but nothing is caught up.
@@ -195,12 +215,13 @@ read or written when the run starts, nothing is done.
 | `LEASE_LOST` | 3 | This worker lost its lease part way and stopped. The run record is left to the new holder. |
 | `BUSY` | 4 | Another worker holds the resource's lease; nothing was done. |
 | `RUNBOOK_CHANGED` | 5 | The runbook's code is not what the run began with; nothing was done and the run record is untouched. Restore the code, use a new run id, or have an approver `repin`. |
+| `PAUSED` | 6 | Azure is still working on a step and this run waited `operation_wait`. Nothing is wrong: the run stays `RUNNING`, the stage `IN_PROGRESS` with its handle. Re-run the same run id to keep waiting. |
 
 ### Audit actions the Runner emits
 
 `approval-recorded`, `run-started`, `stage-intent-recorded`, `stage-completed`,
 `stage-failed`, `stage-waiting-for-approval`, `stage-indeterminate`,
-`stage-error`, `stage-pre-issuance-failure`, `stage-policy-drift`, `lease-lost`,
+`stage-error`, `stage-still-running`, `stage-pre-issuance-failure`, `stage-policy-drift`, `lease-lost`,
 `runbook-version-changed`, `runbook-repinned`, `runbook-repin-recorded` (only
 when `repin` failed to write it), and `run-<outcome>` at the end.
 `human_identity` is the approver for a gated stage or a repin, otherwise
@@ -781,8 +802,14 @@ run_operation(
     observe: Callable[[], str],
     begin: Callable[[], LongRunningOperation],
     poller_factory: PollerFactory,
+    watch: OperationWatch | None = None,
 ) -> LedgerRecord
 ```
+
+`watch` is `OperationWatch(poll, busy, pause)`: `poll(url) -> OperationStatus`
+asks Azure about a saved operation URL (or `None` if nothing can), `busy()`
+is the resource's busy check (`True` / `False` / `None`), and `pause()` waits
+one interval and returns `False` when the waiting time is used up.
 
 Execute one operation under the irreversible-op contract. In order:
 
@@ -797,12 +824,18 @@ Execute one operation under the irreversible-op contract. In order:
    re-attaching via `poller_factory.resume(token)` — `begin` is never called again. A
    resumed record reconciles toward its **persisted** objective
    (`expected_post_condition`), ignoring a freshly-derived `desired_state`.
-5. **Torn without a token.** An `IN_PROGRESS` record with no `lro_token` whose stage is
-   `irreversible` is reconciled against live state: completed if it reached
-   `desired_state`, otherwise left **`IN_PROGRESS`** (surfaced `INDETERMINATE`) — the LRO
-   may still be running with no token to re-attach to, so it is **never** re-invoked and
-   **never** marked `FAILED`; a resume loop / operator reconciles it. A
-   reversible stage may safely retry.
+5. **Started, with a saved operation URL or with nothing.** An `IN_PROGRESS` record
+   that reached `desired_state` is completed. Otherwise, for an `irreversible` stage
+   (or any stage with a saved URL), `watch` is asked what Azure is doing: the saved URL
+   first, then the busy check. **Still running** → wait (`pause`), and raise
+   `StillRunning` when the time is up (the Runner reports `PAUSED`). **Succeeded** →
+   finalise through the post-condition gate. **Failed** → `FAILED`
+   (`operation-failed: ...`). **Settled** (busy check says idle) with the change not
+   there, or **nothing could be asked** → left **`IN_PROGRESS`** (surfaced
+   `INDETERMINATE`) with the reason noted; it is **never** re-invoked and **never**
+   marked `FAILED` on a guess. A reversible stage with nothing in flight simply retries.
+   The same routine runs when `act` itself returns after saving a URL, and after any
+   operation reports finished while the busy check still says mid-change.
 6. **Provably pre-issuance failure.** If `begin()` itself raises `PreIssuanceFailure` the
    request never reached the provider, so the just-begun record is rolled back to
    `INTENDED` via `ledger.reopen` before the exception is re-raised. Without this, a
@@ -849,6 +882,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | `script` | The file to run. A relative path is taken from the folder of the module that creates the stage (or from `base`). |
 | `shell` | `python` (the Python running Astromech), `pwsh`, `bash` or `dotnet` (`dotnet run --file app.cs`, .NET 10 SDK). |
 | `args` | Fixed arguments, passed as they are. No shell is involved. |
+| `busy_check` | A read-only script whose last non-empty line is `busy` or `idle` (anything else, or a non-zero exit, raises `CheckFailed`). Pinned with the runbook. `ScriptStage.busy(ctx)` runs it; `None` without one. |
 | `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_input("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
 | `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
 | `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). |

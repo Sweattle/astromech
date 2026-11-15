@@ -14,11 +14,18 @@ function New-AstroStage {
                       again by itself, even if the job dies half way.
       (neither)       reversible: safe to simply run again.
 
-    And up to three script blocks:
+    And up to four script blocks:
 
       -Act      does the work. Required.
       -Observe  reports the current state as text.
       -Desired  the text Observe should report once the stage is done.
+      -Busy     returns $true while the resource is in the middle of a
+                change, $false once it has settled. It only reads.
+
+    Give -Busy to a stage that starts a slow Azure change. If a job dies
+    after the request was sent, the next job uses it to tell "Azure is still
+    working on it" from "nothing is happening". For a Cosmos DB account that
+    is: provisioningState is not 'Succeeded'.
 
     Give Observe and Desired whenever you can. With them, a stage that is
     already done is recognised and skipped without acting, and the result is
@@ -47,6 +54,7 @@ function New-AstroStage {
         [Parameter(Mandatory)][scriptblock]$Act,
         [scriptblock]$Observe,
         $Desired,
+        [scriptblock]$Busy,
         [switch]$Gated,
         [Parameter(ParameterSetName = 'ReadOnly')][switch]$ReadOnly,
         [Parameter(ParameterSetName = 'Irreversible')][switch]$Irreversible,
@@ -70,6 +78,7 @@ function New-AstroStage {
         Observe       = $Observe
         Desired       = $Desired
         Act           = $Act
+        Busy          = $Busy
         MaxMinutes    = $MaxMinutes
     }
 }

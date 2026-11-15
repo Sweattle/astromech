@@ -45,6 +45,13 @@ function Get-AstroRunbookVersion {
     foreach ($stage in $Runbook.Stages) {
         $code = Get-AstroTextHash ((Get-AstroBlockText $stage.Observe) + "`n--`n" + (Get-AstroBlockText $stage.Desired) +
             "`n--`n" + (Get-AstroBlockText $stage.Act))
+        # The Busy block is part of the stage's code too. It is added only
+        # when the stage has one, so a runbook without -Busy keeps exactly the
+        # fingerprint it had before -Busy existed, and its waiting runs are
+        # not stopped as "runbook changed".
+        if ($null -ne $stage.Busy) {
+            $code = Get-AstroTextHash ($code + "`n--`n" + (Get-AstroBlockText $stage.Busy))
+        }
         $stages.Add(@($stage.Id, $stage.Reversibility, [bool]$stage.Gated, $code))
     }
     $sources['(declaration)'] = Get-AstroSha256 (ConvertTo-AstroJson @{ runbook_id = $Runbook.Id; stages = $stages })

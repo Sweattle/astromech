@@ -25,7 +25,8 @@
 # record, marked as recorded late.
 
 # How a job's outcome maps to a number, the same numbers as the Python CLI
-# (plus 6 for "paused", which only exists here because of the 3-hour limit).
+# ("paused", 6, means "nothing is wrong, start another job with the same run
+# id": the job ran low on time, or Azure is still working on a step).
 $script:AstroExitCodes = @{
     'succeeded'            = 0
     'failed'               = 1
@@ -163,6 +164,26 @@ function Get-AstroObserved {
     return Invoke-AstroBlock $S.Stage.Observe $S.StageContext
 }
 
+function Test-AstroBusy {
+    # Ask the current stage's Busy block whether the resource is in the middle
+    # of a change. Returns $true (still changing), $false (settled), or $null
+    # when the stage has no Busy block and so cannot tell.
+    param($S)
+    # No Busy block is "cannot tell", which is not the same as "idle".
+    if ($null -eq $S.Stage.Busy) { return $null }
+    # Reading is harmless, but a job that lost the lease should stop, not look.
+    Assert-AstroLease $S.Ctx $S.Keeper
+    $out = @(& $S.Stage.Busy $S.StageContext)
+    $answer = if ($out.Count -gt 0) { $out[-1] } else { $null }
+    # Be strict. In PowerShell the text 'False' counts as true, so a block
+    # that returns text by mistake would be read the wrong way round, and
+    # this answer decides whether a job keeps waiting.
+    if ($answer -isnot [bool]) {
+        throw "stage '$($S.Stage.Id)': the Busy block must return `$true or `$false"
+    }
+    return $answer
+}
+
 function Complete-AstroOrFail {
     # Mark the stage completed, or failed if the observed result is not what
     # the intent promised. Never leaves it hanging "in-progress".
@@ -189,7 +210,7 @@ function Add-AstroLedgerNote {
 function Invoke-AstroAct {
     # Run the stage's Act block - the one place side effects happen.
     # The record is already "in-progress" when this is called.
-    param($S, $Stage, $StageContext, [hashtable]$Record)
+    param($S, $Stage, $StageContext, [hashtable]$Record, $Desired)
 
     # The "still mine?" check right before the side effect. If the lease is
     # gone, nothing has been started, so the record goes back to "intended"
@@ -239,11 +260,205 @@ function Invoke-AstroAct {
         & $S.Say $shown
     }
 
+    # Did Act save an operation URL (Save-AstroOperation)? Then Azure has
+    # accepted a request that may still be running. Act may have waited for it
+    # itself, or it may have returned straight away and left the waiting to
+    # us. Either way the same routine settles it: look at the world, ask
+    # Azure, wait if needed. The URL stays on the record meanwhile, so a job
+    # that dies during the wait can be picked up by the next one.
+    $now = Get-AstroLedgerRecord $S.Ctx $Record.runbook_id $Record.run_id $Record.stage $Record.resource_id
+    $saved = if ($now) { Get-AstroSavedOperation $now.lro_token } else { $null }
+    if ($saved) { return Wait-AstroOperation $S $now $Desired $saved -ActReturned }
+
     # Act returned: save the "it finished" marker BEFORE checking the result.
     # If the job dies between here and "completed", the next job finds the
     # marker and goes straight to checking, without running Act again.
     $Record = Update-AstroLedger $S.Ctx $Record token $S.Token "$script:AstroSyncDone$($Stage.Id)"
+    # Act says it has finished. If the stage has a Busy block and the resource
+    # is still mid-change, Act only STARTED something slow (Azure accepted the
+    # request but gave no operation URL to save). Checking the result now
+    # would fail a change that is still on its way, so wait for the resource
+    # to settle first. If the job dies or runs out of time here, the next job
+    # comes back to this same point through the marker just saved.
+    Wait-AstroWhileBusy $S
     return Complete-AstroOrFail $S $Record (Get-AstroObserved $S)
+}
+
+function Get-AstroArmState {
+    # Read Azure's answer to a GET of a saved operation URL. Returns
+    # @{ State = 'running' | 'succeeded' | 'failed' | 'unknown'; Detail }.
+    #
+    # Azure answers in one of two styles, and both are handled:
+    #   Azure-AsyncOperation URL: HTTP 200 with a JSON body whose "status" is
+    #     Succeeded, Failed, Canceled, or something else ("InProgress",
+    #     "Updating"...) while it is still working.
+    #   Location URL: HTTP 202 while it is still working, then 200 or 204.
+    #
+    # Anything that is not a clear answer is 'unknown', never a guess:
+    # 'failed' would condemn a change that may yet finish, and 'succeeded'
+    # would skip the wait. (The Python CLI's arm_operation_status is the twin.)
+    param([int]$StatusCode, $Content)
+    if ($StatusCode -eq 202) { return @{ State = 'running'; Detail = $null } }
+    if ($StatusCode -eq 204) { return @{ State = 'succeeded'; Detail = $null } }
+    if ($StatusCode -eq 200) {
+        $status = $null; $errorInfo = $null
+        $text = [string]$Content
+        if ($text.Trim()) {
+            try { $parsed = $text | ConvertFrom-Json -AsHashtable -ErrorAction Stop }
+            catch { return @{ State = 'unknown'; Detail = 'the answer was not JSON' } }
+            if ($parsed -is [System.Collections.IDictionary]) {
+                # Azure is not consistent about the case of property names.
+                foreach ($name in @($parsed.Keys)) {
+                    if ("$name" -ieq 'status') { $status = $parsed[$name] }
+                    if ("$name" -ieq 'error') { $errorInfo = $parsed[$name] }
+                }
+            }
+        }
+        # A Location URL answers 200 with the finished resource (or nothing)
+        # and no status: that means done.
+        if ($status -isnot [string] -or -not $status.Trim()) { return @{ State = 'succeeded'; Detail = $null } }
+        $word = $status.Trim()
+        if ($word -ieq 'Succeeded') { return @{ State = 'succeeded'; Detail = $null } }
+        if ($word -in 'Failed', 'Canceled', 'Cancelled') {
+            # Add Azure's own reason when it gave one.
+            $detail = $word
+            if ($errorInfo -is [System.Collections.IDictionary]) {
+                $parts = @()
+                foreach ($want in 'code', 'message') {
+                    foreach ($name in @($errorInfo.Keys)) { if ("$name" -ieq $want -and $errorInfo[$name]) { $parts += [string]$errorInfo[$name] } }
+                }
+                if ($parts) { $detail = "${word}: $($parts -join ': ')" }
+            }
+            return @{ State = 'failed'; Detail = $detail }
+        }
+        # Any other status is a way of saying "not finished yet".
+        return @{ State = 'running'; Detail = $word }
+    }
+    # Azure only keeps an operation's record for a while.
+    if ($StatusCode -in 404, 410) { return @{ State = 'unknown'; Detail = "Azure no longer has the operation (HTTP $StatusCode)" } }
+    return @{ State = 'unknown'; Detail = "HTTP $StatusCode" }
+}
+
+function Get-AstroOperationLook {
+    # One look at how a started operation is getting on. Returns
+    # @{ What = 'running' | 'succeeded' | 'failed' | 'settled' | 'unknown'; Detail }.
+    # 'settled' is the Busy block saying the resource is not changing; unlike
+    # 'succeeded' it says nothing about how the change went.
+    param($S, $Url)
+    $detail = $null
+    # 1. The saved URL is the best witness: it speaks for this very request.
+    if ($Url) {
+        Assert-AstroLease $S.Ctx $S.Keeper
+        try {
+            $answer = Read-AstroOperation $S.Ctx $Url
+            $state = Get-AstroArmState $answer.StatusCode $answer.Content
+        } catch {
+            # Could not ask (no sign-in here, network trouble). That is "do
+            # not know", and the Busy block below may still have an answer.
+            $state = @{ State = 'unknown'; Detail = Get-AstroErrorText $_ }
+        }
+        if ($state.State -ne 'unknown') { return @{ What = $state.State; Detail = $state.Detail } }
+        $detail = $state.Detail
+    }
+    # 2. The Busy block only knows about the resource, not about our request,
+    #    but it can still tell "mid-change" from "nothing is happening".
+    $busy = Test-AstroBusy $S
+    if ($busy -eq $true) { return @{ What = 'running'; Detail = $detail } }
+    if ($busy -eq $false) { return @{ What = 'settled'; Detail = $detail } }
+    return @{ What = 'unknown'; Detail = $detail }
+}
+
+function Wait-AstroPause {
+    # Wait one polling interval while Azure works on the current stage.
+    # Throws 'StillRunning' instead when another interval would pass the
+    # stage's time limit; the caller ends the job "paused".
+    #
+    # The limit counts from when the stage started, so Act's own time and the
+    # waiting together stay inside MaxMinutes (which the lease was stretched
+    # to cover before the stage began).
+    param($S, $Detail)
+    $deadline = ([datetime]$S.StageStartedAt).AddMinutes($S.Stage.MaxMinutes)
+    $every = [math]::Max(1, [int]$S.Ctx.PollSeconds)
+    if ((Get-AstroNow $S.Ctx).AddSeconds($every) -gt $deadline) {
+        $more = if ($Detail) { " ($Detail)" } else { '' }
+        throw (New-AstroException 'StillRunning' ("Azure is still working on stage '$($S.Stage.Id)'$more. " +
+            'Nothing is wrong: start a new job with the same run id to keep waiting'))
+    }
+    Wait-AstroInterval $S.Ctx $every
+}
+
+function Wait-AstroWhileBusy {
+    # Wait until the current stage's Busy block stops saying "mid-change".
+    # Returns at once when the stage has no Busy block.
+    param($S)
+    while ((Test-AstroBusy $S) -eq $true) { Wait-AstroPause $S $null }
+}
+
+function Wait-AstroOperation {
+    # Settle a stage that was started: wait while Azure works, then record how
+    # it ended. Never starts an irreversible stage again. Returns the ledger
+    # record as it stands afterwards.
+    #
+    #   $Url           the saved operation URL, or $null if there is none.
+    #   -ActReturned   Act came back without error on THIS job (so its word
+    #                  counts as evidence). Without it, an earlier job died
+    #                  part way.
+    #
+    # Throws 'StillRunning' when Azure is still working and the stage's
+    # MaxMinutes are used up; the caller ends the job "paused".
+    param($S, [hashtable]$Record, $Desired, $Url, [switch]$ActReturned)
+    $stage = $S.Stage
+    $irreversible = Test-AstroIrreversible $stage.Reversibility
+
+    # Act just returned and the world is already as desired: done, without
+    # troubling Azure. (On a resume the caller has already looked.)
+    if ($ActReturned -and $null -ne $Desired) {
+        $current = Get-AstroObserved $S
+        if ($current -ceq $Desired) { return Complete-AstroOrFail $S $Record $current }
+    }
+
+    $look = Get-AstroOperationLook $S $Url
+    while ($look.What -eq 'running') {
+        # Azure is working on it. Wait one interval and look again, until it
+        # finishes or the time allowed runs out.
+        Wait-AstroPause $S $look.Detail
+        $look = Get-AstroOperationLook $S $Url
+    }
+
+    if ($look.What -eq 'failed') {
+        # Azure's own verdict on this very request.
+        $why = if ($look.Detail) { $look.Detail } else { 'Azure reported a failure' }
+        return Update-AstroLedger $S.Ctx $Record fail $S.Token "operation-failed: $why"
+    }
+    # Azure says done: Observe still has the last word (a result that is not
+    # the desired one marks the stage failed).
+    # No verdict, but Act returned without error on this job: that has always
+    # counted as "it did its work", and Observe decides, exactly as for a
+    # stage that saved no URL.
+    if ($look.What -eq 'succeeded' -or $ActReturned) {
+        return Complete-AstroOrFail $S $Record (Get-AstroObserved $S)
+    }
+
+    if ($look.What -eq 'settled') {
+        # An earlier job died, and the resource is not changing now. Look once
+        # more: the change may have landed between the first look and this one.
+        $current = Get-AstroObserved $S
+        if ($null -ne $Desired -and $current -ceq $Desired) { return Complete-AstroOrFail $S $Record $current }
+        if (-not $irreversible) { return Invoke-AstroAct $S $stage $S.StageContext $Record $Desired }   # reversible: try again
+        # Nothing is in flight and the change is not there. It was refused,
+        # rolled back or never arrived, and nothing here can tell which, so a
+        # person decides whether to try again.
+        return Add-AstroLedgerNote $S $Record 'the step was started, Azure is not working on it now, and the change is not there (it was refused, rolled back or never arrived)'
+    }
+
+    # Unknown: nothing could be asked, or nothing gave a clear answer.
+    if (-not $irreversible) { return Invoke-AstroAct $S $stage $S.StageContext $Record $Desired }   # reversible: try again
+    if ($Url) {
+        $more = if ($look.Detail) { ": $($look.Detail)" } else { '' }
+        return Add-AstroLedgerNote $S $Record "Azure accepted the request (its operation URL is saved) but could not be asked how it went$more"
+    }
+    if ($Record.last_error) { return $Record }   # keep the original reason
+    return Add-AstroLedgerNote $S $Record 'the step was started but there is no record that it finished (the job probably stopped mid-step)'
 }
 
 function Invoke-AstroOperation {
@@ -279,23 +494,23 @@ function Invoke-AstroOperation {
                     if ($marker.StartsWith($script:AstroSyncFailed)) {
                         return Update-AstroLedger $S.Ctx $adopted fail $S.Token "rejected: $($marker.Substring($script:AstroSyncFailed.Length))"
                     }
-                    return Complete-AstroOrFail $S $adopted $current
+                    # ... once the resource has settled (see Invoke-AstroAct).
+                    Wait-AstroWhileBusy $S
+                    return Complete-AstroOrFail $S $adopted (Get-AstroObserved $S)
                 }
-                if ($irreversible) {
-                    # Started, no marker, not at the desired state. It may or
-                    # may not have happened. Never run it again: a person
-                    # must look. The caller reports this as "indeterminate".
-                    if ($adopted.last_error) { return $adopted }
-                    if ($saved) {
-                        # We do know one thing: the request landed. Say so.
-                        # (Asking the saved URL how it went is the next step
-                        # of this work; until then a person confirms.)
-                        return Add-AstroLedgerNote $S $adopted 'Azure accepted the request (its operation URL is saved) but the job stopped before it finished'
-                    }
-                    return Add-AstroLedgerNote $S $adopted 'the step was started but there is no record that it finished (the job probably stopped mid-step)'
+                if ($saved -or $irreversible) {
+                    # Started, not finished, not at the desired state. An
+                    # irreversible stage is never run again. So find out what
+                    # Azure is doing: ask the saved URL, or failing that the
+                    # stage's Busy block, and wait while Azure works. This is
+                    # what tells "Azure is still failing over" from "the
+                    # request never landed".
+                    # (A reversible stage with a saved URL is waited for too:
+                    # starting a second copy of a change in flight helps nobody.)
+                    return Wait-AstroOperation $S $adopted $Desired $saved
                 }
-                # A reversible stage is safe to simply run again.
-                return Invoke-AstroAct $S $Stage $StageContext $adopted
+                # A reversible stage with nothing in flight is safe to run again.
+                return Invoke-AstroAct $S $Stage $StageContext $adopted $Desired
             }
 
             # "intended": a newer lease first takes the record over, then
@@ -316,7 +531,7 @@ function Invoke-AstroOperation {
             if ($irreversible -and $null -ne $stored.expected_post_condition -and $stored.expected_post_condition -cne $Desired) {
                 return Update-AstroLedger $S.Ctx $stored fail $S.Token "pre-invoke-guard: desired '$Desired' != expected '$($stored.expected_post_condition)'"
             }
-            return Invoke-AstroAct $S $Stage $StageContext $stored
+            return Invoke-AstroAct $S $Stage $StageContext $stored $Desired
         } catch {
             if ((Get-AstroErrorKind $_) -ne 'Replay') { throw }
         }
@@ -335,11 +550,12 @@ function Get-AstroUnknownOutcome {
             'A person must check the resource, then use Reset-AstroStage -ConfirmIrreversible if it is safe to try again')
     }
     if ($Record -and $Record.state -eq 'in-progress' -and (Get-AstroSavedOperation $Record.lro_token) -and (Test-AstroIrreversible $Stage.Reversibility)) {
-        # Better news than the case above: the saved URL proves Azure accepted
-        # the request. Running the same run id again does no harm: the stage
-        # completes by itself once Observe reports the desired state, and it
-        # is never started a second time.
-        return ("irreversible step was accepted by Azure but did not finish on this job$cause. It will not be started again. " +
+        # The saved URL proves Azure accepted the request, but nothing could
+        # say how it went (the URL could not be read and there is no Busy
+        # block, or neither gave a clear answer). Running the same run id
+        # again does no harm: the stage completes by itself once Observe
+        # reports the desired state, and it is never started a second time.
+        return ("irreversible step was accepted by Azure but its result could not be read$cause. It will not be started again. " +
             'Run the same run id again once Azure has finished: the stage completes if Observe reports the desired state. ' +
             'Otherwise a person must check the resource')
     }
@@ -430,6 +646,9 @@ function Invoke-AstroStep {
         # Remember the stage in hand so Get-AstroObserved can run its Observe block.
         $S.Stage = $Stage
         $S.StageContext = $stageContext
+        # When this stage started, so a wait for Azure knows how much of the
+        # stage's MaxMinutes is left.
+        $S.StageStartedAt = Get-AstroNow $ctx
 
         Assert-AstroLease $ctx $S.Keeper
         $desired = Invoke-AstroBlock $Stage.Desired $stageContext
@@ -451,6 +670,15 @@ function Invoke-AstroStep {
         $kind = Get-AstroErrorKind $_
         if ($kind -in 'LeaseLost', 'Fence') {
             return Get-AstroLeaseLostStop $S $Stage $_.Exception.Message
+        }
+        if ($kind -eq 'StillRunning') {
+            # Not an error. Azure is still working and this stage has waited
+            # as long as it may. The run stays "running", the stage stays
+            # "in-progress" with its handle, and the next job with the same
+            # run id picks the wait up again. (The caller prints the message.)
+            $message = $_.Exception.Message
+            $err = Write-AstroAuditSafe $ctx $run $token $Stage 'stage-still-running' @{ Approval = $approval; After = $message; OutputText = $S.OutputText }
+            return @{ Outcome = 'paused'; State = 'running'; Message = $message + (Get-AstroAuditNote $err) }
         }
         if ($kind -eq 'NotStarted') {
             $message = "rejected before anything started (safe to run again): $($_.Exception.Message)"

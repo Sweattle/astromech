@@ -38,10 +38,13 @@ runbook = Runbook("cosmos-failover-pwsh", [
     (Stage("preflight", Reversibility.READ_ONLY),
      ScriptStage("scripts/Test-Preflight.ps1", shell="pwsh", needs_az=True)),
     # 2. The approval gate and the failover itself. The check script makes it
-    #    a no-op when the account already writes in the target region.
+    #    a no-op when the account already writes in the target region. The
+    #    busy check is for a run that died part way: the next run waits while
+    #    it prints "busy" (the account is mid-change) and never fails over twice.
     (Stage("failover", Reversibility.IRREVERSIBLE, gated=True),
      ScriptStage("scripts/Invoke-Failover.ps1", shell="pwsh", needs_az=True,
                  check="scripts/Get-WriteRegion.ps1", want=target_region,
+                 busy_check="scripts/Get-Busy.ps1",
                  timeout=3600)),
     # 3. Read-only confirmation that Azure reports the new write region.
     (Stage("verify", Reversibility.READ_ONLY),

@@ -43,6 +43,14 @@ function Get-AstroErrorText {
 # Clock
 # --------------------------------------------------------------------------- #
 
+function Wait-AstroInterval {
+    # Wait between two looks at Azure. With the tests' fake clock nothing
+    # sleeps: the clock is simply moved on, so a two-hour wait takes no time.
+    param($Context, [int]$Seconds)
+    if ($Context -and $Context.FakeClock) { $Context.FakeClock.Utc = ([datetime]$Context.FakeClock.Utc).AddSeconds($Seconds) }
+    else { Start-Sleep -Seconds $Seconds }
+}
+
 function Get-AstroNow {
     # The current UTC time, cut to whole microseconds.
     # Why cut: Python datetimes hold microseconds, .NET holds 100 ns ticks.

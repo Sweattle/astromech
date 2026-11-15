@@ -207,6 +207,33 @@ runbook = Runbook("deploy", [
   and `fencing_token`. Call `ctx.ensure_lease()` between side effects in a long
   `act`.
 
+### Slow Azure changes: surviving a restart
+
+Some Azure changes (a Cosmos DB failover) answer "202 Accepted" at once and
+then work for a long time. If the worker dies during that wait, the next run
+must not send the change again, and must not give up on it either. Give the
+Runner a way to find out what Azure is doing:
+
+| You add | What it is | When it helps |
+| --- | --- | --- |
+| `ctx.save_operation(url)` inside `act` | Saves the `Azure-AsyncOperation` (or `Location`) header of the 202 answer to the ledger, at once | The next run knows the request landed, and where to ask about it |
+| `operation_status(ctx, url)` on the handler | GETs that URL with your Azure sign-in. `arm_operation_status(status_code, body)` from `astromech.operations` reads the answer for you | The Runner asks it how the operation is going |
+| `busy(ctx)` on the handler | Returns `True` while the resource is mid-change (Cosmos: `provisioningState` is not `Succeeded`), `False` once settled | The fallback when there is no URL, or it can't be read |
+
+With these, `act` can send the request, call `ctx.save_operation(url)` and
+simply return. The Runner then waits: it asks every 30 seconds
+(`Runner(operation_poll=...)`) for up to an hour (`operation_wait=...`).
+
+| What the Runner finds | What happens |
+| --- | --- |
+| Azure is still working | It waits. Out of time: outcome `paused` (exit 6). Run the same run id again to keep waiting |
+| Azure says succeeded, or the resource has settled and `observe` shows the desired state | The stage completes |
+| Azure says failed | The stage fails, with Azure's reason |
+| Nothing is in flight and the change is not there | Exit 3, as before. It was refused or never arrived, and nothing can tell which, so a person decides |
+
+The step is never sent twice in any of these cases. The saved URL stays in the
+ledger; it is not written to the log or the audit trail.
+
 The CLI loads a runbook by `package.module:name`, where `name` is a `Runbook`
 or a function with no arguments that returns one. The current folder is
 searched first.
@@ -230,7 +257,7 @@ approval for a stage stands.
 | `REVERSIBLE` (default) | Safe to do again | Next run tries again |
 | `READ_ONLY` | Changes nothing | Next run tries again |
 | `SOFT_GATE` | Treated like reversible for re-runs | Next run tries again |
-| `IRREVERSIBLE` | Cannot simply be undone | Never re-run by itself: exit 3 for a person to check |
+| `IRREVERSIBLE` | Cannot simply be undone | Never re-run by itself. With a saved operation URL or a busy check the next run waits for Azure ([above](#slow-azure-changes-surviving-a-restart)); otherwise exit 3 for a person to check |
 | `POINT_OF_NO_RETURN` | As irreversible | As irreversible |
 
 When an irreversible stage is stuck, check the real system. If the step did not
@@ -258,6 +285,7 @@ runbook = Runbook("tag-group", [
 | `shell` | `python`, `pwsh`, `bash` or `dotnet` | required |
 | `args` | Fixed arguments, as a list of strings | none |
 | `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_input("name", default)`). Give both or neither | none |
+| `busy_check` | A read-only script that prints `busy` or `idle` on its last line: is the resource mid-change? A run that finds the stage started but not finished waits while it says `busy`, and never runs the script twice | none |
 | `timeout` | Seconds before the script is stopped. Its outcome is then unknown | 3600 |
 | `heartbeat` | Seconds of silence before a `still running, 4m10s elapsed` line. `None` turns it off | 30 |
 | `env` | Extra environment variables (not secrets) | none |
@@ -388,6 +416,7 @@ service connection by workload identity federation, with no secrets. That needs
 | 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
+| 6 | Paused: Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to keep waiting |
 | 64 | Bad request: unknown runbook, run or stage, or a missing setting | Read the message and fix the command |
 
 ### Azure DevOps output
@@ -402,7 +431,7 @@ Inside Azure DevOps (`TF_BUILD=True`, or `--log-format azure-devops`):
 
 | Variable | Value |
 | --- | --- |
-| `outcome` | `succeeded`, `failed`, `waiting-for-approval`, `indeterminate`, `busy`, `runbook-changed`, `bad-request`, or the command's own outcome (`approved`, `reopened`, `repinned`, `plan`...) |
+| `outcome` | `succeeded`, `failed`, `waiting-for-approval`, `indeterminate`, `busy`, `runbook-changed`, `paused`, `bad-request`, or the command's own outcome (`approved`, `reopened`, `repinned`, `plan`...) |
 | `exitCode` | The exit code |
 | `stage` | The stage the run stopped on, if any |
 | `runId` | The run id |
@@ -533,6 +562,8 @@ stage per gate.
 | --- | --- | --- |
 | Exit 2 | Waiting for approval | `astromech approve`, then `run` again |
 | Exit 3, "outcome unknown" | A stage started and never reported back | Check the real system. If nothing changed: `astromech reopen --stage <s> --by <you> --reason "..."` (add `--confirm-irreversible` for an irreversible stage), then `run` |
+| Exit 3, "Azure is not working on it now, and the change is not there" | A stage was started, the resource is idle and unchanged. The request was refused or never arrived | Check the real system, then `astromech reopen ... --confirm-irreversible` and `run` to send it again |
+| Exit 6 | Azure is still working on a step | Run the same run id again; it carries on waiting |
 | Exit 3, "audit write failed" | The audit store was unreachable | Fix the store, run the same run id again |
 | Exit 3, "error, nothing more was done" | Sign-in, network or a bug | Run with `-v` to see more, fix, run again |
 | Exit 4 | Another run holds the resource | Wait for it. `status` says whether a worker holds the lease |
@@ -558,6 +589,7 @@ layer Automation lacks.
 | No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in a table the runbook's identity can only read |
 | No checkpoints in PowerShell 7 | A ledger. A new job with the same run id skips finished stages and never repeats an irreversible one |
 | Jobs stopped at 3 hours | A time budget stops the job cleanly between stages (`paused`). The next job carries on |
+| A job can die while Azure works on a slow change | The stage saves Azure's operation URL. The next job asks it, waits, and never sends the change twice |
 | No "one job at a time on this resource" | A lease per resource, with a fencing token that shuts out a stale job |
 | Logs kept 30 days, editable | A hash-chained audit in a write-once append blob |
 | PowerShell 7 runbooks can't be signed | A version pin. A run refuses changed code until an approver accepts it |
@@ -579,9 +611,10 @@ layer Automation lacks.
 | Webhook JSON in PowerShell 7 | Not used |
 
 Also not built yet: a sample ADO pipeline for the approve step, a packaging
-script for the Runtime Environment, a scheduled resumer for `paused` runs, and
-stages that wait on an Azure long-running operation by handle. The module
-targets PowerShell 7.4 but has only run on 7.7.
+script for the Runtime Environment, and a scheduled resumer for `paused` runs.
+Reading a saved operation URL with the managed identity is unproven too, like
+the rest of the identity sign-in. The module targets PowerShell 7.4 but has
+only run on 7.7.
 
 ## 1. How the module is laid out
 
@@ -729,6 +762,41 @@ Each script block gets one argument (`$args[0]`) with `RunbookId`, `RunId`,
 `ResourceId`, `StageId`, `Inputs`, `FencingToken`, and `EnsureLease()` to
 re-check the lease inside a long `-Act`.
 
+**Slow Azure changes: surviving a restart.** Some changes (a Cosmos DB
+failover) answer "202 Accepted" at once and then work for a long time. Don't
+wait inside `-Act`. Send the request, save Azure's operation URL, and return:
+
+```powershell
+New-AstroStage -Id 'failover' -Gated -Irreversible -MaxMinutes 125 `
+    -Observe { Get-WriteRegion } -Desired { $target } `
+    -Busy    { (Get-CosmosAccount).provisioningState -ne 'Succeeded' } `
+    -Act {
+        $response = Invoke-AzRestMethod -Method POST -Path $path -Payload $body
+        if ($response.StatusCode -eq 202) {
+            # Save where to ask about it, the moment Azure accepts.
+            Save-AstroOperation -Url $response.Headers.GetValues('Azure-AsyncOperation')[0]
+        }
+    }
+```
+
+Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
+(a `New-AstroContext` setting, default 30) until Azure finishes, then checks
+`-Observe` against `-Desired`.
+
+| What it finds | What happens |
+| --- | --- |
+| Azure is still working | It waits. At the stage's `-MaxMinutes` the job ends `paused`; the next job (same run id) reads the saved URL and waits on |
+| Azure says succeeded, or the resource has settled and `-Observe` shows `-Desired` | The stage completes |
+| Azure says failed | The stage fails, with Azure's reason |
+| Nothing is in flight and the change is not there | `indeterminate`. It was refused or never arrived, and nothing can tell which, so a person decides |
+
+`-Busy` is the fallback for when there is no URL: Azure gave none, or the job
+died in the instant between Azure accepting and the URL being saved. It
+returns `$true` while the resource is mid-change and `$false` once it has
+settled, and it must only read. The request is never sent twice in any of
+these cases. The URL stays in the ledger; it is not written to the job log or
+the audit trail.
+
 **Failing on purpose.** By default an error thrown in `-Act` means "outcome
 unknown", so an irreversible stage waits for a person. When you know better,
 say so:
@@ -778,6 +846,7 @@ An approver accepts the change for one run with `Approve-AstroRepin`.
 | `New-AstroStage`, `New-AstroRunbook` | author | Declare stages and bundle them |
 | `Invoke-AstroRunbook` | author | Runs or resumes a run |
 | `Stop-AstroStage` | author | Inside `-Act`: "nothing started" or "definitely refused" |
+| `Save-AstroOperation` | author | Inside `-Act`: saves the URL of a request Azure accepted, so a later job can ask how it went |
 | `Approve-AstroStage` | approver | Records an approval for a gated stage |
 | `Approve-AstroRepin` | approver | Accepts changed runbook code for one run |
 | `Reset-AstroStage` | operator | Reopens a failed or stuck stage (`-ConfirmIrreversible` for an irreversible one) |
@@ -839,10 +908,15 @@ message says how much time was used.
 **To continue, start a new job with the same run id.** Finished stages are
 skipped. (A scheduled resumer that does this for you is not built yet.)
 
+A job also ends `paused` **during** a stage when Azure is still working on a
+slow change the stage started and the stage's `-MaxMinutes` are used up. The
+operation URL is saved, so the next job carries on waiting (see
+[section 3](#3-write-a-runbook-1)).
+
 Keep each stage well inside the limit. `-MaxMinutes` can be at most 170, and a
 stage whose `-MaxMinutes` is larger than the budget is refused up front, because
-it could never start. Split a long wait into a "start" stage and a read-only
-"check" stage.
+it could never start. For a long wait, save the operation URL and let Astromech
+wait, as above.
 
 ## 7. Outcomes
 
@@ -858,9 +932,9 @@ it could never start. Split a long wait into a "start" stage and a read-only
 | `lease-lost` | 3 | This job lost the lease and stopped | Failed |
 | `busy` | 4 | Another job holds the lease; nothing was done | Completed |
 | `runbook-changed` | 5 | The code is not what the run began with | Failed |
-| `paused` | 6 | Time budget nearly spent; start a new job | Completed |
+| `paused` | 6 | Time budget nearly spent, or Azure is still working on a step; start a new job | Completed |
 
-Codes 0 to 5 match the CLI. The summary also holds `stage`, `message`, each
+The codes match the CLI. The summary also holds `stage`, `message`, each
 stage's state, and `audit_head`, the hash of the last audit record. Keep it (the
 job log does) and compare it later with `Test-AstroAudit`'s `.HeadHash`.
 
@@ -894,6 +968,7 @@ uses a table `astromechaudit` instead.
 | Outcome `paused` | Start a new job with the same run id |
 | Outcome `busy` | Another job holds the lease. `Get-AstroRunStatus` shows it |
 | Outcome `indeterminate` | Check the resource. If the step didn't happen, `Reset-AstroStage ... -Reason "..."` (with `-ConfirmIrreversible` if needed), then a new job |
+| `indeterminate`, "Azure is not working on it now, and the change is not there" | A stage was started, and the resource is idle and unchanged: the request was refused or never arrived. Check, then `Reset-AstroStage ... -ConfirmIrreversible` to send it again |
 | Outcome `runbook-changed` | Put the old code back, or have the approver run `Approve-AstroRepin` |
 | Blob audit refuses the container | Set the retention policy, or `-AllowMutableAudit` on an emulator |
 
@@ -919,7 +994,7 @@ inputs, stages and exact commands. Run the CLI samples from the repo root.
 | [Hello.ps1](../examples/automation/hello/Hello.ps1) | Sets a value in a local JSON file | Astromech.Automation | nothing extra; runs on Azurite too |
 | [Script-Stages.ps1](../examples/automation/script-stages/Script-Stages.ps1) | Same, with each stage a script file | Astromech.Automation | a Hybrid Worker or your own machine |
 | [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
-| [Cosmos-Failover.ps1](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region, as a start stage and a wait stage | Astromech.Automation | Azure Automation, Az.Accounts |
+| [Cosmos-Failover.ps1](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region. Saves Azure's operation URL so a later job can keep waiting | Astromech.Automation | Azure Automation, Az.Accounts |
 | [Sample pipeline](../pipelines/azure-pipelines.yml) | Runs to the gate, waits on an ADO approval, approves, runs again | Azure DevOps YAML | see [section 7](#7-run-it-from-azure-devops) |
 
 The az samples (`script_bash_az` and the Cosmos failovers) act on real Azure and

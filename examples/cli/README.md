@@ -261,8 +261,12 @@ regions have no single write region to move.
      old order, then waits for Azure to finish (up to an hour).
    - Afterwards the check runs again, and the stage only passes if the account
      now writes in `region`.
-   - If the run dies part way, it isn't retried; the run exits 3 so a person
-     can check the account.
+   - If the run dies part way, the failover isn't sent again. The next run
+     runs the stage's busy check (is the account "Updating"?). While Azure is
+     still working it waits, and a run that waits its full time exits 6:
+     run it again to keep waiting. Once Azure settles, the check decides.
+   - Only when Azure is doing nothing and the write region has not moved does
+     the run exit 3, so a person can check the account.
 3. **`verify`** (read-only) takes a fresh look and passes only if the account
    writes in `region` and is healthy.
 
@@ -288,6 +292,7 @@ To fail back, start a new run (a new `--run-id`) with the old region as
 | Exit 2 | Waiting for approval | Run `astromech approve`, then `run` again |
 | Exit 3 | Outcome unknown: a stage started and never reported back | Check the real system. If nothing changed, `astromech reopen --stage <stage> --reason "..." --confirm-irreversible`, then run again |
 | Exit 4 | Another run holds the resource | Wait, then try again |
+| Exit 6 | Paused: Azure is still working on a step. Nothing is wrong | Run the same run id again; it carries on waiting |
 | Exit 5 | The runbook's code or scripts changed since the run began | Put the old code back, or have an approver run `astromech repin` |
 | `set the run input group=<...>` | An input is missing | Add the `--input` it names |
 | `az is not on PATH` | The Azure CLI isn't installed or found | Install `az` and run `az login` |

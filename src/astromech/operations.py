@@ -11,7 +11,10 @@ The LRO is a narrow `Protocol` seam: the real adapter wraps an ``azure-mgmt``
 
 from __future__ import annotations
 
+import json
 import logging
+from dataclasses import dataclass
+from enum import Enum, unique
 from typing import Callable, Protocol
 
 from .ledger import LedgerRecord, OperationLedger, PostConditionError, ReplayError
@@ -24,6 +27,123 @@ _log = logging.getLogger(__name__)
 # pathological contention. Exhausting it leaves the record IN_PROGRESS (surfaced
 # INDETERMINATE upstream) — never a blind duplicate begin().
 _MAX_REDISPATCH = 3
+
+# The handle of a request Azure has accepted but not finished: the Azure
+# Resource Manager "async operation" URL (the Azure-AsyncOperation or Location
+# header of a 202 answer). A stage saves it with `ctx.save_operation(url)` the
+# moment Azure accepts, so a run that dies during the wait leaves proof that
+# the request landed, and somewhere to ask how it went. It is kept in the
+# ledger's `lro_token` column with this prefix, which tells it apart from an
+# SDK poller's own token. Astromech.Automation (PowerShell) uses the same
+# prefix, so each tool can read a row the other wrote.
+ARM_OPERATION = "astromech:arm-op:"
+
+
+def saved_operation_url(token: str | None) -> str | None:
+    """The URL saved by `save_operation`, if `token` (a ledger record's
+    `lro_token`) holds one; otherwise None."""
+    if token is not None and token.startswith(ARM_OPERATION):
+        return token[len(ARM_OPERATION):]
+    return None
+
+
+@unique
+class Progress(Enum):
+    """How an operation Azure accepted is getting on."""
+
+    RUNNING = "running"      # Azure is still working on it
+    SUCCEEDED = "succeeded"  # Azure says it finished
+    FAILED = "failed"        # Azure says it failed or was cancelled
+    UNKNOWN = "unknown"      # could not find out (no answer, or no way to ask)
+
+
+@dataclass(frozen=True)
+class OperationStatus:
+    """The answer to "how is that operation getting on?", with Azure's own
+    words in `detail` when there are any."""
+
+    progress: Progress
+    detail: str | None = None
+
+
+def arm_operation_status(status_code: int, body: str | None) -> OperationStatus:
+    """Read Azure's answer to a GET of a saved operation URL.
+
+    This only reads the answer; sending the GET (and signing in) is the
+    caller's job. Azure answers in one of two styles, and both are handled:
+
+    * Azure-AsyncOperation URL: HTTP 200 with a JSON body whose ``status`` is
+      ``Succeeded``, ``Failed``, ``Canceled`` or something else ("InProgress",
+      "Updating", "Dequeued"...) while it is still working.
+    * Location URL: HTTP 202 while it is still working, then 200 or 204.
+
+    Anything that is not a clear answer comes back as UNKNOWN, never as a
+    guess: "failed" would condemn a change that may yet finish, and
+    "succeeded" would skip the wait.
+    """
+    if status_code == 202:
+        return OperationStatus(Progress.RUNNING)
+    if status_code == 204:
+        return OperationStatus(Progress.SUCCEEDED)
+    if status_code == 200:
+        status: object = None
+        error: object = None
+        try:
+            parsed = json.loads(body) if body and body.strip() else None
+        except ValueError:
+            return OperationStatus(Progress.UNKNOWN, "the answer was not JSON")
+        if isinstance(parsed, dict):
+            # Azure is not consistent about the case of property names.
+            lowered = {str(k).lower(): v for k, v in parsed.items()}
+            status, error = lowered.get("status"), lowered.get("error")
+        if not isinstance(status, str) or not status.strip():
+            # A Location URL answers 200 with the finished resource (or with
+            # nothing) and no status: that means done.
+            return OperationStatus(Progress.SUCCEEDED)
+        word = status.strip().lower()
+        if word == "succeeded":
+            return OperationStatus(Progress.SUCCEEDED)
+        if word in ("failed", "canceled", "cancelled"):
+            return OperationStatus(Progress.FAILED, _arm_error(status, error))
+        # Any other status is a way of saying "not finished yet".
+        return OperationStatus(Progress.RUNNING, status.strip())
+    if status_code in (404, 410):
+        # Azure only keeps an operation's record for a while.
+        return OperationStatus(
+            Progress.UNKNOWN, f"Azure no longer has the operation (HTTP {status_code})")
+    return OperationStatus(Progress.UNKNOWN, f"HTTP {status_code}")
+
+
+def _arm_error(status: str, error: object) -> str:
+    """Azure's reason for a failed operation, as short text."""
+    if isinstance(error, dict):
+        lowered = {str(k).lower(): v for k, v in error.items()}
+        parts = [str(lowered[k]) for k in ("code", "message") if lowered.get(k)]
+        if parts:
+            return f"{status.strip()}: {': '.join(parts)}"
+    return status.strip()
+
+
+@dataclass(frozen=True)
+class OperationWatch:
+    """What `run_operation` uses to wait for an operation that was started
+    earlier, instead of giving up on it.
+
+    `poll` asks Azure about a saved operation URL (None if nothing can).
+    `busy` says whether the resource is mid-change: True, False, or None for
+    "cannot tell". `pause` waits one polling interval and returns False once
+    the time allowed for waiting is used up.
+    """
+
+    poll: Callable[[str], OperationStatus] | None
+    busy: Callable[[], bool | None]
+    pause: Callable[[], bool]
+
+
+class StillRunning(Exception):
+    """Azure is still working on the operation and the time allowed for waiting
+    ran out. Nothing is wrong: the record stays IN_PROGRESS with its handle,
+    and running the same run id again carries on waiting."""
 
 
 class LongRunningOperation(Protocol):
@@ -89,8 +209,15 @@ def run_operation(
     observe: Callable[[], str],
     begin: Callable[[], LongRunningOperation],
     poller_factory: PollerFactory,
+    watch: OperationWatch | None = None,
 ) -> LedgerRecord:
     """Execute one operation under the irreversible-op contract.
+
+    `watch` is how an operation that was started earlier is waited for: a
+    saved operation URL is polled, or failing that the resource's busy check
+    is asked, and while Azure is still working this waits (raising
+    `StillRunning` when the time allowed runs out). Without it, a stage that
+    was started and left no poller token is reported as before.
 
     - Reconcile-toward-desired: if already at `desired_state`, complete without
       invoking `begin` (declarative, never blind-toggle).
@@ -129,6 +256,7 @@ def run_operation(
                 observe=observe,
                 begin=begin,
                 poller_factory=poller_factory,
+                watch=watch,
             )
         except ReplayError:
             continue  # lost a race; reload and redispatch by the now-current state
@@ -145,6 +273,7 @@ def _dispatch(
     observe: Callable[[], str],
     begin: Callable[[], LongRunningOperation],
     poller_factory: PollerFactory,
+    watch: OperationWatch | None,
 ) -> LedgerRecord:
     """Single state-dispatch pass over `stored` (the freshly-read record). May raise
     `ReplayError` from any ledger CAS; `run_operation`'s loop reloads and retries."""
@@ -165,6 +294,7 @@ def _dispatch(
             observe=observe,
             begin=begin,
             poller_factory=poller_factory,
+            watch=watch,
         )
 
     # INTENDED: a strictly-greater lease first adopts the record so begin()'s exact-
@@ -218,7 +348,8 @@ def _dispatch(
             ),
         )
     return _invoke(
-        ledger, stored, fencing_token=fencing_token, observe=observe, begin=begin
+        ledger, stored, fencing_token=fencing_token, desired_state=desired_state,
+        observe=observe, begin=begin, watch=watch,
     )
 
 
@@ -227,8 +358,10 @@ def _invoke(
     record: LedgerRecord,
     *,
     fencing_token: int,
+    desired_state: str | None,
     observe: Callable[[], str],
     begin: Callable[[], LongRunningOperation],
+    watch: OperationWatch | None,
 ) -> LedgerRecord:
     try:
         poller = begin()
@@ -256,8 +389,20 @@ def _invoke(
     record = ledger.record_lro_token(
         record, fencing_token=fencing_token, lro_token=poller.continuation_token()
     )
+    url = saved_operation_url(record.lro_token)
+    if url is not None:
+        # The stage saved an operation URL and came back without an SDK
+        # poller. It may have waited for Azure itself, or it may have only
+        # sent the request and left the waiting to us. Either way the same
+        # routine settles it: look at the world, ask Azure, wait if needed.
+        return _wait_for_azure(
+            ledger, record, url,
+            fencing_token=fencing_token, desired_state=desired_state,
+            observe=observe, begin=begin, watch=watch, act_returned=True,
+        )
     return _finalize(
-        ledger, record, poller, fencing_token=fencing_token, observe=observe
+        ledger, record, poller, fencing_token=fencing_token, observe=observe,
+        watch=watch,
     )
 
 
@@ -292,6 +437,7 @@ def _finalize(
     *,
     fencing_token: int,
     observe: Callable[[], str],
+    watch: OperationWatch | None = None,
 ) -> LedgerRecord:
     try:
         poller.result()
@@ -321,10 +467,34 @@ def _finalize(
                 f"{_describe(exc)}"
             ),
         )
+    # The stage says it has finished. If it has a busy check and the resource
+    # is still mid-change, it only STARTED something slow (Azure accepted the
+    # request but gave no operation URL to save). Checking the result now
+    # would fail a change that is still on its way, so wait for the resource
+    # to settle first. If the run dies or runs out of time here, the next run
+    # comes back to this same point through the saved "finished" token.
+    _wait_while_busy(watch)
     observed_post = observe()
     return _complete_or_fail(
         ledger, record, observed_post, fencing_token=fencing_token
     )
+
+
+def _wait_while_busy(watch: OperationWatch | None) -> None:
+    """Wait until the resource's busy check stops saying "mid-change".
+
+    Returns at once when there is no busy check, or it cannot tell.
+
+    Raises:
+        StillRunning: The resource is still busy and the waiting time is used up.
+    """
+    if watch is None:
+        return
+    while watch.busy() is True:
+        if not watch.pause():
+            raise StillRunning(
+                "Azure is still working on this step. Nothing is wrong: run "
+                "the same run id again to keep waiting")
 
 
 def _describe(exc: BaseException) -> str:
@@ -357,6 +527,7 @@ def _resume(
     observe: Callable[[], str],
     begin: Callable[[], LongRunningOperation],
     poller_factory: PollerFactory,
+    watch: OperationWatch | None,
 ) -> LedgerRecord:
     # Reconcile first: observe the live world BEFORE re-attaching to the persisted token.
     # If the world already reached the objective, finalize without the token -- a completed
@@ -371,28 +542,172 @@ def _resume(
 
     # Not yet at desired: re-attach to an in-flight operation via its persisted token --
     # never re-issue.
-    if record.lro_token is not None:
+    url = saved_operation_url(record.lro_token)
+    if record.lro_token is not None and url is None:
+        # An SDK poller's own token (or a "finished" marker): the poller knows
+        # how to wait.
         poller = poller_factory.resume(record.lro_token)
         return _finalize(
-            ledger, record, poller, fencing_token=fencing_token, observe=observe
+            ledger, record, poller, fencing_token=fencing_token, observe=observe,
+            watch=watch,
         )
 
-    # Torn IN_PROGRESS with no token. Irreversible stages MUST NOT be re-invoked: the LRO
-    # may still be running with no persisted token to re-attach to; marking FAILED here would
-    # falsely condemn an op that may yet complete. Stay IN_PROGRESS (-> INDETERMINATE
-    # upstream) for a resume loop / operator to reconcile; never re-issue.
-    if record.stage.irreversible:
-        if record.last_error is not None:
-            return record  # keep the original reason
-        return _note_error(
-            ledger, record, fencing_token=fencing_token,
-            error=(
-                "the step was started but no handle to it was saved (the worker "
-                "probably stopped mid-step)"
-            ),
+    # From here the record has either a saved operation URL, or nothing at all.
+    #
+    # Irreversible stages MUST NOT be re-invoked. So find out what Azure is
+    # doing: ask the saved URL, or failing that the resource's busy check. If
+    # Azure is still working, wait. This is the difference between "Azure is
+    # still failing over" and "the request never landed".
+    #
+    # A reversible stage with no URL is simply run again, as before. With a
+    # URL it is waited for too: starting a second copy of a change that is
+    # still in flight helps nobody.
+    if url is not None or record.stage.irreversible:
+        return _wait_for_azure(
+            ledger, record, url,
+            fencing_token=fencing_token, desired_state=desired_state,
+            observe=observe, begin=begin, watch=watch, act_returned=False,
         )
 
     # Reversible stage: ordinary retry is safe.
     return _invoke(
-        ledger, record, fencing_token=fencing_token, observe=observe, begin=begin
+        ledger, record, fencing_token=fencing_token, desired_state=desired_state,
+        observe=observe, begin=begin, watch=watch,
+    )
+
+
+# What one look at Azure found. "settled" is the busy check saying the resource
+# is not changing; unlike "succeeded" it says nothing about how the change went.
+_RUNNING, _SUCCEEDED, _FAILED, _SETTLED, _UNKNOWN = (
+    "running", "succeeded", "failed", "settled", "unknown")
+
+
+def _look(url: str | None, watch: OperationWatch | None) -> tuple[str, str | None]:
+    """One look at how a started operation is getting on: (what, detail)."""
+    if watch is None:
+        return _UNKNOWN, None
+    detail: str | None = None
+    # 1. The saved URL is the best witness: it speaks for this very request.
+    if url is not None and watch.poll is not None:
+        status = watch.poll(url)
+        if status.progress is Progress.RUNNING:
+            return _RUNNING, status.detail
+        if status.progress is Progress.SUCCEEDED:
+            return _SUCCEEDED, status.detail
+        if status.progress is Progress.FAILED:
+            return _FAILED, status.detail
+        detail = status.detail  # no clear answer: fall through to the busy check
+    # 2. The busy check only knows about the resource, not about our request,
+    #    but it can still tell "mid-change" from "nothing is happening".
+    busy = watch.busy()
+    if busy is True:
+        return _RUNNING, detail
+    if busy is False:
+        return _SETTLED, detail
+    return _UNKNOWN, detail
+
+
+def _wait_for_azure(
+    ledger: OperationLedger,
+    record: LedgerRecord,
+    url: str | None,
+    *,
+    fencing_token: int,
+    desired_state: str | None,
+    observe: Callable[[], str],
+    begin: Callable[[], LongRunningOperation],
+    watch: OperationWatch | None,
+    act_returned: bool,
+) -> LedgerRecord:
+    """Settle a stage that was started: wait while Azure works, then record
+    how it ended. Never starts an irreversible stage again.
+
+    `url` is the saved operation URL, if there is one. `act_returned` is True
+    when the stage's own code came back without error on THIS run (so its word
+    counts as evidence), False when an earlier run died part way.
+
+    Raises:
+        StillRunning: Azure is still working and the waiting time is used up.
+    """
+    def complete() -> LedgerRecord:
+        return _complete_or_fail(ledger, record, observe(), fencing_token=fencing_token)
+
+    # The stage's own code just returned and the world is already as desired:
+    # done, without troubling Azure. (On a resume the caller has already looked.)
+    if act_returned and desired_state is not None and observe() == desired_state:
+        return _complete_or_fail(
+            ledger, record, desired_state, fencing_token=fencing_token)
+
+    what, detail = _look(url, watch)
+    while what == _RUNNING:
+        # Azure is working on it. Wait one interval and look again, until it
+        # finishes or the time allowed for waiting runs out.
+        assert watch is not None
+        if not watch.pause():
+            raise StillRunning(
+                "Azure is still working on this step"
+                + (f" ({detail})" if detail else "")
+                + ". Nothing is wrong: run the same run id again to keep waiting")
+        what, detail = _look(url, watch)
+
+    if what == _FAILED:
+        # Azure's own verdict on this very request.
+        return ledger.fail(
+            record, fencing_token=fencing_token,
+            post_condition=f"operation-failed: {detail or 'Azure reported a failure'}",
+        )
+    if what == _SUCCEEDED:
+        # Azure says done. The stage's check still has the last word: if it
+        # does not show the desired state, the stage is marked failed.
+        return complete()
+    if act_returned:
+        # No verdict from Azure, but the stage's own code returned without
+        # error on this run, which has always counted as "it did its work".
+        # The check decides, exactly as for a stage that saved no URL.
+        return complete()
+    if what == _SETTLED:
+        # An earlier run died, and the resource is not changing now. Look once
+        # more: the change may have landed between the first look and this one.
+        if desired_state is not None and observe() == desired_state:
+            return _complete_or_fail(
+                ledger, record, desired_state, fencing_token=fencing_token)
+        if not record.stage.irreversible:
+            return _invoke(  # reversible: simply try again
+                ledger, record, fencing_token=fencing_token,
+                desired_state=desired_state, observe=observe, begin=begin, watch=watch,
+            )
+        # Nothing is in flight and the change is not there. It was refused,
+        # rolled back or never arrived, and nothing here can tell which, so a
+        # person decides whether to try again.
+        return _note_error(
+            ledger, record, fencing_token=fencing_token,
+            error=(
+                "the step was started, Azure is not working on it now, and the "
+                "change is not there (it was refused, rolled back or never "
+                "arrived)"
+            ),
+        )
+    # Unknown: nothing could be asked, or nothing gave a clear answer.
+    if not record.stage.irreversible:
+        return _invoke(  # reversible: simply try again
+            ledger, record, fencing_token=fencing_token,
+            desired_state=desired_state, observe=observe, begin=begin, watch=watch,
+        )
+    if url is not None:
+        return _note_error(
+            ledger, record, fencing_token=fencing_token,
+            error=(
+                "Azure accepted the request (its operation URL is saved) but "
+                "could not be asked how it went"
+                + (f": {detail}" if detail else "")
+            ),
+        )
+    if record.last_error is not None:
+        return record  # keep the original reason
+    return _note_error(
+        ledger, record, fencing_token=fencing_token,
+        error=(
+            "the step was started but no handle to it was saved (the worker "
+            "probably stopped mid-step)"
+        ),
     )

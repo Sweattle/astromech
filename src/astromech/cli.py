@@ -38,6 +38,7 @@ Exit codes (the same ones `RunOutcome.exit_code` defines):
 3     needs a look (outcome unknown, or the worker stopped part way)
 4     busy (another worker holds the resource's lease; nothing was done)
 5     runbook changed since the run began (nothing was done; see ``repin``)
+6     paused (Azure is still working on a step; run the same run id again)
 64    bad request (unknown runbook, run or stage, missing settings, ...)
 ====  ====================================================================
 
@@ -764,6 +765,11 @@ def _report_outcome(
                   f"Approve it with: astromech approve --run-id {run_id} --stage {stage}")
     elif outcome is RunOutcome.BUSY:
         out.issue("warning", f"Run {run_id} did nothing: {message or 'resource busy'}")
+    elif outcome is RunOutcome.PAUSED:
+        # Not an error: Azure is still working on a step. Running the same
+        # command again carries on waiting.
+        out.issue("warning", f"Run {run_id} is paused{at}: "
+                  f"{message or 'Azure is still working; run it again to keep waiting'}")
     elif outcome is RunOutcome.RUNBOOK_CHANGED:
         out.issue("error", f"Run {run_id} did nothing: "
                   f"{message or 'the runbook changed since the run began'}")

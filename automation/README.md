@@ -11,6 +11,7 @@ A PowerShell 7 module that runs inside Azure Automation and adds the safety laye
 | No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in their own table that the runbook's identity can only read. |
 | No checkpoints in PowerShell 7 | A ledger. A new job with the same run id skips finished stages and never repeats an irreversible one. |
 | Jobs stopped at 3 hours | A time budget stops the job cleanly between stages (`paused`). The next job carries on. |
+| A job can die while Azure works on a slow change | The stage saves Azure's operation URL (`Save-AstroOperation`). The next job asks it, waits, and never sends the change twice. |
 | No "one job at a time on this resource" | A lease row per resource, with a fencing token that shuts out a stale job. |
 | Logs kept 30 days, editable | A hash-chained audit in a write-once append blob. |
 | PowerShell 7 runbooks can't be signed | A version pin. A run refuses to resume on changed code until an approver accepts the change. |
@@ -37,7 +38,7 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
 
 The author writes only the stages. A full, commented copy is in [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
 
-More sample runbooks are in [examples/automation](../examples/automation/README.md): hello, script stages, and a Cosmos DB planned failover split into a start stage and a wait stage. They match the CLI's samples.
+More sample runbooks are in [examples/automation](../examples/automation/README.md): hello, script stages, and a Cosmos DB planned failover that saves Azure's operation URL so a later job can keep waiting. They match the CLI's samples.
 
 ## How a gated run goes
 
@@ -58,9 +59,9 @@ More sample runbooks are in [examples/automation](../examples/automation/README.
 | `lease-lost` | 3 | This job lost the lease and stopped | Failed |
 | `busy` | 4 | Another job holds the lease; nothing was done | Completed |
 | `runbook-changed` | 5 | The code is not what the run began with | Failed |
-| `paused` | 6 | Time budget nearly spent; start a new job | Completed |
+| `paused` | 6 | Time budget nearly spent, or Azure is still working on a step; start a new job | Completed |
 
-Codes 0 to 5 match the Astromech CLI.
+The codes match the Astromech CLI.
 
 ## Commands
 
@@ -116,4 +117,12 @@ Nothing here has run in a real Automation account. Until the spike, each open qu
 | Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m. |
 | Webhook JSON in PowerShell 7 | Not used. |
 
-Not built: stages that wait on an Azure long-running operation by handle. Split a long wait into a "start" stage and a read-only "check" stage, as the [cosmos-failover sample](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) does.
+## Slow Azure changes
+
+A stage that starts a slow Azure change (a failover) should not wait inside `-Act`. It sends the request, calls `Save-AstroOperation -Url` with the `Azure-AsyncOperation` header of the 202 answer, and returns. Astromech then asks that URL until Azure finishes. If the job dies or runs out of time, the next job with the same run id reads the saved URL and waits on. The request is never sent twice.
+
+Give the stage a `-Busy` block as well (for Cosmos: "provisioningState is not Succeeded"). It covers a job that died before the URL was saved.
+
+One case still ends `indeterminate`: nothing is in flight and the change is not there. The request was refused or never arrived, and nothing can tell which, so a person decides. The [cosmos-failover sample](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) shows all of this.
+
+Not proven: reading the operation URL with the managed identity has only run against a stand-in.

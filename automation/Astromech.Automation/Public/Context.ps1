@@ -52,6 +52,15 @@ function New-AstroContext {
 
     .PARAMETER WorkloadIdentity
     The name written into audit records as "what ran this".
+
+    .PARAMETER PollSeconds
+    Seconds between looks at Azure while a stage waits for a slow change it
+    started (see Save-AstroOperation and New-AstroStage -Busy).
+
+    .PARAMETER OperationReader
+    A script block that asks Azure about a saved operation URL: it is given
+    the URL and returns @{ StatusCode; Content }. Leave it out in Azure
+    Automation, where the managed identity is used. Tests pass a stand-in.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Azure')]
     param(
@@ -66,7 +75,9 @@ function New-AstroContext {
         [string]$AuditContainer = 'astromech-audit',
         [string]$AuditTable = 'astromechaudit',
         [switch]$AllowMutableAudit,
-        [string]$WorkloadIdentity
+        [string]$WorkloadIdentity,
+        [ValidateRange(1, 600)][int]$PollSeconds = 30,
+        [scriptblock]$OperationReader
     )
     # State, approvals and audit each need a table of their own, because each
     # gets its own access grant.
@@ -90,6 +101,8 @@ function New-AstroContext {
         Token             = @{ Value = $null; Expires = [datetime]::MinValue }
         WorkloadIdentity  = $WorkloadIdentity
         FakeClock         = $null
+        PollSeconds       = $PollSeconds          # between looks at a slow Azure change
+        OperationReader   = $OperationReader      # how to ask about a saved operation URL ($null: managed identity)
     }
 
     switch ($PSCmdlet.ParameterSetName) {

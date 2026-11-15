@@ -26,13 +26,21 @@ $script:AstroHttp.Timeout = [timespan]::FromSeconds(100)
 # --------------------------------------------------------------------------- #
 
 function Get-AstroBearerToken {
-    # Get a storage token from the Automation managed identity.
+    # Get a token from the Automation managed identity: for storage by
+    # default, or for another Azure service when -Resource names it.
     # Why the raw identity endpoint and not Get-AzAccessToken: the endpoint
     # only exists inside Azure (Automation, a Hybrid Worker's VM). On a laptop
     # it is absent, so this can never pick up a person's own Azure sign-in by
     # accident.
-    param($Context)
-    $cache = $Context.Token
+    param($Context, [string]$Resource = 'https://storage.azure.com/')
+    # One cached token per service: a storage token is no use to Azure
+    # Resource Manager, and the other way round.
+    if ($Resource -eq 'https://storage.azure.com/') { $cache = $Context.Token }
+    else {
+        if (-not $Context.OtherTokens) { $Context.OtherTokens = @{} }
+        if (-not $Context.OtherTokens[$Resource]) { $Context.OtherTokens[$Resource] = @{ Value = $null; Expires = [datetime]::MinValue } }
+        $cache = $Context.OtherTokens[$Resource]
+    }
     if ($cache.Value -and $cache.Expires -gt [datetime]::UtcNow.AddMinutes(5)) { return $cache.Value }
     $endpoint = $env:IDENTITY_ENDPOINT
     $header = $env:IDENTITY_HEADER
@@ -40,7 +48,7 @@ function Get-AstroBearerToken {
         throw (New-AstroException 'Auth' ('no managed identity here (IDENTITY_ENDPOINT is not set). ' +
             'Inside Azure Automation it is set for you. For local work use an emulator: New-AstroContext -UseDevelopmentStorage'))
     }
-    $url = "$endpoint$(if ($endpoint.Contains('?')) { '&' } else { '?' })resource=https%3A%2F%2Fstorage.azure.com%2F&api-version=2019-08-01"
+    $url = "$endpoint$(if ($endpoint.Contains('?')) { '&' } else { '?' })resource=$([uri]::EscapeDataString($Resource))&api-version=2019-08-01"
     if ($Context.ClientId) { $url += "&client_id=$([uri]::EscapeDataString($Context.ClientId))" }
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $url)
     [void]$request.Headers.TryAddWithoutValidation('X-IDENTITY-HEADER', $header)
@@ -54,6 +62,39 @@ function Get-AstroBearerToken {
     $cache.Value = [string]$body['access_token']
     $cache.Expires = [System.DateTimeOffset]::FromUnixTimeSeconds([long]$body['expires_on']).UtcDateTime
     return $cache.Value
+}
+
+# The only hosts a saved operation URL may point at: Azure Resource Manager,
+# in the public cloud and the two sovereign clouds. The GET carries the
+# managed identity's token, so it must never be sent anywhere else, whatever
+# a ledger row says.
+$script:AstroArmHosts = @('management.azure.com', 'management.usgovcloudapi.net', 'management.chinacloudapi.cn')
+
+function Read-AstroOperation {
+    # Ask Azure about a saved operation URL: one GET. Returns
+    # @{ StatusCode; Content }. It only reads; it changes nothing in Azure.
+    #
+    # Tests (and anyone with their own way to reach Azure) put a script block
+    # in the context's OperationReader: it is given the URL and returns the
+    # same shape. Without one, the GET is signed with the managed identity.
+    param($Context, [string]$Url)
+    if ($Context.OperationReader) {
+        $answer = & $Context.OperationReader $Url
+        return @{ StatusCode = [int]$answer.StatusCode; Content = [string]$answer.Content }
+    }
+    $uri = [uri]$Url
+    if ($uri.Scheme -ne 'https' -or $uri.Host -notin $script:AstroArmHosts) {
+        throw "the saved operation URL is not an Azure Resource Manager address ($($uri.Host)); it was not asked"
+    }
+    # A token for Resource Manager itself (same cloud as the URL).
+    $token = Get-AstroBearerToken $Context -Resource "https://$($uri.Host)/"
+    $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uri)
+    [void]$request.Headers.TryAddWithoutValidation('Authorization', "Bearer $token")
+    $response = $script:AstroHttp.Send($request)
+    return @{
+        StatusCode = [int]$response.StatusCode
+        Content    = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    }
 }
 
 function Get-AstroHmac {
