@@ -10,7 +10,7 @@ It comes in two forms that share one storage layout:
 | --- | --- | --- |
 | Language | Python 3.11+ | PowerShell 7.4+ |
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
-| Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks. On a Hybrid Runbook Worker, a block can also run script files or other programs installed there |
+| Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks |
 
 Each tool can read the other's runs, so you can, for example, check a
 PowerShell run's audit trail with the Python code.

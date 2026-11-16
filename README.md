@@ -25,7 +25,7 @@ happened.
 | Pick it if | You want to run changes from a terminal, a CI job or a deployment | Your runbooks already live in Azure Automation |
 | Language | Python 3.11+ | PowerShell 7.4+ |
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
-| Stages are | Python classes, or scripts in Python, PowerShell, Bash or C# | PowerShell script blocks. On a Hybrid Runbook Worker, a block can also run script files or other programs installed there |
+| Stages are | Python classes, or scripts in Python, PowerShell, Bash or C# | PowerShell script blocks |
 
 Both keep their state in Azure Table Storage in the same layout, so each can
 read the other's runs.
