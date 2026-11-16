@@ -1,14 +1,15 @@
 // main.bicep: run the Astromech Cosmos DB failover runbook in an Azure
 // deploymentScript.
 //
-// This template and azuredeploy.json are two standalone versions of the same
+// This template, samples/arm/cosmos-failover/azuredeploy.json and
+// samples/terraform/cosmos-failover/ are three standalone versions of the same
 // thing, each written by hand. Neither is built from the other, so a change to
-// one has to be made to the other as well.
+// one has to be made to the others as well.
 //
 // What it deploys: one Microsoft.Resources/deploymentScripts resource (AzureCLI
 // kind) that runs as a user-assigned managed identity. Its inline bootstrap
-// downloads the bundle from your storage account (made by publish.sh) and runs
-// the run.sh inside it, which runs the examples.cli.cosmos_failover_bash_az
+// downloads the bundle from your storage account (made by samples/deployment-script/publish.sh) and runs
+// the run.sh inside it, which runs the samples.cli.cosmos_failover_bash_az
 // runbook with the Astromech CLI.
 //
 // Reruns: Azure runs a deploymentScript again only when one of its properties
@@ -22,7 +23,8 @@
 //
 // Deploy into the resource group that should hold the deploymentScript:
 //   az deployment group create -g <group> --template-file main.bicep --parameters ...
-// The sample pipeline (azure-pipelines.yml, via deploy.sh) does this for you.
+// The sample pipeline (samples/pipelines/cosmos-failover-deployment-script.yml,
+// via samples/deployment-script/deploy.sh) does this for you.
 
 // --- Where things are -------------------------------------------------------
 
@@ -126,7 +128,7 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
   location: location
   kind: 'AzureCLI'
   // The script runs as this identity: az inside the container is already
-  // signed in as it. What it needs is listed in the sample's README.
+  // signed in as it. What it needs is listed in samples/deployment-script/README.md.
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {
@@ -167,7 +169,7 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       // Names this rerun's log blob.
       { name: 'DS_FORCE_UPDATE_TAG', value: forceUpdateTag }
       // Astromech: which runbook, which run, and what it acts on.
-      { name: 'ASTROMECH_RUNBOOK', value: 'examples.cli.cosmos_failover_bash_az:runbook' }
+      { name: 'ASTROMECH_RUNBOOK', value: 'samples.cli.cosmos_failover_bash_az:runbook' }
       { name: 'ASTROMECH_RUN_ID', value: runId }
       { name: 'ASTROMECH_RESOURCE', value: cosmosAccountName }
       // Astromech: state, approvals and audit all in Azure Table Storage, so

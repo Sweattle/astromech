@@ -9,7 +9,7 @@
 #
 #   run.sh                       this script
 #   wheel/astromech_runner-*.whl the Astromech CLI
-#   examples/...                 the cosmos_failover_bash_az runbook and scripts
+#   samples/...                 the cosmos_failover_bash_az runbook and scripts
 #
 # What it does, in order:
 #   1. Copies everything it prints to a log file, and on every exit (success,
@@ -28,7 +28,7 @@
 #      pipeline can tell "waiting for approval" and "paused" from "done".
 #
 # All settings arrive as environment variables set by the template
-# (environmentVariables in main.bicep or azuredeploy.json). DS_* ones are for
+# (environmentVariables in main.bicep, azuredeploy.json or the Terraform main.tf). DS_* ones are for
 # this script; ASTROMECH_* ones are read by the astromech command itself.
 
 # -e: stop on a failed command. -u: an unset variable is an error.
@@ -56,7 +56,7 @@ gate_stage="${DS_GATE_STAGE:-failover}"
 tag="${DS_FORCE_UPDATE_TAG:-none}"
 
 # The bundle's root: the folder this script is in. Astromech finds the runbook
-# (examples.cli.cosmos_failover_bash_az) relative to the current folder.
+# (samples.cli.cosmos_failover_bash_az) relative to the current folder.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
 

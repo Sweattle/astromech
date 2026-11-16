@@ -3,7 +3,7 @@
 # region (there is no single write region to move), is not in a Succeeded
 # state, or has no replica in `region`. Inputs: group, account, region.
 #
-# Run by the `preflight` stage of examples/cli/cosmos_failover_pwsh/runbook.py. It only
+# Run by the `preflight` stage of samples/cli/cosmos_failover_pwsh/runbook.py. It only
 # reads the account, so the Runner can always run it again safely.
 
 # Stop on the first error, so a failure can't be silently skipped.

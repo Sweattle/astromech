@@ -1,6 +1,6 @@
 # Cosmos DB failover in an Azure deploymentScript
 
-This sample runs the [Cosmos DB failover runbook](../cosmos_failover_bash_az/runbook.py)
+This sample runs the [Cosmos DB failover runbook](../cli/cosmos_failover_bash_az/runbook.py)
 with the **Astromech CLI** inside an Azure
 [deploymentScript](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-script-template):
 a short-lived container that Azure starts from a template, runs a script in,
@@ -11,12 +11,16 @@ stands alone, and you can use any one of them:
 
 | Version | Files |
 | --- | --- |
-| Bicep | [main.bicep](main.bicep) |
-| ARM JSON | [azuredeploy.json](azuredeploy.json) |
-| Terraform (azapi provider) | [terraform/](terraform) |
+| Bicep | [samples/bicep/cosmos-failover](../bicep/cosmos-failover/main.bicep) |
+| ARM JSON | [samples/arm/cosmos-failover](../arm/cosmos-failover/azuredeploy.json) |
+| Terraform (azapi provider) | [samples/terraform/cosmos-failover](../terraform/cosmos-failover) |
 
 They take the same parameters and do the same thing. None is generated from
 another, so a change to one has to be made to the others as well.
+
+This folder holds what all three share: the script the container runs, the
+script that uploads it, and the script that deploys any of the three and shows
+its log. The pipeline is in [samples/pipelines](../pipelines/cosmos-failover-deployment-script.yml).
 
 > **Not yet tried in a real subscription or Azure DevOps organization.** In
 > particular, check these on a first run: that Python can make a virtual
@@ -67,7 +71,7 @@ To fail back, start a **new** run id with the old region as the target.
 
 The bundle is pinned per run: if you republish a changed runbook part way
 through a run, the next rerun stops with exit 5 (see the
-[exit codes](../README.md#when-something-goes-wrong)).
+[exit codes](../cli/README.md#when-something-goes-wrong)).
 
 ## The approver
 
@@ -78,7 +82,7 @@ them with `astromech approve --by <approver> --evidence <build URL>`, so the
 audit trail names the person, not the managed identity.
 
 A deploymentScript can only run as one identity, so the managed identity both
-records the approval and runs the failover. The [main pipeline sample](../../../pipelines/azure-pipelines.yml)
+records the approval and runs the failover. The [main pipeline sample](../pipelines/azure-pipelines.yml)
 uses two identities instead, so the runner can't write approvals. Here the
 check is the Azure DevOps Approvals check itself: no one can deploy with an
 approver without getting past it.
@@ -154,12 +158,12 @@ same names in snake_case (`tenant_id`, `storage_account_name`, and so on), plus
    account:
 
    ```bash
-   bash examples/cli/cosmos_failover_deployment_script/publish.sh <tenant id> <storage account> <container>
+   bash samples/deployment-script/publish.sh <tenant id> <storage account> <container>
    ```
 
 ## Run it
 
-**From the pipeline:** [azure-pipelines.yml](azure-pipelines.yml). Fill in its
+**From the pipeline:** [cosmos-failover-deployment-script.yml](../pipelines/cosmos-failover-deployment-script.yml). Fill in its
 variables, make the `astromech-approvals` environment with an Approvals check,
 and choose `bicep`, `json` or `terraform` when you run it. The Run stage stops
 at the gate. Once someone approves, the Approve stage deploys again with their
@@ -171,18 +175,18 @@ come, and deploys again while the run is paused. Set its variables (listed at
 the top of the file) and run it:
 
 ```bash
-TEMPLATE_KIND=bicep RUN_ID=cf-1 ... bash examples/cli/cosmos_failover_deployment_script/deploy.sh
+TEMPLATE_KIND=bicep RUN_ID=cf-1 ... bash samples/deployment-script/deploy.sh
 # stops at the gate; then, with the approver:
-TEMPLATE_KIND=bicep RUN_ID=cf-1 APPROVER=alice ... bash examples/cli/cosmos_failover_deployment_script/deploy.sh
+TEMPLATE_KIND=bicep RUN_ID=cf-1 APPROVER=alice ... bash samples/deployment-script/deploy.sh
 ```
 
 Or deploy one version straight, with no live log:
 
 ```bash
-az deployment group create -g <group> --template-file main.bicep --parameters @my.parameters.json
-az deployment group create -g <group> --template-file azuredeploy.json --parameters @my.parameters.json
-terraform -chdir=terraform init -backend-config=...   # see terraform/versions.tf
-terraform -chdir=terraform apply -var-file=my.tfvars
+az deployment group create -g <group> --template-file samples/bicep/cosmos-failover/main.bicep --parameters @my.parameters.json
+az deployment group create -g <group> --template-file samples/arm/cosmos-failover/azuredeploy.json --parameters @my.parameters.json
+terraform -chdir=samples/terraform/cosmos-failover init -backend-config=...   # see versions.tf there
+terraform -chdir=samples/terraform/cosmos-failover apply -var-file=my.tfvars
 ```
 
 ## The logs
@@ -199,13 +203,13 @@ terraform -chdir=terraform apply -var-file=my.tfvars
 
 | File | What it is |
 | --- | --- |
-| [main.bicep](main.bicep) | The deploymentScript, in Bicep |
-| [azuredeploy.json](azuredeploy.json) | The same, in ARM JSON (with comments: deploy it with az or Azure PowerShell, not the portal editor) |
-| [terraform/](terraform) | The same, in Terraform with the azapi provider |
+| [../bicep/cosmos-failover/main.bicep](../bicep/cosmos-failover/main.bicep) | The deploymentScript, in Bicep |
+| [../arm/cosmos-failover/azuredeploy.json](../arm/cosmos-failover/azuredeploy.json) | The same, in ARM JSON (with comments: deploy it with az or Azure PowerShell, not the portal editor) |
+| [../terraform/cosmos-failover/](../terraform/cosmos-failover) | The same, in Terraform with the azapi provider |
 | [run.sh](run.sh) | What the container runs: tenant check, install, approve, run, upload the log |
 | [publish.sh](publish.sh) | Builds the bundle and uploads it to storage |
 | [deploy.sh](deploy.sh) | Deploys any version, prints the live log, reruns while paused |
-| [azure-pipelines.yml](azure-pipelines.yml) | The sample Azure DevOps pipeline, with the approval stage |
+| [../pipelines/cosmos-failover-deployment-script.yml](../pipelines/cosmos-failover-deployment-script.yml) | The sample Azure DevOps pipeline, with the approval stage |
 
 ## Limits
 

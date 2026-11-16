@@ -3,7 +3,7 @@
 # their current order. az waits for the failover to finish.
 # Inputs: group, account, region.
 #
-# Run by the `failover` stage of examples/cli/cosmos_failover_pwsh/runbook.py, only after
+# Run by the `failover` stage of samples/cli/cosmos_failover_pwsh/runbook.py, only after
 # the run has been approved. Before it runs, the Runner runs Get-WriteRegion.ps1;
 # if the account already writes in `region`, this script is not run at all.
 #

@@ -69,14 +69,14 @@ $env:PSModulePath = "$PWD/automation" + [IO.Path]::PathSeparator + $env:PSModule
 Import-Module Astromech.Automation
 
 # 3. Job 1: runs "prepare", then stops at the gate.
-./examples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
+./samples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
 
 # 4. Approve the gated stage.
 $ctx = New-AstroContext -UseDevelopmentStorage -AllowMutableAudit
 Approve-AstroStage -Context $ctx -RunbookId hello -RunId demo-1 -StageId apply -By alice -Evidence CHG-1
 
 # 5. Job 2: the same run id carries on and finishes.
-./examples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
+./samples/automation/hello/Hello.ps1 -RunId demo-1 -UseAzurite
 
 # 6. Look at the run and its audit trail.
 Get-AstroRunStatus -Context $ctx -RunbookId hello -RunId demo-1

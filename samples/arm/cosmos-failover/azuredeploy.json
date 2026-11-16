@@ -1,9 +1,10 @@
 // azuredeploy.json: run the Astromech Cosmos DB failover runbook in an Azure
 // deploymentScript, as a plain ARM JSON template.
 //
-// This template and main.bicep are two standalone versions of the same thing,
-// each written by hand. Neither is built from the other, so a change to one has
-// to be made to the other as well. (The Terraform version is in terraform/.)
+// This template, samples/bicep/cosmos-failover/main.bicep and
+// samples/terraform/cosmos-failover/ are three standalone versions of the same
+// thing, each written by hand. None is built from another, so a change to one
+// has to be made to the others as well.
 //
 // ARM accepts // and /* */ comments in a template deployed with az or Azure
 // PowerShell. The portal's template editor may not, so deploy it from the
@@ -11,8 +12,8 @@
 //
 // What it deploys: one Microsoft.Resources/deploymentScripts resource (AzureCLI
 // kind) that runs as a user-assigned managed identity. Its inline bootstrap
-// downloads the bundle from your storage account (made by publish.sh) and runs
-// the run.sh inside it, which runs the examples.cli.cosmos_failover_bash_az
+// downloads the bundle from your storage account (made by samples/deployment-script/publish.sh) and runs
+// the run.sh inside it, which runs the samples.cli.cosmos_failover_bash_az
 // runbook with the Astromech CLI.
 //
 // Reruns: Azure runs a deploymentScript again only when one of its properties
@@ -139,7 +140,7 @@
       "location": "[parameters('location')]",
       "kind": "AzureCLI",
       // The script runs as this identity: az inside the container is already
-      // signed in as it. What it needs is listed in the sample's README.
+      // signed in as it. What it needs is listed in samples/deployment-script/README.md.
       "identity": {
         "type": "UserAssigned",
         "userAssignedIdentities": {
@@ -180,7 +181,7 @@
           // Names this rerun's log blob.
           { "name": "DS_FORCE_UPDATE_TAG", "value": "[parameters('forceUpdateTag')]" },
           // Astromech: which runbook, which run, and what it acts on.
-          { "name": "ASTROMECH_RUNBOOK", "value": "examples.cli.cosmos_failover_bash_az:runbook" },
+          { "name": "ASTROMECH_RUNBOOK", "value": "samples.cli.cosmos_failover_bash_az:runbook" },
           { "name": "ASTROMECH_RUN_ID", "value": "[parameters('runId')]" },
           { "name": "ASTROMECH_RESOURCE", "value": "[parameters('cosmosAccountName')]" },
           // Astromech: state, approvals and audit all in Azure Table Storage,

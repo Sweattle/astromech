@@ -163,10 +163,10 @@ tag = Runbook("tag-group", [
 
 Interpreters are found on PATH; set `ASTROMECH_SHELL_PWSH`, `ASTROMECH_SHELL_BASH`
 and so on to an absolute path to choose one. Samples, one per language:
-[examples/cli/script_python/runbook.py](examples/cli/script_python/runbook.py),
-[examples/cli/script_pwsh/runbook.py](examples/cli/script_pwsh/runbook.py),
-[examples/cli/script_bash_az/runbook.py](examples/cli/script_bash_az/runbook.py) (tags a resource group
-with the Azure CLI) and [examples/cli/script_csharp/runbook.py](examples/cli/script_csharp/runbook.py).
+[samples/cli/script_python/runbook.py](samples/cli/script_python/runbook.py),
+[samples/cli/script_pwsh/runbook.py](samples/cli/script_pwsh/runbook.py),
+[samples/cli/script_bash_az/runbook.py](samples/cli/script_bash_az/runbook.py) (tags a resource group
+with the Azure CLI) and [samples/cli/script_csharp/runbook.py](samples/cli/script_csharp/runbook.py).
 
 When the change is a fix you want (stage 3 had a bug, stages 1 and 2 are done),
 an approver accepts it for that one run: `astromech repin --run-id 42 --by alice
@@ -182,15 +182,15 @@ call.
 Installing the package gives you an `astromech` command (or `python -m astromech`):
 
 ```
-astromech plan    --runbook examples.cli.hello:runbook
-astromech run     --runbook examples.cli.hello:runbook --run-id 42 --resource demo --input value=on
-astromech approve --runbook examples.cli.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
-astromech run     --runbook examples.cli.hello:runbook --run-id 42 --resource demo --input value=on
-astromech status  --runbook examples.cli.hello:runbook --run-id 42
-astromech audit   --runbook examples.cli.hello:runbook --run-id 42
-astromech reopen  --runbook examples.cli.hello:runbook --run-id 42 --stage apply --by alice \
+astromech plan    --runbook samples.cli.hello:runbook
+astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech approve --runbook samples.cli.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
+astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech status  --runbook samples.cli.hello:runbook --run-id 42
+astromech audit   --runbook samples.cli.hello:runbook --run-id 42
+astromech reopen  --runbook samples.cli.hello:runbook --run-id 42 --stage apply --by alice \
                   --reason "checked the resource: nothing changed" --confirm-irreversible
-astromech repin   --runbook examples.cli.hello:runbook --run-id 42 --by alice \
+astromech repin   --runbook samples.cli.hello:runbook --run-id 42 --by alice \
                   --reason "fix for the verify step"
 ```
 
@@ -263,7 +263,7 @@ resumes the same run. The state lives in an Azure Table (`ASTROMECH_TABLE_ENDPOI
 reached with the agent's managed identity or, with `ASTROMECH_CREDENTIAL=azure-pipelines`,
 the service connection's identity by workload identity federation (no secrets).
 
-[pipelines/azure-pipelines.yml](pipelines/azure-pipelines.yml) is a sample: one
+[samples/pipelines/azure-pipelines.yml](samples/pipelines/azure-pipelines.yml) is a sample: one
 stage runs up to the gate, and a second stage waits on an environment approval,
 looks up who approved, records it with `astromech approve` under a separate
 approver service connection, and runs again. It has not been tried in a real
@@ -305,8 +305,8 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
 
 Outcome codes 0 to 5 match the CLI; Automation adds `paused` (6). The
 [module README](automation/README.md) has the commands, outcomes and storage
-layout, [Tag-ResourceGroup.ps1](examples/automation/tag-resource-group/Tag-ResourceGroup.ps1)
-is a full commented runbook, the [Automation samples guide](examples/automation/README.md)
+layout, [Tag-ResourceGroup.ps1](samples/automation/tag-resource-group/Tag-ResourceGroup.ps1)
+is a full commented runbook, the [Automation samples guide](samples/automation/README.md)
 covers the rest (hello, script stages and a Cosmos DB failover), and Part 2 of the [user guide](docs/user-guide.md)
 walks through it on Azurite.
 
@@ -327,16 +327,17 @@ Invoke-Pester -Path automation/tests
 The Azurite-backed tests skip unless Azurite is running, Table on
 `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
 
-Samples are in [examples](examples/README.md), one folder per product and one
-folder per sample. [examples/cli/hello](examples/cli/hello/runbook.py) is a small
-runbook to try the command line with, and `examples/cli/script_*` are the same
-idea written as scripts. The [CLI samples guide](examples/cli/README.md) walks
+Samples are in [samples](samples/README.md), one folder per product and one
+folder per sample. [samples/cli/hello](samples/cli/hello/runbook.py) is a small
+runbook to try the command line with, and `samples/cli/script_*` are the same
+idea written as scripts. The [CLI samples guide](samples/cli/README.md) walks
 through every sample, including the Cosmos DB failovers: what each one does, its
 inputs, its stages and how to run it.
-[cosmos_failover_deployment_script](examples/cli/cosmos_failover_deployment_script/README.md)
-runs the same failover inside an Azure deploymentScript, with Bicep, ARM JSON
-and Terraform versions and a pipeline that shows its log live. The
-[Automation samples guide](examples/automation/README.md) does the same for the
+The same failover also runs inside an Azure deploymentScript, with standalone
+[Bicep](samples/bicep/README.md), [ARM JSON](samples/arm/README.md) and
+[Terraform](samples/terraform/README.md) versions and a
+[pipeline](samples/pipelines/README.md) that shows its log live. The
+[Automation samples guide](samples/automation/README.md) does the same for the
 Astromech.Automation versions of those runbooks.
 
 See [docs/core-spine-components.md](docs/core-spine-components.md) for how the

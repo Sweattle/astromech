@@ -11,7 +11,7 @@ A runbook is declared one way: `Runbook(runbook_id, [(Stage(...), handler), ...]
 each declared stage bound to the `StageHandler` (`observe` / `desired` / `act`)
 that runs it. `runbook.definition` is the frozen view of its stages
 (`RunbookDefinition`, §1) that the ledger, approvals and CLI read. See
-`examples/cli/hello/runbook.py`.
+`samples/cli/hello/runbook.py`.
 
 `Runner.run(runbook, run_id=..., resource_id=..., started_by=..., inputs=...)`
 owns the whole loop, so no author has to wire the parts below:
@@ -251,7 +251,7 @@ as for any stage. The script and its optional check script are pinned with the
 runbook and hashed again right before they run. Exit 0 is success; any other
 code fails the stage with the code and the end of stderr. Output streams to the
 log (masked), and the exit code, digests and the end of the output go on the
-stage's audit record. See `examples/cli/script_*/runbook.py`.
+stage's audit record. See `samples/cli/script_*/runbook.py`.
 
 ## 9. Identity — `identity.py`
 

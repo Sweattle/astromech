@@ -1,6 +1,6 @@
 # Hello.ps1 - the smallest Astromech.Automation runbook.
 #
-# The Automation twin of the CLI sample examples/cli/hello. It "deploys" a
+# The Automation twin of the CLI sample samples/cli/hello. It "deploys" a
 # setting by writing keys into a JSON file, so it needs no Azure resource and
 # no Az module: the point is the shape of a runbook, not the change it makes.
 #

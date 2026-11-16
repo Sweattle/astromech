@@ -1,7 +1,7 @@
 # Check that the account writes in the run's `region` and is healthy. Read-only.
 # Exits 1 if not. Inputs: group, account, region.
 #
-# Run by the `verify` stage of examples/cli/cosmos_failover_pwsh/runbook.py, after the
+# Run by the `verify` stage of samples/cli/cosmos_failover_pwsh/runbook.py, after the
 # failover. The failover stage already checked the write region; this also
 # checks that the account settled back into a healthy state, and gives the run
 # a separate, read-only record of the end result.

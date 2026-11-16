@@ -1,6 +1,6 @@
 # Script-Stages.ps1 - a runbook whose stages are separate script files.
 #
-# The Automation twin of the CLI samples examples/cli/script_pwsh,
+# The Automation twin of the CLI samples samples/cli/script_pwsh,
 # script_python and script_csharp. It does the same job as the hello sample
 # (it "deploys" a setting into a JSON file), but each stage runs a script from
 # the scripts folder beside this file instead of code written inline.

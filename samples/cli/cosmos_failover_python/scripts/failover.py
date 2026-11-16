@@ -4,7 +4,7 @@ Puts `region` first in the failover priorities and keeps the other regions in
 their current order. `az` waits for the failover to finish.
 Inputs: `group`, `account`, `region`.
 
-Run by the `failover` stage of examples/cli/cosmos_failover_python/runbook.py, only after
+Run by the `failover` stage of samples/cli/cosmos_failover_python/runbook.py, only after
 the run has been approved. Before it runs, the Runner runs write_region.py; if
 the account already writes in `region`, this script is not run at all.
 

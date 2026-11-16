@@ -1,10 +1,10 @@
 """Sample: a runbook made of single-file C# programs (see `astromech.scripts`).
 
-The same JSON-file "deploy" as `examples.cli.script_python`, with the programs in
-examples/cli/script_csharp/scripts, run with ``dotnet run --file``. Needs the .NET 10 SDK.
+The same JSON-file "deploy" as `samples.cli.script_python`, with the programs in
+samples/cli/script_csharp/scripts, run with ``dotnet run --file``. Needs the .NET 10 SDK.
 The first run of each program builds it, which takes a few seconds:
 
-    astromech run --runbook examples.cli.script_csharp:runbook --run-id cs-1 \
+    astromech run --runbook samples.cli.script_csharp:runbook --run-id cs-1 \
         --resource demo --input path=script-demo.json --input value=on
 """
 

@@ -2,9 +2,9 @@
 
 Moves the write region of a single-write-region Azure Cosmos DB account to
 another region it already replicates to, with the Azure CLI. The scripts are
-in examples/cli/cosmos_failover_python/scripts. Needs `az` on PATH and `az login`:
+in samples/cli/cosmos_failover_python/scripts. Needs `az` on PATH and `az login`:
 
-    astromech run --runbook examples.cli.cosmos_failover_python:runbook --run-id cf-1 \
+    astromech run --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 \
         --resource my-account --input group=my-group --input account=my-account \
         --input region=westus
 
@@ -51,7 +51,7 @@ def target_region(ctx: StageContext) -> str:
 
 # needs_az=True on every stage: before each script (and its check) runs,
 # astromech.azguard checks that az is signed in to a personal account and
-# refuses a work one. See "The az account guard" in examples/cli/README.md.
+# refuses a work one. See "The az account guard" in samples/cli/README.md.
 # A runbook is an ordered list of (Stage, handler) pairs. The Runner runs them
 # in order, records each one in the ledger and the audit trail, and on a
 # re-run skips the stages that already finished.

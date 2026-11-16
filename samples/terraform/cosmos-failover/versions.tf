@@ -1,7 +1,7 @@
 # versions.tf: the Terraform and provider versions, and where the state lives.
 #
-# The Terraform version of the sample. main.bicep and azuredeploy.json in the
-# folder above do the same job; all three are written by hand and stand alone.
+# The Terraform version of the sample. samples/bicep/cosmos-failover/main.bicep
+# and samples/arm/cosmos-failover/azuredeploy.json do the same job; all three are written by hand and stand alone.
 
 terraform {
   # 1.5 or later, for plantimestamp() (see force_update_tag in main.tf).

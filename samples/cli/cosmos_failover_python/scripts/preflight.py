@@ -4,7 +4,7 @@ Exits 1, before anything changes, if the account writes in more than one
 region (there is no single write region to move), is not in a Succeeded state,
 or has no replica in `region`. Inputs: `group`, `account`, `region`.
 
-Run by the `preflight` stage of examples/cli/cosmos_failover_python/runbook.py. It only
+Run by the `preflight` stage of samples/cli/cosmos_failover_python/runbook.py. It only
 reads the account, so the Runner can always run it again safely.
 """
 

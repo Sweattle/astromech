@@ -31,4 +31,4 @@ asyncio_mode = "auto"
 python_version = "3.11"
 strict = true
 mypy_path = "src"
-files = ["src", "tests", "examples"]
+files = ["src", "tests", "samples"]

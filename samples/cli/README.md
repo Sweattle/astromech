@@ -14,16 +14,16 @@ sample in the language you use.
 | [script_csharp](#the-json-file-samples) | Same as hello, as scripts | C# (single file) | .NET 10 SDK |
 | [script_bash_az](#script_bash_az) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az login` |
 | [cosmos_failover_*](#the-cosmos-db-failover-samples) | Moves a Cosmos DB account's write region | Python, PowerShell or Bash, all with the Azure CLI | `az login` |
-| [cosmos_failover_deployment_script](#cosmos_failover_deployment_script) | The Bash failover, run in an Azure deploymentScript from Bicep, ARM JSON or Terraform | Bash + Azure CLI, in Azure | an Azure subscription, a managed identity |
+| [Cosmos failover in a deploymentScript](#the-cosmos-failover-in-an-azure-deploymentscript) | The Bash failover, run in an Azure deploymentScript from Bicep, ARM JSON or Terraform | Bash + Azure CLI, in Azure | an Azure subscription, a managed identity |
 
 ## Before you start
 
 1. Install Astromech from the repo root: `pip install -e .`
-2. Run every command below **from the repo root**, so `examples.cli.<name>` can be found.
+2. Run every command below **from the repo root**, so `samples.cli.<name>` can be found.
 3. Check that it works. This only lists the stages, so it needs no storage:
 
    ```bash
-   astromech plan --runbook examples.cli.hello:runbook
+   astromech plan --runbook samples.cli.hello:runbook
    ```
 
 4. Astromech keeps its state in Azure Table Storage. To try a real run on your
@@ -80,7 +80,7 @@ script calls az.
 All the samples follow the same pattern. Once you know it for one, you know it
 for all of them.
 
-1. **Look at the plan.** `astromech plan --runbook examples.cli.hello:runbook`
+1. **Look at the plan.** `astromech plan --runbook samples.cli.hello:runbook`
    lists the stages without running anything.
 2. **Run it.** `astromech run ...` runs the stages in order. Every sample has
    one stage that needs approval, so the first run **stops there with exit
@@ -133,11 +133,11 @@ classes, each with `observe` (what's there now), `desired` (what we want) and
 **Run it**
 
 ```bash
-astromech plan    --runbook examples.cli.hello:runbook
-astromech run     --runbook examples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
-astromech approve --runbook examples.cli.hello:runbook --run-id demo-1 --stage apply --by alice
-astromech run     --runbook examples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
-astromech status  --runbook examples.cli.hello:runbook --run-id demo-1
+astromech plan    --runbook samples.cli.hello:runbook
+astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by alice
+astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech status  --runbook samples.cli.hello:runbook --run-id demo-1
 ```
 
 When it finishes, `hello-world.json` holds `prepared`, `setting` and `verified`.
@@ -177,9 +177,9 @@ a **get** script that prints a key (or `unset`).
 **Run it** (swap `script_python` for `script_pwsh` or `script_csharp`)
 
 ```bash
-astromech run     --runbook examples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
-astromech approve --runbook examples.cli.script_python:runbook --run-id py-1 --stage apply --by alice
-astromech run     --runbook examples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
+astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
+astromech approve --runbook samples.cli.script_python:runbook --run-id py-1 --stage apply --by alice
+astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
 ```
 
 ## script_bash_az
@@ -211,9 +211,9 @@ task or a federated login does the login for you.
 **Run it**
 
 ```bash
-astromech run     --runbook examples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
-astromech approve --runbook examples.cli.script_bash_az:runbook --run-id az-1 --stage tag --by alice
-astromech run     --runbook examples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
+astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
+astromech approve --runbook samples.cli.script_bash_az:runbook --run-id az-1 --stage tag --by alice
+astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
 ```
 
 ## The Cosmos DB failover samples
@@ -275,19 +275,19 @@ regions have no single write region to move.
 `cosmos_failover_bash_az`)
 
 ```bash
-astromech plan    --runbook examples.cli.cosmos_failover_python:runbook
-astromech run     --runbook examples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
-astromech approve --runbook examples.cli.cosmos_failover_python:runbook --run-id cf-1 --stage failover --by alice --evidence CHG-123
-astromech run     --runbook examples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
-astromech audit   --runbook examples.cli.cosmos_failover_python:runbook --run-id cf-1
+astromech plan    --runbook samples.cli.cosmos_failover_python:runbook
+astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
+astromech approve --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --stage failover --by alice --evidence CHG-123
+astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
+astromech audit   --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1
 ```
 
 To fail back, start a new run (a new `--run-id`) with the old region as
 `region`.
 
-## cosmos_failover_deployment_script
+## The Cosmos failover in an Azure deploymentScript
 
-**Folder:** [cosmos_failover_deployment_script](cosmos_failover_deployment_script/README.md)
+**Guide:** [samples/deployment-script](../deployment-script/README.md)
 
 Runs the `cosmos_failover_bash_az` runbook in an Azure deploymentScript, a
 container that Azure starts from a template, instead of on your machine or
@@ -295,8 +295,10 @@ a pipeline agent. It comes in three standalone versions: Bicep, ARM JSON and
 Terraform (azapi). It has a sample Azure DevOps pipeline that shows the
 script's log live and passes in the approver from an environment approval.
 Reruns use `forceUpdateTag` and the same run id, so a run carries on from
-where it stopped. Its own [README](cosmos_failover_deployment_script/README.md)
-has the setup steps.
+where it stopped. The templates are in [samples/bicep](../bicep/README.md),
+[samples/arm](../arm/README.md) and [samples/terraform](../terraform/README.md),
+and the [deploymentScript guide](../deployment-script/README.md) has the setup
+steps.
 
 ## When something goes wrong
 

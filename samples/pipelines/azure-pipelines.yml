@@ -79,7 +79,7 @@ parameters:
 variables:
   serviceConnection: astromech-wif                   # runner identity
   approverServiceConnection: astromech-approver-wif  # approver identity
-  ASTROMECH_RUNBOOK: examples.cli.hello:runbook
+  ASTROMECH_RUNBOOK: samples.cli.hello:runbook
   ASTROMECH_TABLE_ENDPOINT: https://<account>.table.core.windows.net
   ASTROMECH_TABLE_NAME: astromech
   ASTROMECH_APPROVALS_TABLE: astromechapprovals

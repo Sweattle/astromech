@@ -1,9 +1,9 @@
 # main.tf: run the Astromech Cosmos DB failover runbook in an Azure
 # deploymentScript, with Terraform and the azapi provider.
 #
-# The same deploymentScript as main.bicep and azuredeploy.json in the folder
-# above, written by hand on its own. A change to one has to be made to the
-# others as well.
+# The same deploymentScript as samples/bicep/cosmos-failover/main.bicep and
+# samples/arm/cosmos-failover/azuredeploy.json, written by hand on its own.
+# A change to one has to be made to the others as well.
 #
 # Reruns: Azure runs a deploymentScript again only when one of its properties
 # changes. force_update_tag is the property to change. Left null, it is the
@@ -16,7 +16,7 @@
 #   terraform apply -var-file=run.tfvars
 #
 # `terraform apply` waits until the script ends. The sample pipeline
-# (deploy.sh) runs it in the background and prints the script's log while it
+# (samples/deployment-script/deploy.sh) runs it in the background and prints the script's log while it
 # waits.
 
 # --- Values worked out from the variables ---------------------------------------
@@ -83,7 +83,7 @@ resource "azapi_resource" "failover" {
   location  = coalesce(var.location, data.azapi_resource.resource_group.output.location)
 
   # The script runs as this identity: az inside the container is already
-  # signed in as it. What it needs is listed in the sample's README.
+  # signed in as it. What it needs is listed in samples/deployment-script/README.md.
   identity {
     type         = "UserAssigned"
     identity_ids = [local.identity_id]
@@ -125,7 +125,7 @@ resource "azapi_resource" "failover" {
         # Names this rerun's log blob.
         { name = "DS_FORCE_UPDATE_TAG", value = local.force_update_tag },
         # Astromech: which runbook, which run, and what it acts on.
-        { name = "ASTROMECH_RUNBOOK", value = "examples.cli.cosmos_failover_bash_az:runbook" },
+        { name = "ASTROMECH_RUNBOOK", value = "samples.cli.cosmos_failover_bash_az:runbook" },
         { name = "ASTROMECH_RUN_ID", value = var.run_id },
         { name = "ASTROMECH_RESOURCE", value = var.cosmos_account_name },
         # Astromech: state, approvals and audit all in Azure Table Storage, so

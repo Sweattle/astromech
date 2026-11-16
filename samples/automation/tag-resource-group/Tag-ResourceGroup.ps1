@@ -1,7 +1,7 @@
 # Tag-ResourceGroup.ps1 - a sample Azure Automation runbook that uses
 # Astromech.Automation.
 #
-# The Automation twin of the CLI sample examples/cli/script_bash_az, with Az
+# The Automation twin of the CLI sample samples/cli/script_bash_az, with Az
 # cmdlets in place of Bash and the Azure CLI (a cloud sandbox has neither).
 #
 # What it does: sets the "env" tag on a resource group, behind an approval

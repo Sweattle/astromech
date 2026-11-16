@@ -1,9 +1,9 @@
 """Sample: a runbook made of Python scripts (see `astromech.scripts`).
 
-It "deploys" a setting into a JSON file, like `examples.cli.hello`, but each stage
-is a script in examples/cli/script_python/scripts instead of a Python class:
+It "deploys" a setting into a JSON file, like `samples.cli.hello`, but each stage
+is a script in samples/cli/script_python/scripts instead of a Python class:
 
-    astromech run --runbook examples.cli.script_python:runbook --run-id py-1 \
+    astromech run --runbook samples.cli.script_python:runbook --run-id py-1 \
         --resource demo --input path=script-demo.json --input value=on
 
 `apply` is irreversible and gated: the first run stops there (exit 2) until

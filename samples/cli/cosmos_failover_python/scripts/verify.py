@@ -2,7 +2,7 @@
 
 Exits 1 if not. Inputs: `group`, `account`, `region`.
 
-Run by the `verify` stage of examples/cli/cosmos_failover_python/runbook.py, after the
+Run by the `verify` stage of samples/cli/cosmos_failover_python/runbook.py, after the
 failover. The failover stage already checked the write region; this stage also
 checks that the account settled back into a healthy state, and gives the run a
 separate, read-only record of the end result.

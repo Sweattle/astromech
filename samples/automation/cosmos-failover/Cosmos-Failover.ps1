@@ -1,6 +1,6 @@
 # Cosmos-Failover.ps1 - planned failover of a Cosmos DB account's write region.
 #
-# The Automation twin of the CLI samples examples/cli/cosmos_failover_*. It
+# The Automation twin of the CLI samples samples/cli/cosmos_failover_*. It
 # moves the write region of a single-write-region Azure Cosmos DB account to
 # another region the account already replicates to.
 #

@@ -6,9 +6,9 @@
 # signed in as the pipeline's service connection). It also works by hand after
 # `az login`. It runs one of the three versions of the sample:
 #
-#   TEMPLATE_KIND=bicep      main.bicep
-#   TEMPLATE_KIND=json       azuredeploy.json
-#   TEMPLATE_KIND=terraform  terraform/
+#   TEMPLATE_KIND=bicep      samples/bicep/cosmos-failover/main.bicep
+#   TEMPLATE_KIND=json       samples/arm/cosmos-failover/azuredeploy.json
+#   TEMPLATE_KIND=terraform  samples/terraform/cosmos-failover/
 #
 # What it does:
 #   1. Checks az is in the tenant you named, and never the Microsoft corporate
@@ -65,6 +65,9 @@ tag_prefix="${TAG_PREFIX:-manual}"
 script_name="astromech-cf-${RUN_ID}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The three versions of the template live in their own folders beside this one.
+samples="$(cd "$here/.." && pwd)"
+tf_dir="$samples/terraform/cosmos-failover"
 # Scratch space for the Terraform log and the downloaded log blob.
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
@@ -169,7 +172,7 @@ deploy_once() {
         # apply waits until the script ends, so run it in the background and
         # read the log while it waits. Its own output goes to a file, printed
         # once it's done.
-        terraform -chdir="$here/terraform" apply -auto-approve -input=false -no-color \
+        terraform -chdir="$tf_dir" apply -auto-approve -input=false -no-color \
             > "$scratch/terraform.log" 2>&1 &
         pid=$!
         # kill -0 only asks whether the process is still running.
@@ -186,11 +189,11 @@ deploy_once() {
             print_rest_from_storage ""
             return 1
         fi
-        outcome="$(terraform -chdir="$here/terraform" output -raw outcome)"
-        log_blob="$(terraform -chdir="$here/terraform" output -raw logBlob)"
+        outcome="$(terraform -chdir="$tf_dir" output -raw outcome)"
+        log_blob="$(terraform -chdir="$tf_dir" output -raw logBlob)"
     else
-        local template="$here/main.bicep"
-        [[ "$kind" == "json" ]] && template="$here/azuredeploy.json"
+        local template="$samples/bicep/cosmos-failover/main.bicep"
+        [[ "$kind" == "json" ]] && template="$samples/arm/cosmos-failover/azuredeploy.json"
         # One deployment name per rerun, so the deployment history keeps them all.
         local deployment="astromech-cf-${RUN_ID}-${tag}"
         deployment="${deployment:0:64}"   # deployment names are at most 64 characters
@@ -237,7 +240,7 @@ if [[ "$kind" == "terraform" ]]; then
     # Azure AD (use_azuread_auth in versions.tf).
     : "${TF_STATE_RESOURCE_GROUP:?set TF_STATE_RESOURCE_GROUP (the resource group of the storage account)}"
     : "${TF_STATE_CONTAINER:?set TF_STATE_CONTAINER (the blob container for Terraform state)}"
-    terraform -chdir="$here/terraform" init -input=false -no-color \
+    terraform -chdir="$tf_dir" init -input=false -no-color \
         -backend-config="tenant_id=$TENANT_ID" \
         -backend-config="subscription_id=$SUBSCRIPTION_ID" \
         -backend-config="resource_group_name=$TF_STATE_RESOURCE_GROUP" \

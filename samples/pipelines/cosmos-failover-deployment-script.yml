@@ -28,8 +28,9 @@
 # not the script, decides who that was. The pipeline's own service connection
 # only deploys the template and reads the logs.
 #
-# Before using it (the README in this folder has the full list):
-#   - Publish the bundle once: bash publish.sh <tenant> <account> <container>
+# Before using it (samples/deployment-script/README.md has the full list):
+#   - Publish the bundle once:
+#       bash samples/deployment-script/publish.sh <tenant> <account> <container>
 #   - Make the managed identity and give it its roles (README, "What the
 #     identity needs").
 #   - Make an Azure Resource Manager service connection that uses workload
@@ -108,7 +109,7 @@ stages:
               azureSubscription: $(serviceConnection)
               scriptType: bash
               scriptLocation: scriptPath
-              scriptPath: examples/cli/cosmos_failover_deployment_script/deploy.sh
+              scriptPath: samples/deployment-script/deploy.sh
             env:
               # A label in forceUpdateTag, so each rerun is easy to find.
               TAG_PREFIX: b$(Build.BuildId)-run-a$(System.JobAttempt)
@@ -162,7 +163,7 @@ stages:
                     azureSubscription: $(serviceConnection)
                     scriptType: bash
                     scriptLocation: scriptPath
-                    scriptPath: examples/cli/cosmos_failover_deployment_script/deploy.sh
+                    scriptPath: samples/deployment-script/deploy.sh
                   env:
                     APPROVER: $(APPROVER)
                     # The approval record, kept with the approval in the audit trail.

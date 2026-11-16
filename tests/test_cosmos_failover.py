@@ -25,9 +25,9 @@ from tests.test_runner import TTL, Env
 from tests.test_scripts import _approve, _has, _record, _run, _sample
 
 SAMPLES = [
-    ("examples.cli.cosmos_failover_python", "python"),
-    ("examples.cli.cosmos_failover_pwsh", "pwsh"),
-    ("examples.cli.cosmos_failover_bash_az", "bash"),
+    ("samples.cli.cosmos_failover_python", "python"),
+    ("samples.cli.cosmos_failover_pwsh", "pwsh"),
+    ("samples.cli.cosmos_failover_bash_az", "bash"),
 ]
 
 # The stand-in `az`. It keeps one Cosmos DB account in a JSON file (its path
@@ -241,12 +241,12 @@ def test_the_failover_scripts_are_pinned_with_the_runbook() -> None:
     # Every script, checks included, is part of the runbook's version pin, so
     # editing one stops a run that is waiting for approval.
     for module, scripts in [
-        ("examples.cli.cosmos_failover_python",
+        ("samples.cli.cosmos_failover_python",
          {"preflight.py", "failover.py", "write_region.py", "busy.py", "verify.py"}),
-        ("examples.cli.cosmos_failover_pwsh",
+        ("samples.cli.cosmos_failover_pwsh",
          {"Test-Preflight.ps1", "Invoke-Failover.ps1", "Get-WriteRegion.ps1",
           "Get-Busy.ps1", "Test-WriteRegion.ps1"}),
-        ("examples.cli.cosmos_failover_bash_az",
+        ("samples.cli.cosmos_failover_bash_az",
          {"preflight.sh", "failover.sh", "write_region.sh", "busy.sh", "verify.sh"}),
     ]:
         assert scripts <= set(_sample(module).version.sources), module

@@ -1,9 +1,9 @@
 """Sample: fail a Cosmos DB account over to another region, in PowerShell 7.
 
-The same failover as `examples.cli.cosmos_failover_python`, with the scripts in
-examples/cli/cosmos_failover_pwsh/scripts. Needs `pwsh` and `az` on PATH and `az login`:
+The same failover as `samples.cli.cosmos_failover_python`, with the scripts in
+samples/cli/cosmos_failover_pwsh/scripts. Needs `pwsh` and `az` on PATH and `az login`:
 
-    astromech run --runbook examples.cli.cosmos_failover_pwsh:runbook --run-id cf-1 \
+    astromech run --runbook samples.cli.cosmos_failover_pwsh:runbook --run-id cf-1 \
         --resource my-account --input group=my-group --input account=my-account \
         --input region=westus
 
@@ -30,8 +30,8 @@ def target_region(ctx: StageContext) -> str:
 
 # needs_az=True on every stage: before each script (and its check) runs,
 # astromech.azguard checks that az is signed in to a personal account and
-# refuses a work one. See "The az account guard" in examples/cli/README.md.
-# Same three stages as examples/cli/cosmos_failover_python/runbook.py, which explains each
+# refuses a work one. See "The az account guard" in samples/cli/README.md.
+# Same three stages as samples/cli/cosmos_failover_python/runbook.py, which explains each
 # one in full. Only the scripts (and shell="pwsh") differ.
 runbook = Runbook("cosmos-failover-pwsh", [
     # 1. Read-only checks; a failure here stops the run before the gate.

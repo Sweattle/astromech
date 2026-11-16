@@ -1,4 +1,4 @@
-# Pester tests for the sample runbooks in examples/automation.
+# Pester tests for the sample runbooks in samples/automation.
 #
 # Run them with:   Invoke-Pester -Path automation/tests
 #
@@ -13,7 +13,7 @@
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '..' 'Astromech.Automation' 'Astromech.Automation.psd1') -Force
-    $script:Samples = Join-Path $PSScriptRoot '..' '..' 'examples' 'automation'
+    $script:Samples = Join-Path $PSScriptRoot '..' '..' 'samples' 'automation'
 
     # The samples say "Import-Module Astromech.Automation", by name, as they
     # would in Azure. Put the repo's automation folder on the module path so

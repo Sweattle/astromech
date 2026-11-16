@@ -1,9 +1,9 @@
 """Sample: a runbook made of PowerShell 7 scripts (see `astromech.scripts`).
 
-The same JSON-file "deploy" as `examples.cli.script_python`, with the scripts in
-examples/cli/script_pwsh/scripts. Needs `pwsh` on PATH (or ASTROMECH_SHELL_PWSH):
+The same JSON-file "deploy" as `samples.cli.script_python`, with the scripts in
+samples/cli/script_pwsh/scripts. Needs `pwsh` on PATH (or ASTROMECH_SHELL_PWSH):
 
-    astromech run --runbook examples.cli.script_pwsh:runbook --run-id ps-1 \
+    astromech run --runbook samples.cli.script_pwsh:runbook --run-id ps-1 \
         --resource demo --input path=script-demo.json --input value=on
 """
 

@@ -36,9 +36,9 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
     -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
 ```
 
-The author writes only the stages. A full, commented copy is in [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
+The author writes only the stages. A full, commented copy is in [Tag-ResourceGroup.ps1](../samples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
 
-More sample runbooks are in [examples/automation](../examples/automation/README.md): hello, script stages, and a Cosmos DB planned failover that saves Azure's operation URL so a later job can keep waiting. They match the CLI's samples.
+More sample runbooks are in [samples/automation](../samples/automation/README.md): hello, script stages, and a Cosmos DB planned failover that saves Azure's operation URL so a later job can keep waiting. They match the CLI's samples.
 
 ## How a gated run goes
 
@@ -103,7 +103,7 @@ Invoke-Pester -Path automation/tests
 - `Astromech.Automation.Tests.ps1` runs in memory. No Azure, no emulator.
 - `Interop.Tests.ps1` runs the repo's Python audit code against trails this module writes, and the reverse.
 - `Azurite.Tests.ps1` runs against the Azurite emulator and is skipped when it isn't running.
-- `Examples.Tests.ps1` runs every sample in `examples/automation` in memory, with stand-ins for the Az commands.
+- `Examples.Tests.ps1` runs every sample in `samples/automation` in memory, with stand-ins for the Az commands.
 
 ## What is not proven yet
 
@@ -123,6 +123,6 @@ A stage that starts a slow Azure change (a failover) should not wait inside `-Ac
 
 Give the stage a `-Busy` block as well (for Cosmos: "provisioningState is not Succeeded"). It covers a job that died before the URL was saved.
 
-One case still ends `indeterminate`: nothing is in flight and the change is not there. The request was refused or never arrived, and nothing can tell which, so a person decides. The [cosmos-failover sample](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) shows all of this.
+One case still ends `indeterminate`: nothing is in flight and the change is not there. The request was refused or never arrived, and nothing can tell which, so a person decides. The [cosmos-failover sample](../samples/automation/cosmos-failover/Cosmos-Failover.ps1) shows all of this.
 
 Not proven: reading the operation URL with the managed identity has only run against a stand-in.

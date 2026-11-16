@@ -8,13 +8,13 @@
 #   bundle.tar.gz
 #     run.sh                        the script the container runs
 #     wheel/astromech_runner-*.whl  the Astromech CLI, built from this repo
-#     examples/__init__.py          so `examples.cli.<name>` can be imported
-#     examples/cli/__init__.py
-#     examples/cli/cosmos_failover_bash_az/...   the runbook and its scripts
+#     samples/__init__.py          so `samples.cli.<name>` can be imported
+#     samples/cli/__init__.py
+#     samples/cli/cosmos_failover_bash_az/...   the runbook and its scripts
 #
 # Usage, from the repo root, with az signed in to YOUR account (not a work one):
 #
-#   bash examples/cli/cosmos_failover_deployment_script/publish.sh \
+#   bash samples/deployment-script/publish.sh \
 #       <tenant id> <storage account> <container> [blob name]
 #
 # The blob name defaults to astromech/bundle.tar.gz, the template's default.
@@ -31,9 +31,9 @@ account="${2:?usage: publish.sh <tenant id> <storage account> <container> [blob 
 container="${3:?usage: publish.sh <tenant id> <storage account> <container> [blob name]}"
 blob="${4:-astromech/bundle.tar.gz}"
 
-# The repo root is three folders up from this script.
+# The repo root is two folders up from this script (samples/deployment-script).
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo="$(cd "$here/../../.." && pwd)"
+repo="$(cd "$here/../.." && pwd)"
 
 # Keep the az guard on: refuse to upload unless az is signed in to the tenant
 # given above (and never the Microsoft corporate tenant, which the guard always
@@ -49,15 +49,15 @@ trap 'rm -rf "$stage_dir"' EXIT
 python -m pip wheel --quiet --no-deps --wheel-dir "$stage_dir/wheel" "$repo"
 # The runbook, with the package files that make it importable. Python caches
 # are left out so the bundle is the same on every machine.
-mkdir -p "$stage_dir/examples/cli"
-cp "$repo/examples/__init__.py" "$stage_dir/examples/"
-cp "$repo/examples/cli/__init__.py" "$stage_dir/examples/cli/"
-cp -r "$repo/examples/cli/cosmos_failover_bash_az" "$stage_dir/examples/cli/"
+mkdir -p "$stage_dir/samples/cli"
+cp "$repo/samples/__init__.py" "$stage_dir/samples/"
+cp "$repo/samples/cli/__init__.py" "$stage_dir/samples/cli/"
+cp -r "$repo/samples/cli/cosmos_failover_bash_az" "$stage_dir/samples/cli/"
 find "$stage_dir" -name __pycache__ -type d -prune -exec rm -rf {} +
 cp "$here/run.sh" "$stage_dir/run.sh"
 
 # Pack it. -C makes the paths in the archive start at the bundle's root.
-tar -czf "$stage_dir/bundle.tar.gz" -C "$stage_dir" run.sh wheel examples
+tar -czf "$stage_dir/bundle.tar.gz" -C "$stage_dir" run.sh wheel samples
 
 # Upload as you (--auth-mode login: an Azure AD sign-in, no account key). You
 # need Storage Blob Data Contributor on the container.

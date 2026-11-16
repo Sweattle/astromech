@@ -5,8 +5,8 @@ It is declared the one way Astromech supports: a `Runbook` of
 
 The file stands in for a real system so the example runs anywhere:
 
-    astromech plan --runbook examples.cli.hello:runbook
-    astromech run  --runbook examples.cli.hello:runbook --run-id demo-1 \\
+    astromech plan --runbook samples.cli.hello:runbook
+    astromech run  --runbook samples.cli.hello:runbook --run-id demo-1 \\
         --resource demo --input path=hello-world.json --input value=on
 
 `apply` is irreversible and gated, so the first run stops there (exit 2) until
