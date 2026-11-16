@@ -25,7 +25,7 @@ happened.
 | Pick it if | You want to run changes from a terminal, a CI job or a deployment | Your runbooks already live in Azure Automation |
 | Language | Python 3.11+ | PowerShell 7.4+ |
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
-| Stages are | Python classes, or scripts in Python, PowerShell, Bash or C# | PowerShell script blocks |
+| Stages are | Python classes, or scripts in Python, PowerShell, Bash or C# | PowerShell script blocks. On a Hybrid Runbook Worker, a block can also run script files or other programs installed there |
 
 Both keep their state in Azure Table Storage in the same layout, so each can
 read the other's runs.
@@ -50,7 +50,7 @@ read the other's runs.
 | CLI | Your own machine, against the Azurite emulator | [samples/cli/hello](samples/cli/hello/runbook.py) |
 | CLI | Any CI agent: Azure DevOps, GitHub Actions, Jenkins | [Azure DevOps pipeline](samples/pipelines/azure-pipelines.yml) |
 | CLI | An Azure deploymentScript, deployed with Bicep, ARM or Terraform | [Bicep](samples/bicep/README.md), [ARM](samples/arm/README.md), [Terraform](samples/terraform/README.md) |
-| Automation | An Azure Automation job, in PowerShell 7 | [samples/automation/tag-resource-group](samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) |
+| Automation | An Azure Automation job, as a PowerShell 7 runbook | [samples/automation/tag-resource-group](samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) |
 
 ## How a run gets started
 
