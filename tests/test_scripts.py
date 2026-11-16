@@ -116,6 +116,24 @@ def test_sample_runbook_waits_at_the_gate_then_finishes(
     assert names[0] in ("set_key.py", "Set-Key.ps1", "SetKey.cs")
 
 
+def test_the_pwsh_sample_scripts_run_under_windows_powershell(tmp_path: Path) -> None:
+    # shell="powershell" is Windows PowerShell 5.1: the same scripts as the
+    # pwsh sample, run by the other interpreter. Astromech.Automation's
+    # ScriptStage.Tests.ps1 runs the same case.
+    if not _has("powershell"):
+        pytest.skip("Windows PowerShell is not installed")
+    scripts = Path(__file__).resolve().parent.parent / "samples" / "cli" / "script_pwsh" / "scripts"
+    rb = Runbook("script-powershell", [
+        (Stage("apply", Reversibility.IRREVERSIBLE),
+         ScriptStage(scripts / "Set-Key.ps1", shell="powershell", args=["setting"],
+                     check=scripts / "Get-Key.ps1", want=from_input("value"))),
+    ])
+    data = tmp_path / "demo.json"
+    result = _run(Env(), rb, path=str(data), value="on")
+    assert result.outcome is RunOutcome.SUCCEEDED, result.message
+    assert json.loads(data.read_text(encoding="utf-8-sig"))["setting"] == "on"
+
+
 def test_sample_scripts_are_pinned_with_the_runbook() -> None:
     for module, scripts in [
         ("samples.cli.script_python", {"set_key.py", "get_key.py"}),

@@ -25,7 +25,7 @@ happened.
 | Pick it if | You want to run changes from a terminal, a CI job or a deployment | Your runbooks already live in Azure Automation |
 | Language | Python 3.11+ | PowerShell 7.4+ |
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
-| Stages are | Python classes, or scripts in Python, PowerShell, Bash or C# | PowerShell script blocks |
+| Stages are | Python classes; scripts in Python, PowerShell 7, Windows PowerShell 5.1, Bash or C# (`ScriptStage`); or Automation runbooks of any type, run as their own job (`AutomationRunbookStage`) | PowerShell script blocks; scripts on a Hybrid Runbook Worker in Python, PowerShell 7, Windows PowerShell 5.1, Bash or C# (`New-AstroScriptStage`); or Automation runbooks of any type (PowerShell 7.x or 5.1, Python 3, Workflow, graphical), run as their own job (`New-AstroRunbookStage`) |
 
 Both keep their state in Azure Table Storage in the same layout, so each can
 read the other's runs.
@@ -73,7 +73,8 @@ Automation.
 | I want to | Go to |
 | --- | --- |
 | Try Astromech with no cloud account | [CLI quick start](docs/user-guide.md#2-quick-start-on-azurite) |
-| Write stages as scripts in Python, PowerShell or C# | [script_python](samples/cli/script_python/runbook.py), [script_pwsh](samples/cli/script_pwsh/runbook.py), [script_csharp](samples/cli/script_csharp/runbook.py) |
+| Write stages as scripts in Python, PowerShell or C# | [script_python](samples/cli/script_python/runbook.py), [script_pwsh](samples/cli/script_pwsh/runbook.py), [script_csharp](samples/cli/script_csharp/runbook.py), [automation/script-languages](samples/automation/script-languages/Script-Languages.ps1) |
+| Run other Automation runbooks, of any type, as stages | [cli/child_runbook](samples/cli/child_runbook/runbook.py), [automation/child-runbook](samples/automation/child-runbook/Child-Runbook.ps1) |
 | Change Azure with the Azure CLI, behind an approval gate | [script_bash_az](samples/cli/script_bash_az/runbook.py) |
 | Fail over a Cosmos DB account's write region | [CLI versions](samples/cli/README.md#the-cosmos-db-failover-samples), [Automation version](samples/automation/cosmos-failover/Cosmos-Failover.ps1) |
 | Add safety to my Azure Automation runbooks | [Astromech.Automation](automation/README.md) |

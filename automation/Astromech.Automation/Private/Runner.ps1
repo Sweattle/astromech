@@ -339,11 +339,77 @@ function Get-AstroArmState {
     return @{ State = 'unknown'; Detail = "HTTP $StatusCode" }
 }
 
+# An Automation job, as Resource Manager names it. A child runbook stage
+# (New-AstroRunbookStage) saves the URL of the job it starts, and that URL
+# answers in its own way (see Get-AstroJobState), so it is told apart by its
+# shape. The Python CLI's automation_jobs.JOB_PATH is the twin.
+$script:AstroJobPath = '(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Automation/automationAccounts/[^/]+/jobs/[^/]+$'
+
+function Test-AstroJobUrl {
+    # True when a saved URL is an Automation job rather than an async operation.
+    param([string]$Url)
+    try { return ([uri]$Url).AbsolutePath -match $script:AstroJobPath } catch { return $false }
+}
+
+function Get-AstroJobState {
+    # Read Resource Manager's answer to a GET of an Automation job. Returns
+    # @{ State = 'running' | 'succeeded' | 'failed' | 'stuck' | 'unknown'; Detail }.
+    #
+    # The job's properties.status is one of the values the Job REST API lists:
+    #   Completed                      -> succeeded
+    #   Failed, Stopped                -> failed (Failed carries the exception)
+    #   Suspended, Blocked, Disconnected
+    #                                  -> stuck: the job will not finish by
+    #                                     itself; a person must resume or stop it
+    #   anything else (New, Activating, Running, Resuming, Suspending,
+    #   Stopping, Removing)            -> running
+    # As for any operation, an answer that is not clear is 'unknown', never a
+    # guess. 404 means Azure has no job by that name: it was never created, or
+    # it is older than Automation keeps jobs. (The Python CLI's
+    # automation_job_status is the twin.)
+    param([int]$StatusCode, $Content)
+    if ($StatusCode -in 404, 410) {
+        return @{ State = 'unknown'; Detail = "Azure has no such Automation job (HTTP $StatusCode): it was never created, or it is older than Automation keeps jobs" }
+    }
+    if ($StatusCode -ne 200) { return @{ State = 'unknown'; Detail = "HTTP $StatusCode" } }
+    try { $parsed = ([string]$Content) | ConvertFrom-Json -AsHashtable -ErrorAction Stop }
+    catch { return @{ State = 'unknown'; Detail = 'the answer was not JSON' } }
+    $status = $null; $exception = $null
+    if ($parsed -is [System.Collections.IDictionary]) {
+        foreach ($name in @($parsed.Keys)) {
+            if ("$name" -ieq 'properties' -and $parsed[$name] -is [System.Collections.IDictionary]) {
+                $props = $parsed[$name]
+                foreach ($inner in @($props.Keys)) {
+                    if ("$inner" -ieq 'status') { $status = $props[$inner] }
+                    if ("$inner" -ieq 'exception') { $exception = $props[$inner] }
+                }
+            }
+        }
+    }
+    if ($status -isnot [string] -or -not $status.Trim()) { return @{ State = 'unknown'; Detail = 'the job has no status' } }
+    $word = $status.Trim()
+    if ($word -ieq 'Completed') { return @{ State = 'succeeded'; Detail = $null } }
+    # "Failed, waiting for resources" (the fair share limit, three times) is
+    # a failure too, so "Failed" and any "Failed, ..." status are one.
+    if ($word -imatch '^Failed(,|$)') {
+        $why = if ($exception) { "child job Failed: $exception" } else { 'child job Failed' }
+        # Keep the reason short: it goes into the ledger and the summary line.
+        if ($why.Length -gt 500) { $why = $why.Substring(0, 500) + ' ...[cut]' }
+        return @{ State = 'failed'; Detail = $why }
+    }
+    if ($word -ieq 'Stopped') { return @{ State = 'failed'; Detail = 'child job was Stopped' } }
+    if ($word -in 'Suspended', 'Blocked', 'Disconnected') {
+        return @{ State = 'stuck'; Detail = "child job is $word; it will not finish by itself. Resume or stop it in the Automation account, then run the same run id again" }
+    }
+    return @{ State = 'running'; Detail = "child job is $word" }
+}
+
 function Get-AstroOperationLook {
     # One look at how a started operation is getting on. Returns
-    # @{ What = 'running' | 'succeeded' | 'failed' | 'settled' | 'unknown'; Detail }.
+    # @{ What = 'running' | 'succeeded' | 'failed' | 'stuck' | 'settled' | 'unknown'; Detail }.
     # 'settled' is the Busy block saying the resource is not changing; unlike
-    # 'succeeded' it says nothing about how the change went.
+    # 'succeeded' it says nothing about how the change went. 'stuck' is a
+    # child job that will not finish without a person (Get-AstroJobState).
     param($S, $Url)
     $detail = $null
     # 1. The saved URL is the best witness: it speaks for this very request.
@@ -351,7 +417,9 @@ function Get-AstroOperationLook {
         Assert-AstroLease $S.Ctx $S.Keeper
         try {
             $answer = Read-AstroOperation $S.Ctx $Url
-            $state = Get-AstroArmState $answer.StatusCode $answer.Content
+            # An Automation job answers differently from an async operation.
+            $state = if (Test-AstroJobUrl $Url) { Get-AstroJobState $answer.StatusCode $answer.Content }
+                     else { Get-AstroArmState $answer.StatusCode $answer.Content }
         } catch {
             # Could not ask (no sign-in here, network trouble). That is "do
             # not know", and the Busy block below may still have an answer.
@@ -412,7 +480,10 @@ function Wait-AstroOperation {
 
     # Act just returned and the world is already as desired: done, without
     # troubling Azure. (On a resume the caller has already looked.)
-    if ($ActReturned -and $null -ne $Desired) {
+    # Not for a stage whose Act only STARTS the work (a child runbook stage):
+    # its job is still running, and the next stage must not begin until the
+    # job has ended. Observe is asked once the job is done.
+    if ($ActReturned -and $null -ne $Desired -and -not $stage.ActOnlyStarts) {
         $current = Get-AstroObserved $S
         if ($current -ceq $Desired) { return Complete-AstroOrFail $S $Record $current }
     }
@@ -430,13 +501,29 @@ function Wait-AstroOperation {
         $why = if ($look.Detail) { $look.Detail } else { 'Azure reported a failure' }
         return Update-AstroLedger $S.Ctx $Record fail $S.Token "operation-failed: $why"
     }
+    if ($look.What -eq 'stuck') {
+        # A child job that waits for a person (Suspended, say). It is neither
+        # running nor finished, so the stage stays in-progress with the reason
+        # saved, and nothing is started again: once a person resumes or stops
+        # the job, the same run id picks it up from here.
+        return Add-AstroLedgerNote $S $Record $look.Detail
+    }
     # Azure says done: Observe still has the last word (a result that is not
     # the desired one marks the stage failed).
-    # No verdict, but Act returned without error on this job: that has always
-    # counted as "it did its work", and Observe decides, exactly as for a
-    # stage that saved no URL.
-    if ($look.What -eq 'succeeded' -or $ActReturned) {
+    if ($look.What -eq 'succeeded') {
         return Complete-AstroOrFail $S $Record (Get-AstroObserved $S)
+    }
+    if ($ActReturned) {
+        # No verdict, but Act returned without error on this job. For most
+        # stages that has always counted as "it did its work", and Observe
+        # decides, exactly as for a stage that saved no URL.
+        # A stage whose Act only STARTS the work (a child runbook stage) is
+        # different: its Act returning says nothing about how the work went.
+        # So without a verdict it stays in-progress, with the reason saved,
+        # and the same run id asks again next time.
+        if (-not $stage.ActOnlyStarts) { return Complete-AstroOrFail $S $Record (Get-AstroObserved $S) }
+        $more = if ($look.Detail) { ": $($look.Detail)" } else { '' }
+        return Add-AstroLedgerNote $S $Record "the child job was started but how it is going could not be read$more"
     }
 
     if ($look.What -eq 'settled') {
@@ -455,6 +542,12 @@ function Wait-AstroOperation {
     if (-not $irreversible) { return Invoke-AstroAct $S $stage $S.StageContext $Record $Desired }   # reversible: try again
     if ($Url) {
         $more = if ($look.Detail) { ": $($look.Detail)" } else { '' }
+        if (Test-AstroJobUrl $Url) {
+            # A child job's name is saved BEFORE the job is created, so a
+            # saved name alone does not prove the job exists. Either way it
+            # is never created a second time by itself.
+            return Add-AstroLedgerNote $S $Record "a child job was asked for (its name is saved) but Azure could not say how it went$more"
+        }
         return Add-AstroLedgerNote $S $Record "Azure accepted the request (its operation URL is saved) but could not be asked how it went$more"
     }
     if ($Record.last_error) { return $Record }   # keep the original reason
@@ -479,14 +572,18 @@ function Invoke-AstroOperation {
                 # paperwork. Take the record over under our lease.
                 $adopted = Update-AstroLedger $S.Ctx $stored resume $S.Token
                 if ($null -eq $adopted) { continue }
-                # Look at the world first. If it is already as desired, the
-                # stage is done, whatever happened to the earlier job.
-                $current = Get-AstroObserved $S
-                if ($null -ne $Desired -and $current -ceq $Desired) { return Complete-AstroOrFail $S $adopted $current }
                 # A saved operation URL means Azure accepted the request but
                 # Act never returned. That is not an "Act finished" marker, so
                 # it must not be treated as one below.
                 $saved = Get-AstroSavedOperation $adopted.lro_token
+                # Look at the world first. If it is already as desired, the
+                # stage is done, whatever happened to the earlier job.
+                # Except for a child job still on the books: the job is
+                # waited for first (Wait-AstroOperation asks Observe once it
+                # has ended), so the next stage never overlaps it.
+                $current = Get-AstroObserved $S
+                $childJob = $Stage.ActOnlyStarts -and $saved -and (Test-AstroJobUrl $saved)
+                if ($null -ne $Desired -and $current -ceq $Desired -and -not $childJob) { return Complete-AstroOrFail $S $adopted $current }
                 if ($adopted.lro_token -and -not $saved) {
                     # Act did return last time. Do not run it again: just
                     # record the result.
@@ -549,7 +646,15 @@ function Get-AstroUnknownOutcome {
         return ("irreversible step was started but its outcome is unknown$cause. It will not be run again by itself. " +
             'A person must check the resource, then use Reset-AstroStage -ConfirmIrreversible if it is safe to try again')
     }
-    if ($Record -and $Record.state -eq 'in-progress' -and (Get-AstroSavedOperation $Record.lro_token) -and (Test-AstroIrreversible $Stage.Reversibility)) {
+    $savedUrl = if ($Record) { Get-AstroSavedOperation $Record.lro_token } else { $null }
+    if ($Record -and $Record.state -eq 'in-progress' -and $savedUrl -and (Test-AstroJobUrl $savedUrl) -and (Test-AstroIrreversible $Stage.Reversibility)) {
+        # An irreversible child runbook stage whose job could not be read (or
+        # is waiting for a person). The job is never started a second time.
+        return ("irreversible child job could not be settled$cause. It will not be started again. " +
+            'Look at the job in the Automation account; once it has finished, run the same run id again. ' +
+            'If Azure has no such job, a person must check the resource, then use Reset-AstroStage -ConfirmIrreversible if it is safe to try again')
+    }
+    if ($Record -and $Record.state -eq 'in-progress' -and $savedUrl -and (Test-AstroIrreversible $Stage.Reversibility)) {
         # The saved URL proves Azure accepted the request, but nothing could
         # say how it went (the URL could not be read and there is no Busy
         # block, or neither gave a clear answer). Running the same run id
@@ -638,6 +743,11 @@ function Invoke-AstroStep {
             FencingToken = $token
             _Context     = $ctx
             _Keeper      = $S.Keeper
+            # For the module's ready-made stages (New-AstroScriptStage): the
+            # stage being run, and the job log, so a script's lines are shown
+            # as they come.
+            _Stage       = $Stage
+            _Say         = $S.Say
         }
         # $stage.EnsureLease() lets a long Act re-check the lease between its
         # own side effects.

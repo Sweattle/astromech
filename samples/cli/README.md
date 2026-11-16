@@ -13,6 +13,7 @@ sample in the language you use.
 | [script_pwsh](#the-json-file-samples) | Same as hello, as scripts | PowerShell 7 | `pwsh` |
 | [script_csharp](#the-json-file-samples) | Same as hello, as scripts | C# (single file) | .NET 10 SDK |
 | [script_bash_az](#script_bash_az) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az login` |
+| [child_runbook](#child_runbook) | Runs a Python 3 and a PowerShell 5.1 runbook, each as its own Azure Automation job | Automation runbooks | an Automation account with the two children published |
 | [cosmos_failover_*](#the-cosmos-db-failover-samples) | Moves a Cosmos DB account's write region | Python, PowerShell or Bash, all with the Azure CLI | `az login` |
 | [Cosmos failover in a deploymentScript](#the-cosmos-failover-in-an-azure-deploymentscript) | The Bash failover, run in an Azure deploymentScript from Bicep, ARM JSON or Terraform | Bash + Azure CLI, in Azure | an Azure subscription, a managed identity |
 
@@ -313,3 +314,24 @@ steps.
 | `set the run input group=<...>` | An input is missing | Add the `--input` it names |
 | `az is not on PATH` | The Azure CLI isn't installed or found | Install `az` and run `az login` |
 | `Astromech will not run az work on this account` | az is signed in to a work or blocked account | Sign az in to a personal account (see [the az account guard](#the-az-account-guard)), then run again |
+
+## child_runbook
+
+[child_runbook](child_runbook/runbook.py) has two stages, each a runbook in an
+Azure Automation account, started as its own job with
+`AutomationRunbookStage`. The children are the same as the Automation
+sample's ([children](../automation/child-runbook/children)): `Astro-Child-Py`,
+a Python 3.10 runbook, and `Astro-Child-PS51`, a PowerShell 5.1 runbook with a
+`Message` parameter. `ps51-child` is gated and irreversible.
+
+1. Publish the two children in the account, with those names and types.
+2. Give the identity Astromech signs in with the Automation Job Operator role
+   on the account.
+3. Set `ASTROMECH_AUTOMATION_ACCOUNT_ID` to the account's resource id, then run:
+
+   ```bash
+   astromech run --runbook samples.cli.child_runbook:runbook --run-id child-1 \
+       --resource demo --input message="hello from the parent"
+   ```
+
+4. It stops at `ps51-child` (exit 2). Approve it, then run the same command again.

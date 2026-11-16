@@ -61,6 +61,13 @@ function New-AstroContext {
     A script block that asks Azure about a saved operation URL: it is given
     the URL and returns @{ StatusCode; Content }. Leave it out in Azure
     Automation, where the managed identity is used. Tests pass a stand-in.
+
+    .PARAMETER ArmClient
+    A script block that sends one request to Azure Resource Manager: it is
+    given the method ('GET' or 'PUT'), the URL and the JSON body (or $null),
+    and returns @{ StatusCode; Content }. New-AstroRunbookStage uses it to
+    start and read Automation jobs. Leave it out in Azure Automation, where
+    the managed identity is used. Tests pass a stand-in.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Azure')]
     param(
@@ -77,7 +84,8 @@ function New-AstroContext {
         [switch]$AllowMutableAudit,
         [string]$WorkloadIdentity,
         [ValidateRange(1, 600)][int]$PollSeconds = 30,
-        [scriptblock]$OperationReader
+        [scriptblock]$OperationReader,
+        [scriptblock]$ArmClient
     )
     # State, approvals and audit each need a table of their own, because each
     # gets its own access grant.
@@ -103,6 +111,7 @@ function New-AstroContext {
         FakeClock         = $null
         PollSeconds       = $PollSeconds          # between looks at a slow Azure change
         OperationReader   = $OperationReader      # how to ask about a saved operation URL ($null: managed identity)
+        ArmClient         = $ArmClient            # how to send a Resource Manager request ($null: managed identity)
     }
 
     switch ($PSCmdlet.ParameterSetName) {

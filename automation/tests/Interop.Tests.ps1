@@ -7,6 +7,10 @@
 #   1. Python writes a trail  -> PowerShell must find the chain intact.
 #   2. PowerShell writes one  -> Python's verify_chain must find it intact.
 #
+# And for child runbook stages (New-AstroRunbookStage and the CLI's
+# AutomationRunbookStage): both tools must read an Automation job's answer
+# the same way, and save its URL under the same ledger prefix.
+#
 # They need only Python's standard library. No Azure, no emulator. They are
 # skipped if Python is not installed.
 
@@ -103,5 +107,50 @@ print(approved[0].human_identity, approved[0].stage.irreversible, approved[0].st
         $out[0].Trim() | Should -Be 'ok'
         $out[1].Trim() | Should -Be "$((Test-AstroAudit -Context $ctx -Runbook $book -RunId 'run/7').Count) $($result.audit_head)"
         $out[2].Trim() | Should -Be 'alice True True'
+    }
+}
+
+Describe 'Child runbook jobs read the same way as the Python CLI' -Skip:(-not $script:Python) {
+    It 'maps every job answer to the same outcome as automation_job_status' {
+        # The same answers, read by both tools. A stage started by one tool is
+        # resumed by the other through the job URL saved in the ledger, so
+        # the two must agree on what each answer means.
+        $cases = @(
+            @(200, '{"properties":{"status":"Completed"}}'), @(200, '{"properties":{"status":"Failed","exception":"boom"}}'),
+            @(200, '{"properties":{"status":"Stopped"}}'), @(200, '{"properties":{"status":"Suspended"}}'), @(200, '{"properties":{"status":"Failed, waiting for resources"}}'),
+            @(200, '{"properties":{"status":"Blocked"}}'), @(200, '{"properties":{"status":"Disconnected"}}'),
+            @(200, '{"properties":{"status":"Running"}}'), @(200, '{"properties":{"status":"New"}}'),
+            @(200, '{"Properties":{"Status":"completed"}}'), @(200, '{"properties":{}}'), @(200, 'not json'),
+            @(404, ''), @(500, '')
+        )
+        $file = Join-Path $TestDrive 'cases.json'
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $cases -Depth 3 -Compress))
+        $code = @'
+import json, sys
+from astromech.operations import automation_job_status
+cases = json.load(open(sys.argv[1], encoding="utf-8"))
+print(json.dumps([automation_job_status(code, body).progress.value for code, body in cases]))
+'@
+        $python = (Invoke-Python $code @($file)) | ConvertFrom-Json
+        $ours = InModuleScope Astromech.Automation -Parameters @{ cases = $cases } {
+            param($cases)
+            foreach ($case in $cases) { (Get-AstroJobState $case[0] $case[1]).State }
+        }
+        @($ours) | Should -Be @($python)
+    }
+
+    It 'saves the job URL under the same ledger prefix as the Python CLI' {
+        $code = @'
+from astromech.operations import ARM_OPERATION, is_automation_job_url
+url = ("https://management.azure.com/subscriptions/1/resourceGroups/g/providers/"
+       "Microsoft.Automation/automationAccounts/a/jobs/0b1c?api-version=2024-10-23")
+print(ARM_OPERATION + "|" + str(is_automation_job_url(url)))
+'@
+        $python = Invoke-Python $code
+        InModuleScope Astromech.Automation -Parameters @{ python = $python } {
+            param($python)
+            $url = 'https://management.azure.com/subscriptions/1/resourceGroups/g/providers/Microsoft.Automation/automationAccounts/a/jobs/0b1c?api-version=2024-10-23'
+            "$script:AstroArmOperation|$(if (Test-AstroJobUrl $url) { 'True' } else { 'False' })" | Should -BeExactly $python.Trim()
+        }
     }
 }

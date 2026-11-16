@@ -10,7 +10,7 @@ It comes in two forms that share one storage layout:
 | --- | --- | --- |
 | Language | Python 3.11+ | PowerShell 7.4+ |
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
-| Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks |
+| Stages are | Python classes, scripts (`ScriptStage`), or Automation runbooks of any type (`AutomationRunbookStage`) | PowerShell script blocks, scripts (`New-AstroScriptStage`), or Automation runbooks of any type (`New-AstroRunbookStage`) |
 
 Each tool can read the other's runs, so you can, for example, check a
 PowerShell run's audit trail with the Python code.
@@ -53,6 +53,7 @@ PowerShell run's audit trail with the Python code.
 | Tool | For | Override the path with |
 | --- | --- | --- |
 | `pwsh` (PowerShell 7) | `ScriptStage(..., shell="pwsh")` | `ASTROMECH_SHELL_PWSH` |
+| `powershell` (Windows PowerShell 5.1, Windows only) | `ScriptStage(..., shell="powershell")` | `ASTROMECH_SHELL_POWERSHELL` |
 | `bash` | `ScriptStage(..., shell="bash")` | `ASTROMECH_SHELL_BASH` |
 | `dotnet` (.NET 10 SDK) | single-file C#, `shell="dotnet"` | `ASTROMECH_SHELL_DOTNET` |
 | `az` (Azure CLI) | scripts that call Azure | (found on PATH) |
@@ -281,7 +282,7 @@ runbook = Runbook("tag-group", [
 | Argument | What it does | Default |
 | --- | --- | --- |
 | `script` | The `.py`, `.ps1`, `.sh` or `.cs` file. Relative paths start from the folder of the module that creates the stage | required |
-| `shell` | `python`, `pwsh`, `bash` or `dotnet` | required |
+| `shell` | `python`, `pwsh`, `powershell` (Windows PowerShell 5.1), `bash` or `dotnet` | required |
 | `args` | Fixed arguments, as a list of strings | none |
 | `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_input("name", default)`). Give both or neither | none |
 | `busy_check` | A read-only script that prints `busy` or `idle` on its last line: is the resource mid-change? A run that finds the stage started but not finished waits while it says `busy`, and never runs the script twice | none |
@@ -306,6 +307,61 @@ How a script stage behaves:
 - **With a check**, a re-run that finds the state already there does nothing,
   and a script that exits 0 without reaching it fails. **Without a check**, the
   stage runs at most once.
+
+### Automation runbooks as stages (`AutomationRunbookStage`)
+
+A stage can be a runbook in an Azure Automation account, of any type
+Automation runs: PowerShell 7.x or 5.1, Python 3, PowerShell Workflow or
+graphical. The stage starts it as its own Automation job and waits for the job
+to end:
+
+```python
+from astromech.automation_jobs import AutomationRunbookStage
+
+runbook = Runbook("rotate-key", [
+    (Stage("rotate", Reversibility.IRREVERSIBLE, gated=True),
+     AutomationRunbookStage("Rotate-Key-PS51", account_id=ACCOUNT,
+                            parameters={"Vault": from_input("vault")})),
+])
+```
+
+| Argument | What it does | Default |
+| --- | --- | --- |
+| `runbook` | The child runbook's name in the account | required |
+| `account_id` | The Automation account's resource id (`/subscriptions/.../providers/Microsoft.Automation/automationAccounts/<name>`) | `ASTROMECH_AUTOMATION_ACCOUNT_ID` |
+| `parameters` | The child's parameters: text (numbers and bools are sent as text), or a function of the stage context such as `from_input("name")` | none |
+| `run_on` | A Hybrid Runbook Worker group to run the job on | in Azure |
+| `check`, `want` | A function that reports the state once the job has ended, and the state to reach. Give both or neither | none |
+| `credential` | The Azure sign-in (a `TokenCredential`, or a function returning one) | the managed identity |
+
+How it keeps the guarantees:
+
+- **The job is started at most once per attempt.** The stage picks the job's
+  name (a GUID) and saves it in the ledger before it asks Azure to create the
+  job. A run that dies part way finds the name and asks Azure about that job.
+  It never creates a second one.
+- **Long jobs.** While the job runs, the Runner reads its status every
+  `operation_poll`. When `operation_wait` is used up, the run ends `paused` and
+  the job keeps running. Running the same run id again waits for the same job.
+- **How it ends.** `Completed`: the check (if any) has the last word.
+  `Failed` or `Stopped`: the stage fails, with the job's exception.
+  `Suspended`, `Blocked` or `Disconnected`: the run stops for a person (exit 3).
+  Resume or stop the job in the account, then run the same run id again.
+- **A refused create** (no such runbook, a bad parameter, no permission) fails
+  the stage as "safe to re-run": no job exists.
+- **When it cannot be told whether the create landed** (a server error, a
+  lost answer), the name stays saved. A reversible stage creates the job under
+  that same name on the next run if Azure has none. An irreversible one stops
+  for a person (exit 3) and is not started again by itself.
+- **The next stage never overlaps the job.** Even if the check already shows
+  the desired state, the stage waits for the job to end.
+
+The identity needs to create and read jobs in the account; the built-in
+Automation Job Operator role covers both. The child runbook's own code lives in
+the Automation account and is not part of the version pin; the runbook file
+that names it and its parameters is. Python runbooks read positional arguments
+(`sys.argv`), not named parameters. The sample is
+[samples/cli/child_runbook](../samples/cli/child_runbook/runbook.py).
 
 ### Version pin and repin
 
@@ -606,10 +662,13 @@ layer Automation lacks.
 automation/
   Astromech.Automation/
     Astromech.Automation.psd1   manifest: PowerShell 7.4+, Core edition, no module dependencies
-    Astromech.Automation.psm1   loads Private/ then Public/, exports the 12 commands
+    Astromech.Automation.psm1   loads Private/ then Public/, exports the 15 commands
     Public/
       Context.ps1               New-AstroContext, Initialize-AstroStorage
-      Runbook.ps1               New-AstroStage, New-AstroRunbook, Invoke-AstroRunbook, Stop-AstroStage
+      Runbook.ps1               New-AstroStage, New-AstroRunbook, Invoke-AstroRunbook, Stop-AstroStage,
+                                Save-AstroOperation
+      ChildRunbook.ps1          New-AstroRunbookStage: another runbook, of any type, as a stage
+      ScriptStage.ps1           New-AstroScriptStage: a Python, PowerShell, Bash or C# script as a stage
       Operate.ps1               Approve-AstroStage, Approve-AstroRepin, Reset-AstroStage,
                                 Get-AstroRunStatus, Get-AstroAudit, Test-AstroAudit
     Private/                    the safety machinery
@@ -781,6 +840,70 @@ settled, and it must only read. The request is never sent twice in any of
 these cases. The URL stays in the ledger; it is not written to the job log or
 the audit trail.
 
+**Stages in other languages.** A stage's own blocks are PowerShell 7, but a
+stage can run code in any language Azure Automation runs, in one of two ways:
+
+| | `New-AstroRunbookStage` | `New-AstroScriptStage` |
+| --- | --- | --- |
+| Runs | A runbook in the Automation account, as its own job | A script file, as a process |
+| Languages | Any runbook type: PowerShell 7.x or 5.1, Python 3, PowerShell Workflow, graphical | Python, PowerShell 7, Windows PowerShell 5.1, Bash, C# |
+| Where | In Azure, or on a Hybrid Worker group (`-RunOn`) | A Hybrid Worker (or your own machine) with the interpreter installed |
+| CLI twin | `AutomationRunbookStage` | `ScriptStage` |
+
+```powershell
+# A Python 3 runbook, started as its own job, gated and irreversible.
+New-AstroRunbookStage -Id 'rotate' -Gated -Irreversible -Runbook 'Rotate-Key-Py' `
+    -AutomationAccountId $accountId -MaxMinutes 60
+
+# A Python script on the Hybrid Worker this job runs on.
+New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
+    -Script 'scripts/set_key.py' -Arguments 'setting' `
+    -Check 'scripts/get_key.py' -Want { $args[0].Inputs['value'] }
+```
+
+`New-AstroRunbookStage` takes `-Id`, the policy switches, `-Observe`,
+`-Desired` and `-MaxMinutes` as `New-AstroStage` does (it builds its own
+`-Act`), plus:
+
+| Parameter | Meaning |
+| --- | --- |
+| `-Runbook` | The child runbook's name |
+| `-AutomationAccountId` | The account's resource id. Default: `ASTROMECH_AUTOMATION_ACCOUNT_ID` |
+| `-Parameters` | The child's parameters: text, a number, `$true`/`$false`, or a script block given the stage context (`{ $args[0].Inputs['vault'] }`). Sent as text |
+| `-RunOn` | A Hybrid Worker group for the child job. Default: in Azure |
+| `-ResourceManagerHost` | Only for a sovereign cloud |
+
+It names the job (a GUID) and saves the name in the ledger before it creates
+the job, so the job is started at most once per attempt. The job then runs on
+its own:
+
+| The child job | What happens |
+| --- | --- |
+| Still running at the stage's `-MaxMinutes` | The job ends `paused`. The child keeps running; the next job (same run id) waits for the same child job, so the parent's three-hour limit never cuts the wait short |
+| `Completed` | `-Observe` (if given) has the last word, as for every stage |
+| `Failed` or `Stopped` | The stage fails, with the job's exception. Azure stops a child in a cloud sandbox at three hours; run a longer child on a Hybrid Worker group, which has no such limit |
+| `Suspended`, `Blocked` or `Disconnected` | `indeterminate`: resume or stop it in the account, then run the same run id |
+| Azure refused to create it | The stage fails as "safe to run again": no job exists |
+| Not known whether the create landed | The name stays saved. A reversible stage creates the job under that name next time if Azure has none; an irreversible one waits for a person |
+
+The managed identity needs to create and read jobs in the account; the
+built-in Automation Job Operator role covers both. The child's name, account,
+`-RunOn` and parameters are part of the pin. The child runbook's own code lives
+in the account and is not. Python runbooks read positional arguments
+(`sys.argv`), not named parameters.
+
+`New-AstroScriptStage` follows the CLI's `ScriptStage` rules exactly: exit 0
+means done; a missing interpreter or an edited script means nothing ran
+("safe to run again"); a script past `-TimeoutSeconds` (default: the stage's
+`-MaxMinutes`) is stopped and its outcome is unknown; inputs arrive as
+`ASTROMECH_INPUT_<NAME>` environment variables; output streams to the job log
+with secret-looking strings masked. `-Check` and `-Want` work like `check` and
+`want`, and `-BusyCheck` like `busy_check`. Each file is pinned with the
+runbook and hashed again right before it runs. `-Shell` is `python`, `pwsh`,
+`powershell`, `bash` or `dotnet`; set `ASTROMECH_SHELL_<NAME>` to an absolute
+path to pin an interpreter down. A cloud sandbox job cannot use it: it gets
+only the runbook file, and has no Python, Bash or .NET.
+
 **Failing on purpose.** By default an error thrown in `-Act` means "outcome
 unknown", so an irreversible stage waits for a person. When you know better,
 say so:
@@ -828,6 +951,8 @@ An approver accepts the change for one run with `Approve-AstroRepin`.
 | `New-AstroContext` | everyone | Says where the state lives and how to sign in |
 | `Initialize-AstroStorage` | setup | Creates the tables and the audit container (not the retention policy). `-ApprovalsOnly` for the approver |
 | `New-AstroStage`, `New-AstroRunbook` | author | Declare stages and bundle them |
+| `New-AstroRunbookStage` | author | Declares a stage that runs another runbook, of any type, as its own job |
+| `New-AstroScriptStage` | author | Declares a stage that runs a Python, PowerShell, Bash or C# script |
 | `Invoke-AstroRunbook` | author | Runs or resumes a run |
 | `Stop-AstroStage` | author | Inside `-Act`: "nothing started" or "definitely refused" |
 | `Save-AstroOperation` | author | Inside `-Act`: saves the URL of a request Azure accepted, so a later job can ask how it went |
@@ -977,9 +1102,12 @@ inputs, stages and exact commands. Run the CLI samples from the repo root.
 | [script_pwsh](../samples/cli/script_pwsh/runbook.py) | Same, as scripts | PowerShell 7 | `pwsh` |
 | [script_csharp](../samples/cli/script_csharp/runbook.py) | Same, as scripts | single-file C# | .NET 10 SDK |
 | [script_bash_az](../samples/cli/script_bash_az/runbook.py) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az` on a personal account |
+| [child_runbook](../samples/cli/child_runbook/runbook.py) | Runs a Python 3 and a PowerShell 5.1 runbook, each as its own Automation job | Automation runbooks | an Automation account with the two children published |
 | [cosmos_failover_python](../samples/cli/cosmos_failover_python/runbook.py), [_pwsh](../samples/cli/cosmos_failover_pwsh/runbook.py), [_bash_az](../samples/cli/cosmos_failover_bash_az/runbook.py) | Planned failover of a Cosmos DB account's write region | Python, PowerShell or Bash, with the Azure CLI | `az` on a personal account |
 | [Hello.ps1](../samples/automation/hello/Hello.ps1) | Sets a value in a local JSON file | Astromech.Automation | nothing extra; runs on Azurite too |
 | [Script-Stages.ps1](../samples/automation/script-stages/Script-Stages.ps1) | Same, with each stage a script file | Astromech.Automation | a Hybrid Worker or your own machine |
+| [Script-Languages.ps1](../samples/automation/script-languages/Script-Languages.ps1) | Same, running the CLI samples' Python, PowerShell or C# scripts | Astromech.Automation | a Hybrid Worker or your own machine, with the interpreter |
+| [Child-Runbook.ps1](../samples/automation/child-runbook/Child-Runbook.ps1) | Runs a Python 3 and a PowerShell 5.1 runbook, each as its own job | Astromech.Automation | the two children published in the Automation account |
 | [Tag-ResourceGroup.ps1](../samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
 | [Cosmos-Failover.ps1](../samples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region. Saves Azure's operation URL so a later job can keep waiting | Astromech.Automation | Azure Automation, Az.Accounts |
 | [Bicep](../samples/bicep/README.md), [ARM JSON](../samples/arm/README.md), [Terraform](../samples/terraform/README.md) ([guide](../samples/deployment-script/README.md)) | The Bash Cosmos failover, run in an Azure deploymentScript. Bicep, ARM JSON and Terraform versions, with a pipeline that shows the log live | Bicep, ARM JSON or Terraform, plus Bash | an Azure subscription and a user-assigned managed identity |

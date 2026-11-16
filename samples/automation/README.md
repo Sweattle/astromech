@@ -10,6 +10,8 @@ that runs inside Azure Automation. They are the same runbooks as the
 | --- | --- | --- | --- |
 | [hello](#hello) | Sets a value in a local JSON file | Yes | nothing extra |
 | [script-stages](#script-stages) | Same as hello, with each stage a script file | **No.** Hybrid Worker or your own machine | the `scripts` folder on disk |
+| [script-languages](#script-languages) | Same as hello, running the CLI samples' Python, PowerShell or C# scripts | **No.** Hybrid Worker or your own machine | the interpreter, and the scripts on disk |
+| [child-runbook](#child-runbook) | Runs a Python 3 and a PowerShell 5.1 runbook, each as its own job | Yes | the two child runbooks published in the account |
 | [tag-resource-group](#tag-resource-group) | Tags an Azure resource group | Yes | Az.Resources |
 | [cosmos-failover](#cosmos-failover) | Moves a Cosmos DB account's write region | Yes | Az.Accounts |
 
@@ -24,9 +26,13 @@ that runs inside Azure Automation. They are the same runbooks as the
 | A long wait | One stage waits up to an hour | Split into a quick "start" stage and a read-only "wait" stage, because a cloud job is stopped at 3 hours |
 | Script files | Beside the runbook | Only on a Hybrid Worker. A cloud job gets the runbook file and nothing else |
 
-**Need Python, C# or Bash stages?** Run the runbook on a Hybrid Runbook
-Worker that has them installed. [script-stages](#script-stages) shows how a
-stage runs another program.
+**Need stages in another language?** Two ways:
+
+- [child-runbook](#child-runbook): publish the code as a runbook of its own
+  type (Python 3, PowerShell 5.1, and so on) and start it with
+  `New-AstroRunbookStage`. Works in a cloud sandbox.
+- [script-languages](#script-languages): run a script file with
+  `New-AstroScriptStage`, on a Hybrid Runbook Worker that has the interpreter.
 
 ## How every sample runs
 
@@ -215,3 +221,50 @@ Contributor role). The stages call Azure Resource Manager with
    writes in `Region` and is healthy.
 
 To fail back, start a new run (a new `RunId`) with the old region as `Region`.
+
+## script-languages
+
+[Script-Languages.ps1](script-languages/Script-Languages.ps1) does the same job
+as hello, with each stage a script run by `New-AstroScriptStage`. It runs the
+CLI samples' own script files, so a script written for the CLI runs here
+unchanged.
+
+| Parameter | Meaning |
+| --- | --- |
+| `Language` | `python`, `pwsh`, `powershell` (the PowerShell scripts, run by Windows PowerShell 5.1) or `csharp`. Default `python` |
+| `Value` | The value `apply` sets. Default `on` |
+| `Path` | The JSON file to write. Default: the job's temp folder |
+| `ScriptRoot` | Where the scripts are. Default: the CLI sample's `scripts` folder in this repo |
+
+It needs the interpreter and the scripts on disk, so it runs on a Hybrid
+Runbook Worker or your own machine. A cloud sandbox can't start processes.
+
+```powershell
+./samples/automation/script-languages/Script-Languages.ps1 -RunId py-1 -Language python -UseAzurite
+```
+
+## child-runbook
+
+[Child-Runbook.ps1](child-runbook/Child-Runbook.ps1) is a PowerShell 7.4
+runbook whose stages are two other runbooks, each started as its own job with
+`New-AstroRunbookStage`:
+
+| Stage | Child runbook | Type |
+| --- | --- | --- |
+| `python-child` | `Astro-Child-Py` ([astro_child.py](child-runbook/children/astro_child.py)) | Python 3.10 |
+| `ps51-child` (gated, irreversible) | `Astro-Child-PS51` ([Astro-Child-PS51.ps1](child-runbook/children/Astro-Child-PS51.ps1)) | PowerShell 5.1 |
+
+To try it:
+
+1. Publish the two children in your Automation account, with those names and
+   types.
+2. Give the parent's managed identity the Automation Job Operator role on the
+   account, so it can create and read jobs.
+3. Start the parent with `RunId`, `StorageAccount` and `AutomationAccountId`
+   (the account's resource id). It runs the Python child, then stops at the
+   gate.
+4. Approve `ps51-child`, then start the parent again with the same run id.
+
+`RunOn` sends both children to a Hybrid Worker group. A child still running at
+its stage's `-MaxMinutes` keeps running: the parent job ends `paused`, and the
+next one waits for the same child job.

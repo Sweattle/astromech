@@ -1,4 +1,4 @@
-"""Run a script as a stage: Python, PowerShell, Bash or C#.
+"""Run a script as a stage: Python, PowerShell 7, Windows PowerShell 5.1, Bash or C#.
 
 `ScriptStage` is a ready-made stage handler, so a runbook can be a list of
 scripts instead of Python classes:
@@ -61,7 +61,8 @@ What the Runner and the stage do between them:
   be read as a command.
 
 Interpreters. `shell` is one of ``python`` (the Python running Astromech),
-``pwsh`` (PowerShell 7), ``bash`` and ``dotnet`` (a single-file C# program,
+``pwsh`` (PowerShell 7), ``powershell`` (Windows PowerShell 5.1, on Windows
+only), ``bash`` and ``dotnet`` (a single-file C# program,
 ``dotnet run --file app.cs``; needs the .NET 10 SDK). Each is found on PATH,
 or, to pin one down, set ``ASTROMECH_SHELL_<NAME>`` (``ASTROMECH_SHELL_BASH``)
 to an absolute path. On Windows, ``bash`` prefers Git for Windows' bash over
@@ -95,7 +96,7 @@ from .operations import PreIssuanceFailure, ProviderTerminalFailure
 from .runner import StageContext, StageOutput, format_duration
 from .versioning import file_digest
 
-SHELLS = ("python", "pwsh", "bash", "dotnet")
+SHELLS = ("python", "pwsh", "powershell", "bash", "dotnet")
 
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 # After this many seconds with no output, say the script is still running.
@@ -152,7 +153,8 @@ class ScriptStage:
 
     Args:
         script: The script to run (a ``.py``, ``.ps1``, ``.sh`` or ``.cs`` file).
-        shell: ``python``, ``pwsh``, ``bash`` or ``dotnet``.
+        shell: ``python``, ``pwsh``, ``powershell`` (Windows PowerShell 5.1),
+            ``bash`` or ``dotnet``.
         args: Fixed arguments, passed as they are.
         check: A script that prints the current state as its last line.
         busy_check: A script that prints ``busy`` or ``idle`` as its last line:
@@ -468,7 +470,8 @@ def _argv(shell: str, interpreter: str, script: Path, args: Sequence[str]) -> li
     path = str(script)
     if shell == "python":
         return [interpreter, "-u", path, *args]
-    if shell == "pwsh":
+    if shell in ("pwsh", "powershell"):
+        # The same switches work for PowerShell 7 and Windows PowerShell 5.1.
         return [interpreter, "-NoLogo", "-NoProfile", "-NonInteractive",
                 "-File", path, *args]
     if shell == "bash":

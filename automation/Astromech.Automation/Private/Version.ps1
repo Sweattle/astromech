@@ -52,6 +52,15 @@ function Get-AstroRunbookVersion {
         if ($null -ne $stage.Busy) {
             $code = Get-AstroTextHash ($code + "`n--`n" + (Get-AstroBlockText $stage.Busy))
         }
+        # A ready-made stage (New-AstroRunbookStage, New-AstroScriptStage)
+        # keeps what it was told in Spec: the child runbook and its
+        # parameters, or the script, its arguments and the hash of each file.
+        # Its Act block is module code, so without this an edit to those
+        # values would not change the fingerprint. Added only when present,
+        # like Busy, so existing runbooks keep their fingerprints.
+        if ($stage.PSObject.Properties['Spec'] -and $stage.Spec) {
+            $code = Get-AstroTextHash ($code + "`n--spec--`n" + [string]$stage.Spec)
+        }
         $stages.Add(@($stage.Id, $stage.Reversibility, [bool]$stage.Gated, $code))
     }
     $sources['(declaration)'] = Get-AstroSha256 (ConvertTo-AstroJson @{ runbook_id = $Runbook.Id; stages = $stages })

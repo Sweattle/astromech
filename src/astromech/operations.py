@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import urllib.parse
 from dataclasses import dataclass
 from enum import Enum, unique
 from typing import Callable, Protocol
@@ -54,6 +56,8 @@ class Progress(Enum):
     RUNNING = "running"      # Azure is still working on it
     SUCCEEDED = "succeeded"  # Azure says it finished
     FAILED = "failed"        # Azure says it failed or was cancelled
+    STUCK = "stuck"          # will not finish by itself: a person must act
+                             # (an Automation job that is Suspended, say)
     UNKNOWN = "unknown"      # could not find out (no answer, or no way to ask)
 
 
@@ -114,6 +118,86 @@ def arm_operation_status(status_code: int, body: str | None) -> OperationStatus:
     return OperationStatus(Progress.UNKNOWN, f"HTTP {status_code}")
 
 
+# An Automation job, as Resource Manager names it. `AutomationRunbookStage`
+# saves the URL of the child job it starts, and a job answers in its own way
+# (see `automation_job_status`), so it is told apart by its shape.
+# Astromech.Automation's $script:AstroJobPath is the twin.
+JOB_PATH = re.compile(
+    r"^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Automation/"
+    r"automationAccounts/[^/]+/jobs/[^/]+$", re.IGNORECASE)
+
+
+def is_automation_job_url(url: str) -> bool:
+    """True when a saved URL is an Automation job rather than an async operation."""
+    try:
+        return JOB_PATH.match(urllib.parse.urlsplit(url).path) is not None
+    except ValueError:
+        return False
+
+
+# Job statuses that will not change without a person, as the Automation Job
+# REST API lists them.
+_JOB_STUCK = ("suspended", "blocked", "disconnected")
+
+
+def automation_job_status(status_code: int, body: str | None) -> OperationStatus:
+    """Read Azure's answer to a GET of an Automation job.
+
+    * ``Completed`` is SUCCEEDED.
+    * ``Failed`` and ``Stopped`` are FAILED (Failed carries the job's exception).
+    * ``Suspended``, ``Blocked`` and ``Disconnected`` are STUCK: the job will
+      not finish by itself, a person must resume or stop it.
+    * Any other status (New, Activating, Running, Resuming, Suspending,
+      Stopping, Removing) is RUNNING.
+
+    As for any operation, an answer that is not clear is UNKNOWN, never a
+    guess. 404 means Azure has no job by that name: it was never created, or
+    it is older than Automation keeps jobs. (Astromech.Automation's
+    Get-AstroJobState is the twin.)
+    """
+    if status_code in (404, 410):
+        return OperationStatus(
+            Progress.UNKNOWN,
+            f"Azure has no such Automation job (HTTP {status_code}): it was never "
+            "created, or it is older than Automation keeps jobs")
+    if status_code != 200:
+        return OperationStatus(Progress.UNKNOWN, f"HTTP {status_code}")
+    try:
+        parsed = json.loads(body) if body and body.strip() else None
+    except ValueError:
+        return OperationStatus(Progress.UNKNOWN, "the answer was not JSON")
+    status: object = None
+    exception: object = None
+    if isinstance(parsed, dict):
+        lowered = {str(k).lower(): v for k, v in parsed.items()}
+        props = lowered.get("properties")
+        if isinstance(props, dict):
+            inner = {str(k).lower(): v for k, v in props.items()}
+            status, exception = inner.get("status"), inner.get("exception")
+    if not isinstance(status, str) or not status.strip():
+        return OperationStatus(Progress.UNKNOWN, "the job has no status")
+    word = status.strip()
+    lower = word.lower()
+    if lower == "completed":
+        return OperationStatus(Progress.SUCCEEDED)
+    # "Failed, waiting for resources" (the fair share limit, three times) is
+    # a failure too, so "Failed" and any "Failed, ..." status are one.
+    if lower == "failed" or lower.startswith("failed,"):
+        why = f"child job Failed: {exception}" if exception else "child job Failed"
+        # Keep the reason short: it goes into the ledger and the summary line.
+        if len(why) > 500:
+            why = why[:500] + " ...[cut]"
+        return OperationStatus(Progress.FAILED, why)
+    if lower == "stopped":
+        return OperationStatus(Progress.FAILED, "child job was Stopped")
+    if lower in _JOB_STUCK:
+        return OperationStatus(
+            Progress.STUCK,
+            f"child job is {word}; it will not finish by itself. Resume or stop it "
+            "in the Automation account, then run the same run_id again")
+    return OperationStatus(Progress.RUNNING, f"child job is {word}")
+
+
 def _arm_error(status: str, error: object) -> str:
     """Azure's reason for a failed operation, as short text."""
     if isinstance(error, dict):
@@ -133,11 +217,17 @@ class OperationWatch:
     `busy` says whether the resource is mid-change: True, False, or None for
     "cannot tell". `pause` waits one polling interval and returns False once
     the time allowed for waiting is used up.
+
+    `act_only_starts` is True for a stage whose `act` only STARTS the work
+    and saves its URL (`AutomationRunbookStage`): `act` returning then says
+    nothing about how the work went, so the saved URL's own answer is waited
+    for before the check is asked, and no answer is not taken as success.
     """
 
     poll: Callable[[str], OperationStatus] | None
     busy: Callable[[], bool | None]
     pause: Callable[[], bool]
+    act_only_starts: bool = False
 
 
 class StillRunning(Exception):
@@ -535,14 +625,18 @@ def _resume(
     # flaky token resume must never mask a done operation. An UNVERIFIABLE op
     # (desired_state=None) has no objective to observe, so it always goes to the token.
     current = observe()
-    if desired_state is not None and current == desired_state:
+    url = saved_operation_url(record.lro_token)
+    # Except for a stage whose act only starts the work (a child Automation
+    # job): its job is waited for first, so the next stage never overlaps it.
+    # `_wait_for_azure` asks the check once the job has ended.
+    starts_only = watch is not None and watch.act_only_starts and url is not None
+    if desired_state is not None and current == desired_state and not starts_only:
         return _complete_or_fail(
             ledger, record, current, fencing_token=fencing_token
         )
 
     # Not yet at desired: re-attach to an in-flight operation via its persisted token --
     # never re-issue.
-    url = saved_operation_url(record.lro_token)
     if record.lro_token is not None and url is None:
         # An SDK poller's own token (or a "finished" marker): the poller knows
         # how to wait.
@@ -578,8 +672,9 @@ def _resume(
 
 # What one look at Azure found. "settled" is the busy check saying the resource
 # is not changing; unlike "succeeded" it says nothing about how the change went.
-_RUNNING, _SUCCEEDED, _FAILED, _SETTLED, _UNKNOWN = (
-    "running", "succeeded", "failed", "settled", "unknown")
+# "stuck" is work that will not finish without a person (a Suspended job).
+_RUNNING, _SUCCEEDED, _FAILED, _STUCK, _SETTLED, _UNKNOWN = (
+    "running", "succeeded", "failed", "stuck", "settled", "unknown")
 
 
 def _look(url: str | None, watch: OperationWatch | None) -> tuple[str, str | None]:
@@ -596,6 +691,8 @@ def _look(url: str | None, watch: OperationWatch | None) -> tuple[str, str | Non
             return _SUCCEEDED, status.detail
         if status.progress is Progress.FAILED:
             return _FAILED, status.detail
+        if status.progress is Progress.STUCK:
+            return _STUCK, status.detail
         detail = status.detail  # no clear answer: fall through to the busy check
     # 2. The busy check only knows about the resource, not about our request,
     #    but it can still tell "mid-change" from "nothing is happening".
@@ -632,9 +729,14 @@ def _wait_for_azure(
     def complete() -> LedgerRecord:
         return _complete_or_fail(ledger, record, observe(), fencing_token=fencing_token)
 
+    starts_only = watch is not None and watch.act_only_starts
+
     # The stage's own code just returned and the world is already as desired:
     # done, without troubling Azure. (On a resume the caller has already looked.)
-    if act_returned and desired_state is not None and observe() == desired_state:
+    # Not for a stage whose act only starts the work: its job is still
+    # running, and the next stage must not begin until it has ended.
+    if (act_returned and not starts_only and desired_state is not None
+            and observe() == desired_state):
         return _complete_or_fail(
             ledger, record, desired_state, fencing_token=fencing_token)
 
@@ -656,6 +758,14 @@ def _wait_for_azure(
             record, fencing_token=fencing_token,
             post_condition=f"operation-failed: {detail or 'Azure reported a failure'}",
         )
+    if what == _STUCK:
+        # Work that waits for a person (a Suspended job). It is neither
+        # running nor finished, so the stage stays IN_PROGRESS with the
+        # reason saved, and nothing is started again: once a person resumes
+        # or stops it, the same run_id picks it up from here.
+        return _note_error(
+            ledger, record, fencing_token=fencing_token,
+            error=detail or "the operation is waiting for a person")
     if what == _SUCCEEDED:
         # Azure says done. The stage's check still has the last word: if it
         # does not show the desired state, the stage is marked failed.
@@ -664,7 +774,16 @@ def _wait_for_azure(
         # No verdict from Azure, but the stage's own code returned without
         # error on this run, which has always counted as "it did its work".
         # The check decides, exactly as for a stage that saved no URL.
-        return complete()
+        # A stage whose act only STARTS the work is different: its act
+        # returning says nothing about how the work went. Without a verdict
+        # it stays IN_PROGRESS with the reason saved, and the same run_id
+        # asks again next time.
+        if not starts_only:
+            return complete()
+        return _note_error(
+            ledger, record, fencing_token=fencing_token,
+            error=("the child job was started but how it is going could not be "
+                   "read" + (f": {detail}" if detail else "")))
     if what == _SETTLED:
         # An earlier run died, and the resource is not changing now. Look once
         # more: the change may have landed between the first look and this one.
@@ -692,6 +811,17 @@ def _wait_for_azure(
         return _invoke(  # reversible: simply try again
             ledger, record, fencing_token=fencing_token,
             desired_state=desired_state, observe=observe, begin=begin, watch=watch,
+        )
+    if url is not None and is_automation_job_url(url):
+        # A child job's name is saved BEFORE the job is created, so a saved
+        # name alone does not prove the job exists. Either way it is never
+        # created a second time by itself.
+        return _note_error(
+            ledger, record, fencing_token=fencing_token,
+            error=(
+                "a child job was asked for (its name is saved) but Azure could "
+                "not say how it went" + (f": {detail}" if detail else "")
+            ),
         )
     if url is not None:
         return _note_error(

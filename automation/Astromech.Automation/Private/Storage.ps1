@@ -82,14 +82,42 @@ function Read-AstroOperation {
         $answer = & $Context.OperationReader $Url
         return @{ StatusCode = [int]$answer.StatusCode; Content = [string]$answer.Content }
     }
+    try { return Send-AstroArmRequest $Context 'GET' $Url }
+    catch {
+        # Keep the wording the rest of the module (and its tests) expect for
+        # a URL that is not Resource Manager's.
+        if ((Get-AstroErrorKind $_) -eq 'NotArm') { throw "the saved operation URL is $($_.Exception.Message); it was not asked" }
+        throw
+    }
+}
+
+function Send-AstroArmRequest {
+    # Send one request to Azure Resource Manager, signed with the managed
+    # identity. Returns @{ StatusCode; Content }. Like Send-AstroRequest it
+    # never throws on an HTTP status: the caller decides what 404 or 409 means.
+    #
+    # Used by New-AstroRunbookStage to create and read Automation jobs.
+    #
+    # Tests put a script block in the context's ArmClient: it is given the
+    # method, the URL and the JSON body (or $null) and returns the same shape.
+    param($Context, [ValidateSet('GET', 'PUT')][string]$Method, [string]$Url, [string]$Body)
+    if ($Context.ArmClient) {
+        $answer = & $Context.ArmClient $Method $Url $Body
+        return @{ StatusCode = [int]$answer.StatusCode; Content = [string]$answer.Content }
+    }
+    # The request carries the managed identity's token, so it may only ever go
+    # to Resource Manager itself, whatever a ledger row or a stage says.
     $uri = [uri]$Url
     if ($uri.Scheme -ne 'https' -or $uri.Host -notin $script:AstroArmHosts) {
-        throw "the saved operation URL is not an Azure Resource Manager address ($($uri.Host)); it was not asked"
+        throw (New-AstroException 'NotArm' "not an Azure Resource Manager address ($($uri.Host))")
     }
     # A token for Resource Manager itself (same cloud as the URL).
     $token = Get-AstroBearerToken $Context -Resource "https://$($uri.Host)/"
-    $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uri)
+    $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method), $uri)
     [void]$request.Headers.TryAddWithoutValidation('Authorization', "Bearer $token")
+    if ($null -ne $Body -and $Method -eq 'PUT') {
+        $request.Content = [System.Net.Http.StringContent]::new($Body, [System.Text.Encoding]::UTF8, 'application/json')
+    }
     $response = $script:AstroHttp.Send($request)
     return @{
         StatusCode = [int]$response.StatusCode

@@ -28,6 +28,8 @@ Export-ModuleMember -Function @(
     'New-AstroContext'
     'Initialize-AstroStorage'
     'New-AstroStage'
+    'New-AstroRunbookStage'
+    'New-AstroScriptStage'
     'New-AstroRunbook'
     'Invoke-AstroRunbook'
     'Stop-AstroStage'

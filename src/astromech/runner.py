@@ -75,6 +75,7 @@ from .operations import (
     PreIssuanceFailure,
     ProviderTerminalFailure,
     StillRunning,
+    is_automation_job_url,
     run_operation,
     saved_operation_url,
 )
@@ -132,6 +133,12 @@ def _cannot_save(url: str) -> None:
     raise RuntimeError("save_operation only works while the Runner runs the stage")
 
 
+def _nothing_saved() -> str | None:
+    # The default for a StageContext built outside the Runner: no ledger, so
+    # nothing was ever saved.
+    return None
+
+
 @dataclass(frozen=True)
 class StageContext:
     """What a stage handler is told about the step it is running."""
@@ -145,6 +152,7 @@ class StageContext:
     _guard: Callable[[], None]
     _record: Callable[[StageOutput], None] = field(default=_ignore_output, repr=False)
     _save: Callable[[str], None] = field(default=_cannot_save, repr=False)
+    _saved: Callable[[], str | None] = field(default=_nothing_saved, repr=False)
 
     def ensure_lease(self) -> None:
         """Raise `LeaseLostError` if this worker no longer holds the lease.
@@ -192,6 +200,17 @@ class StageContext:
                 "save_operation needs the https URL from the Azure-AsyncOperation "
                 "or Location header")
         self._save(text)
+
+    def saved_operation(self) -> str | None:
+        """The URL this stage saved with `save_operation` on an earlier try of
+        the same attempt, or None.
+
+        A reversible stage is tried again when how its earlier try went could
+        not be found out. A stage whose `act` starts something Azure keeps
+        (an Automation job, say) uses this to reconnect to it, instead of
+        starting a second one. The value is read fresh from the ledger.
+        """
+        return self._saved()
 
 
 class StageHandler(Protocol):
@@ -1044,11 +1063,18 @@ class Runner:
             self._ledger.record_lro_token(
                 record, fencing_token=token, lro_token=f"{ARM_OPERATION}{url}")
 
+        def saved() -> str | None:
+            # Behind ctx.saved_operation: the URL on this stage's ledger
+            # record right now, if it is one save_operation wrote.
+            stored = self._ledger.lookup(run.runbook_id, run.run_id, stage,
+                                         run.resource_id)
+            return saved_operation_url(stored.lro_token) if stored is not None else None
+
         ctx = StageContext(
             runbook_id=run.runbook_id, run_id=run.run_id,
             resource_id=run.resource_id, stage=stage, inputs=run.inputs,
             fencing_token=token, _guard=keeper.ensure_held,
-            _record=reported.append, _save=save,
+            _record=reported.append, _save=save, _saved=saved,
         )
 
         def observe() -> str:
@@ -1106,6 +1132,9 @@ class Runner:
         watch = OperationWatch(
             poll=poll if isinstance(handler, PollsOperation) else None,
             busy=busy, pause=pause,
+            # A handler whose act only starts the work it saves a URL for
+            # (AutomationRunbookStage) says so with this attribute.
+            act_only_starts=bool(getattr(handler, "act_only_starts", False)),
         )
 
         keeper.ensure_held()
@@ -1253,10 +1282,26 @@ def _unknown_outcome(
             "there is no handle to re-attach to; an operator must check the "
             "resource, then reopen the ledger record"
         )
+    saved = saved_operation_url(record.lro_token) if record is not None else None
     if (
         record is not None
         and record.state is OperationState.IN_PROGRESS
-        and saved_operation_url(record.lro_token) is not None
+        and saved is not None
+        and is_automation_job_url(saved)
+        and stage.irreversible
+    ):
+        # An irreversible child runbook stage whose job could not be read (or
+        # is waiting for a person). The job is never started a second time.
+        return (
+            f"irreversible child job could not be settled{cause}. It will not be "
+            "started again. Look at the job in the Automation account; once it "
+            "has finished, re-run the same run_id. If Azure has no such job, an "
+            "operator must check the resource, then reopen the ledger record"
+        )
+    if (
+        record is not None
+        and record.state is OperationState.IN_PROGRESS
+        and saved is not None
         and stage.irreversible
     ):
         # The saved URL proves Azure accepted the request, but nothing could
