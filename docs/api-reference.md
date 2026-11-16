@@ -58,7 +58,8 @@ Every result with a run carries `runbook_version` (`state`: `ok`, `unpinned`,
 a run prints the runbook's version.
 
 Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look, 4 busy,
-5 runbook changed since the run began, 64
+5 runbook changed since the run began, 6 paused (Azure is still working on a
+step; run the same run id again to keep waiting), 64
 bad request (unknown runbook, run or stage; missing settings; a reused run id with
 other inputs). An unexpected error (sign-in, network) reports 3 with the reason, not
 a traceback.

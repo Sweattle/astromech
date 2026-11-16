@@ -332,7 +332,10 @@ folder per sample. [examples/cli/hello](examples/cli/hello/runbook.py) is a smal
 runbook to try the command line with, and `examples/cli/script_*` are the same
 idea written as scripts. The [CLI samples guide](examples/cli/README.md) walks
 through every sample, including the Cosmos DB failovers: what each one does, its
-inputs, its stages and how to run it. The
+inputs, its stages and how to run it.
+[cosmos_failover_deployment_script](examples/cli/cosmos_failover_deployment_script/README.md)
+runs the same failover inside an Azure deploymentScript, with Bicep, ARM JSON
+and Terraform versions and a pipeline that shows its log live. The
 [Automation samples guide](examples/automation/README.md) does the same for the
 Astromech.Automation versions of those runbooks.
 

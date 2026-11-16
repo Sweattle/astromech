@@ -46,7 +46,9 @@ plain steps too, so a crash after `act` returned is reconciled, never re-run.
 
 `RunResult.outcome.exit_code` is what a CLI should exit with: 0 succeeded,
 1 failed, 2 waiting for approval, 3 indeterminate / lease lost, 4 busy,
-5 the runbook changed since the run began.
+5 the runbook changed since the run began, 6 paused (Azure is still working on
+a step; run the same run id again to keep waiting). The CLI adds 64 for a bad
+request.
 
 ### Gates and approvals — `approvals.py`
 

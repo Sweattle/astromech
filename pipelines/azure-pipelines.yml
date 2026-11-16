@@ -23,8 +23,10 @@
 #
 # Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look,
 # 4 busy (another run holds the resource), 5 the runbook's code changed since
-# the run began, 64 bad request. Anything but 0 fails the step, which is what
-# you want for 1, 3, 4, 5 and 64.
+# the run began, 6 paused (Azure is still working on a step: run the same run
+# id again to keep waiting), 64 bad request. Anything but 0 fails the step,
+# which is what you want for 1, 3, 4, 5 and 64. A 6 fails it too: use "Rerun
+# failed jobs" (the same build, so the same run id) to carry on waiting.
 #
 # A run is pinned to the runbook code it began with. Here one pipeline run is
 # one Astromech run and checks out one commit, so 5 only shows up if you reuse

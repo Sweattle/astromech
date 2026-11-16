@@ -306,8 +306,8 @@ has the setup steps.
 | Exit 2 | Waiting for approval | Run `astromech approve`, then `run` again |
 | Exit 3 | Outcome unknown: a stage started and never reported back | Check the real system. If nothing changed, `astromech reopen --stage <stage> --reason "..." --confirm-irreversible`, then run again |
 | Exit 4 | Another run holds the resource | Wait, then try again |
-| Exit 6 | Paused: Azure is still working on a step. Nothing is wrong | Run the same run id again; it carries on waiting |
 | Exit 5 | The runbook's code or scripts changed since the run began | Put the old code back, or have an approver run `astromech repin` |
+| Exit 6 | Paused: Azure is still working on a step. Nothing is wrong | Run the same run id again; it carries on waiting |
 | `set the run input group=<...>` | An input is missing | Add the `--input` it names |
 | `az is not on PATH` | The Azure CLI isn't installed or found | Install `az` and run `az login` |
 | `Astromech will not run az work on this account` | az is signed in to a work or blocked account | Sign az in to a personal account (see [the az account guard](#the-az-account-guard)), then run again |

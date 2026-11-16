@@ -1180,7 +1180,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
         prog="astromech",
         description="Run Astromech runbooks. Exit codes: 0 done, 1 failed, "
                     "2 waiting for approval, 3 needs a look, 4 busy, "
-                    "5 runbook changed since the run began, 64 bad request.",
+                    "5 runbook changed since the run began, 6 paused (run the "
+                    "same run id again to keep waiting), 64 bad request.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

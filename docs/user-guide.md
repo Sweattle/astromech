@@ -995,6 +995,7 @@ inputs, stages and exact commands. Run the CLI samples from the repo root.
 | [Script-Stages.ps1](../examples/automation/script-stages/Script-Stages.ps1) | Same, with each stage a script file | Astromech.Automation | a Hybrid Worker or your own machine |
 | [Tag-ResourceGroup.ps1](../examples/automation/tag-resource-group/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
 | [Cosmos-Failover.ps1](../examples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region. Saves Azure's operation URL so a later job can keep waiting | Astromech.Automation | Azure Automation, Az.Accounts |
+| [cosmos_failover_deployment_script](../examples/cli/cosmos_failover_deployment_script/README.md) | The Bash Cosmos failover, run in an Azure deploymentScript. Bicep, ARM JSON and Terraform versions, with a pipeline that shows the log live | Bicep, ARM JSON or Terraform, plus Bash | an Azure subscription and a user-assigned managed identity |
 | [Sample pipeline](../pipelines/azure-pipelines.yml) | Runs to the gate, waits on an ADO approval, approves, runs again | Azure DevOps YAML | see [section 7](#7-run-it-from-azure-devops) |
 
 The az samples (`script_bash_az` and the Cosmos failovers) act on real Azure and
