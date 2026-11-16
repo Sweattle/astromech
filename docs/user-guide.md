@@ -24,11 +24,11 @@ PowerShell run's audit trail with the Python code.
   - [4. CLI reference](#4-cli-reference)
   - [5. Use the Azure CLI safely: the az guard](#5-use-the-azure-cli-safely-the-az-guard)
   - [6. Choose an audit store](#6-choose-an-audit-store)
-  - [7. Run it from Azure DevOps](#7-run-it-from-azure-devops)
+  - [7. Call it from a pipeline or any other tool](#7-call-it-from-a-pipeline-or-any-other-tool)
   - [8. Troubleshooting](#8-troubleshooting)
 - [Part 2: Astromech.Automation](#part-2-astromechautomation)
   - [Built for the Automation sandbox](#built-for-the-automation-sandbox)
-  - [1. How the module is laid out](#1-how-the-module-is-laid-out)
+  - [1. Install](#1-install-1)
   - [2. Try it on Azurite](#2-try-it-on-azurite)
   - [3. Write a runbook](#3-write-a-runbook-1)
   - [4. Commands](#4-commands)
@@ -412,10 +412,10 @@ Command-specific options:
 
 | Option | Command | Meaning |
 | --- | --- | --- |
-| `--resource` | `run` | What the run acts on. One lease per resource |
+| `--resource` (or `ASTROMECH_RESOURCE`) | `run` | What the run acts on. One lease per resource |
 | `--input KEY=VALUE` | `run` | A run input; repeat for more |
 | `--inputs-file` | `run` | A JSON object of string inputs |
-| `--started-by` | `run` | Who asked for the run. Default `BUILD_REQUESTEDFOR`, then your user name |
+| `--started-by` | `run` | Who asked for the run. Default `BUILD_REQUESTEDFOR`, then your user name, then `astromech-cli` |
 | `--wait-ok` | `run` | Exit 0 instead of 2 when the run stops at a gate |
 | `--evidence` (or `--reference`) | `approve` | Where the approval is recorded: a URL or ticket id |
 | `--confirm-irreversible` | `reopen` | Required to reopen an irreversible stage |
@@ -574,9 +574,35 @@ If an audit write fails, the run stops with exit 3 and says so. On the next run
 of the same run id, the Runner writes any missing record (marked "recorded
 late") before it goes on. Nothing is acted on twice.
 
-## 7. Run it from Azure DevOps
+## 7. Call it from a pipeline or any other tool
 
-[samples/pipelines/azure-pipelines.yml](../samples/pipelines/azure-pipelines.yml) is a sample.
+Astromech is a command, so anything that can run a command can drive it:
+Azure DevOps, GitHub Actions, Jenkins, GitLab, a scheduler, an Azure
+deploymentScript, or a person at a terminal. Every caller follows the same
+loop:
+
+1. `astromech run` with a run id. Use your tool's id for one pipeline run
+   (`$(Build.BuildId)`, `github.run_id`), so a rerun resumes the same run.
+2. On exit **2**, wait for a person's approval in your tool, then
+   `astromech approve` as the **approver** identity, and run again.
+3. On exit **6**, run again with the same run id. Nothing is wrong.
+4. Any other code ends the pipeline.
+
+[Calling Astromech from any tool](calling-astromech.md) gives the full
+contract: inputs, the run id, how the approver is passed in, exit codes and
+results. These samples follow it:
+
+| Caller | Sample | Signs in with |
+| --- | --- | --- |
+| Azure DevOps | [azure-pipelines.yml](../samples/pipelines/azure-pipelines.yml) (below) | `--credential azure-pipelines` |
+| GitHub Actions | [astromech-cli.yml](../samples/github-actions/astromech-cli.yml) ([guide](../samples/github-actions/README.md)) | `--credential github-actions` |
+| Azure deploymentScript (Bicep, ARM JSON or Terraform) | [Cosmos DB failover](../samples/deployment-script/README.md) | the script's user-assigned managed identity |
+
+The GitHub Actions workflow works the same way as the Azure DevOps one below.
+Its approve job targets a GitHub environment with required reviewers, and the
+approver identity has a federated credential for that environment only.
+
+### The Azure DevOps sample
 
 How it works:
 
@@ -662,44 +688,25 @@ layer Automation lacks.
 | A job may not be able to read its own runbook file | Stage script blocks are hashed from memory for the pin; the file is hashed too when readable |
 | No warning before the 3-hour stop | The job stops between stages at 2h45m by default |
 
-## 1. How the module is laid out
+## 1. Install
 
-```
-automation/
-  Astromech.Automation/
-    Astromech.Automation.psd1   manifest: PowerShell 7.4+, Core edition, no module dependencies
-    Astromech.Automation.psm1   loads Private/ then Public/, exports the 15 commands
-    Public/
-      Context.ps1               New-AstroContext, Initialize-AstroStorage
-      Runbook.ps1               New-AstroStage, New-AstroRunbook, Invoke-AstroRunbook, Stop-AstroStage,
-                                Save-AstroOperation
-      ChildRunbook.ps1          New-AstroRunbookStage: another runbook, of any type, as a stage
-      ScriptStage.ps1           New-AstroScriptStage: a Python, PowerShell, Bash or C# script as a stage
-      Operate.ps1               Approve-AstroStage, Approve-AstroRepin, Reset-AstroStage,
-                                Get-AstroRunStatus, Get-AstroAudit, Test-AstroAudit
-    Private/                    the safety machinery
-      Storage.ps1               Table and Blob REST, managed identity sign-in, the in-memory store
-      Lease.ps1                 lease and fencing token, background heartbeat
-      Ledger.ps1                intended, in-progress, completed, failed
-      Runs.ps1                  run records, approvals, repins
-      Audit.ps1                 hash-chained audit, append blob or table
-      Version.ps1               runbook fingerprint for the pin
-      Runner.ps1                the stage loop, time budget, outcomes
-      Core.ps1                  shared helpers
-  tests/                        Pester: in memory, Python interop, Azurite, the samples
-samples/automation/            sample runbooks, one folder each
+**You need:** PowerShell 7.4 or later. The module needs no other module.
+Storage is reached over REST, and sign-in uses the Automation managed identity
+endpoint (`IDENTITY_ENDPOINT`). That endpoint only exists inside Azure, so on
+a laptop the module can never pick up your own Azure sign-in by accident.
+
+**In Azure Automation**, zip the `automation/Astromech.Automation` folder and
+upload the zip as a module to a Runtime Environment with PowerShell 7.4 or
+later. Runbooks then call `Import-Module Astromech.Automation`.
+
+**On your own machine**, import it from the repo:
+
+```powershell
+Import-Module ./automation/Astromech.Automation
+Get-Command -Module Astromech.Automation      # the 15 commands
 ```
 
-The module needs no other module. Storage is reached over REST, and sign-in
-uses the Automation managed identity endpoint (`IDENTITY_ENDPOINT`). That
-endpoint only exists inside Azure, so on a laptop the module can never pick up
-your own Azure sign-in by accident.
-
-**To use it in Azure Automation**, zip the `Astromech.Automation` folder and
-upload it to a Runtime Environment with PowerShell 7.4 or later. (There is no
-packaging script yet.)
-
-**To run the tests:**
+**To run the tests** (Pester):
 
 ```powershell
 Invoke-Pester -Path automation/tests
@@ -789,7 +796,7 @@ Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
 A full, commented copy is
 [samples/automation/tag-resource-group/Tag-ResourceGroup.ps1](../samples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
 
-**`New-AstroStage`**
+### `New-AstroStage`
 
 | Parameter | Meaning |
 | --- | --- |
@@ -797,6 +804,7 @@ A full, commented copy is
 | `-Act` | Does the work. Required |
 | `-Observe` | Reports the current state as text |
 | `-Desired` | The text `-Observe` should report when done: a script block or a string. Needs `-Observe` |
+| `-Busy` | Returns `$true` while the resource is mid-change. Read-only. See [slow Azure changes](#slow-azure-changes-in-automation) below |
 | `-Gated` | Needs an approval before it runs |
 | `-ReadOnly` | Changes nothing |
 | `-Irreversible` | Once started, never started again by itself |
@@ -811,8 +819,9 @@ Each script block gets one argument (`$args[0]`) with `RunbookId`, `RunId`,
 `ResourceId`, `StageId`, `Inputs`, `FencingToken`, and `EnsureLease()` to
 re-check the lease inside a long `-Act`.
 
-**Slow Azure changes: surviving a restart.** Some changes (a Cosmos DB
-failover) answer "202 Accepted" at once and then work for a long time. Don't
+### Slow Azure changes in Automation
+
+Some changes (a Cosmos DB failover) answer "202 Accepted" at once and then work for a long time. Don't
 wait inside `-Act`. Send the request, save Azure's operation URL, and return:
 
 ```powershell
@@ -846,7 +855,9 @@ settled, and it must only read. The request is never sent twice in any of
 these cases. The URL stays in the ledger; it is not written to the job log or
 the audit trail.
 
-**Stages in other languages.** A stage's own blocks are PowerShell 7, but a
+### Stages in other languages
+
+A stage's own blocks are PowerShell 7, but a
 stage can run code in any language Azure Automation runs, in one of two ways:
 
 | | `New-AstroRunbookStage` | `New-AstroScriptStage` |
@@ -869,7 +880,7 @@ New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
 
 `New-AstroRunbookStage` takes `-Id`, the policy switches, `-Observe`,
 `-Desired` and `-MaxMinutes` as `New-AstroStage` does (it builds its own
-`-Act`), plus:
+`-Act`, and `-MaxMinutes` defaults to 60 here), plus:
 
 | Parameter | Meaning |
 | --- | --- |
@@ -904,15 +915,19 @@ means done; a missing interpreter or an edited script means nothing ran
 `-MaxMinutes`) is stopped and its outcome is unknown; inputs arrive as
 `ASTROMECH_INPUT_<NAME>` environment variables; output streams to the job log
 with secret-looking strings masked. `-Check` and `-Want` work like `check` and
-`want`, and `-BusyCheck` like `busy_check`. Each file is pinned with the
+`want`, and `-BusyCheck` like `busy_check`. `-Arguments`, `-Environment` (a
+hashtable, not for secrets) and `-WorkingDirectory` match `args`, `env` and
+`cwd`. It takes the same policy switches and `-MaxMinutes` as
+`New-AstroStage`. Each file is pinned with the
 runbook and hashed again right before it runs. `-Shell` is `python`, `pwsh`,
 `powershell`, `bash` or `dotnet`; set `ASTROMECH_SHELL_<NAME>` to an absolute
 path to pin an interpreter down. A cloud sandbox job cannot use it: it gets
 only the runbook file, and has no Python, Bash or .NET.
 
-**Failing on purpose.** By default an error thrown in `-Act` means "outcome
-unknown", so an irreversible stage waits for a person. When you know better,
-say so:
+### Failing on purpose
+
+By default an error thrown in `-Act` means "outcome unknown", so an
+irreversible stage waits for a person. When you know better, say so:
 
 ```powershell
 Stop-AstroStage -NotStarted 'throttled, nothing was sent'      # next job tries again
@@ -921,12 +936,14 @@ Stop-AstroStage -Rejected 'the provider refused: name taken'   # stage fails, ru
 
 Only use `-NotStarted` when you are sure.
 
-**`New-AstroRunbook`** takes `-Name`, `-Stages`, and optionally `-Version` (your
+### `New-AstroRunbook` and `Invoke-AstroRunbook`
+
+`New-AstroRunbook` takes `-Name`, `-Stages`, and optionally `-Version` (your
 label), `-Path` (the runbook file; defaults to the calling script) and
 `-Sources` (extra files or folders to pin). Don't rename a runbook that has runs
 in flight: the name is part of every storage key.
 
-**`Invoke-AstroRunbook`**
+`Invoke-AstroRunbook` takes:
 
 | Parameter | Meaning | Default |
 | --- | --- | --- |
@@ -944,9 +961,11 @@ in flight: the name is part of every storage key.
 Each Automation job has a new job id, so the run id must be one you choose (a
 change number, the pipeline run id).
 
-**Version pin.** As in the CLI, a run is pinned to a fingerprint. It covers the
-stage declaration (ids, reversibility, gates and the text of each script block),
-the runbook file when readable, `-Sources`, the module version and the `-Version`
+### Version pin
+
+As in the CLI, a run is pinned to a fingerprint. It covers the stage
+declaration (ids, reversibility, gates and the text of each script block), the
+runbook file when readable, `-Sources`, the module version and the `-Version`
 label. A job that finds different code ends `runbook-changed` and does nothing.
 An approver accepts the change for one run with `Approve-AstroRepin`.
 
@@ -982,7 +1001,8 @@ New-AstroContext -InMemory                                     # tests
 `-ConnectionString` is also accepted, for local addresses only, so it can never
 point at a real storage account. Other options: `-StateTable`, `-ApprovalsTable`,
 `-AuditStore Blob|Table` (default `Blob`), `-AuditContainer`, `-AuditTable`,
-`-WorkloadIdentity`.
+`-WorkloadIdentity` (the name recorded in the audit trail) and `-PollSeconds`
+(how often to ask Azure about a slow change, default 30).
 
 ## 5. Gates, and who supplies the approver
 
@@ -1028,12 +1048,13 @@ outcome `paused` (code 6). The job ends Completed, nothing is half-done, and the
 message says how much time was used.
 
 **To continue, start a new job with the same run id.** Finished stages are
-skipped. (A scheduled resumer that does this for you is not built yet.)
+skipped. Whatever started the first job starts the next: the pipeline, a
+schedule, a webhook or a person in the portal.
 
 A job also ends `paused` **during** a stage when Azure is still working on a
 slow change the stage started and the stage's `-MaxMinutes` are used up. The
 operation URL is saved, so the next job carries on waiting (see
-[section 3](#3-write-a-runbook-1)).
+[slow Azure changes](#slow-azure-changes-in-automation)).
 
 Keep each stage well inside the limit. `-MaxMinutes` can be at most 170, and a
 stage whose `-MaxMinutes` is larger than the budget is refused up front, because
@@ -1121,11 +1142,10 @@ inputs, stages and exact commands. Run the CLI samples from the repo root.
 | [Tag-ResourceGroup.ps1](../samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) | Sets the `env` tag on a resource group, behind a gate | Astromech.Automation | Azure Automation, Az.Resources |
 | [Cosmos-Failover.ps1](../samples/automation/cosmos-failover/Cosmos-Failover.ps1) | Planned failover of a Cosmos DB account's write region. Saves Azure's operation URL so a later job can keep waiting | Astromech.Automation | Azure Automation, Az.Accounts |
 | [Bicep](../samples/bicep/README.md), [ARM JSON](../samples/arm/README.md), [Terraform](../samples/terraform/README.md) ([guide](../samples/deployment-script/README.md)) | The Bash Cosmos failover, run in an Azure deploymentScript. Bicep, ARM JSON and Terraform versions, with a pipeline that shows the log live | Bicep, ARM JSON or Terraform, plus Bash | an Azure subscription and a user-assigned managed identity |
-| [Sample pipelines](../samples/pipelines/README.md) | Run to the gate, wait on an ADO approval, approve, run again | Azure DevOps YAML | see [section 7](#7-run-it-from-azure-devops) |
+| [Sample pipelines](../samples/pipelines/README.md) | Run to the gate, wait on an ADO approval, approve, run again | Azure DevOps YAML | see [section 7](#7-call-it-from-a-pipeline-or-any-other-tool) |
 
-The az samples (`script_bash_az` and the Cosmos failovers) act on real Azure and
-have only been run against a stand-in `az`. The Automation samples have only
-been run in memory and on Azurite, with stand-ins for the Az commands. All of them use the az guard.
+The CLI samples that call `az` (`script_bash_az` and the Cosmos failovers) act
+on real Azure, so they turn on the [az guard](#5-use-the-azure-cli-safely-the-az-guard).
 
 ---
 
