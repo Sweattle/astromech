@@ -14,6 +14,7 @@ that runs inside Azure Automation. They are the same runbooks as the
 | [child-runbook](#child-runbook) | Runs a Python 3 and a PowerShell 5.1 runbook, each as its own job | Yes | the two child runbooks published in the account |
 | [tag-resource-group](#tag-resource-group) | Tags an Azure resource group | Yes | Az.Resources |
 | [cosmos-failover](#cosmos-failover) | Moves a Cosmos DB account's write region | Yes | Az.Accounts |
+| [approve-stage](approve-stage/Approve-Stage.ps1) | The approver's runbook: records who approved a gate, in its own Automation account | Yes | nothing extra |
 
 ## What is different from the CLI samples
 

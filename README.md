@@ -48,7 +48,7 @@ read the other's runs.
 | Product | Where it runs | Sample |
 | --- | --- | --- |
 | CLI | Your own machine, against the Azurite emulator | [samples/cli/hello](samples/cli/hello/runbook.py) |
-| CLI | Any CI agent: Azure DevOps, GitHub Actions, Jenkins | [Azure DevOps pipeline](samples/pipelines/azure-pipelines.yml) |
+| CLI | Any CI agent: Azure DevOps, GitHub Actions, Jenkins | [Azure DevOps pipeline](samples/pipelines/azure-pipelines.yml), [GitHub Actions workflow](samples/github-actions/astromech-cli.yml) |
 | CLI | An Azure deploymentScript, deployed with Bicep, ARM or Terraform | [Bicep](samples/bicep/README.md), [ARM](samples/arm/README.md), [Terraform](samples/terraform/README.md) |
 | Automation | An Azure Automation job, as a PowerShell 7 runbook | [samples/automation/tag-resource-group](samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) |
 
@@ -139,6 +139,8 @@ A pipeline acts on the exit code. Both products use the same codes.
   audit stores and Azure DevOps. Part 2 covers Astromech.Automation.
 - [Astromech.Automation](automation/README.md): the module's commands, outcomes
   and storage.
+- [Calling Astromech from any tool](docs/calling-astromech.md): the inputs,
+  how the approver gets passed in, the exit codes and the logs, for any CI.
 - [How the pieces fit together](docs/core-spine-components.md)
 - [API reference](docs/api-reference.md)
 

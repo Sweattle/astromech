@@ -1,0 +1,188 @@
+# Sample GitHub Actions workflow: run an Astromech CLI runbook, stop at its
+# approval gate, wait for a person on a GitHub environment, and carry on.
+#
+# Copy this file to .github/workflows/ and scripts/astromech-run.sh to
+# .github/scripts/ (or change the two paths below).
+#
+#   Job run      `astromech run` does every stage up to the first gate. Exit 2
+#                (waiting for approval) ends the job green, with
+#                outcome=waiting-for-approval as a job output.
+#   Job approve  Only runs when `run` stopped at a gate. It targets the
+#                `astromech-approvals` environment, whose required reviewers
+#                make it wait for a person. It reads who approved from
+#                GitHub's approvals API, records that with the APPROVER
+#                identity, then runs again with the RUNNER identity.
+#
+# Two identities, so a run cannot approve its own gate. Both are Entra app
+# registrations (or user-assigned identities) that sign in from GitHub by
+# workload identity federation, so there are no secrets anywhere.
+#   runner    ASTROMECH_RUNNER_CLIENT_ID    runs runbooks. Can read approvals,
+#                                           cannot write them.
+#   approver  ASTROMECH_APPROVER_CLIENT_ID  records approvals. Its ONLY
+#                                           federated credential trusts the
+#                                           `astromech-approvals` environment,
+#                                           so no job can sign in as it until
+#                                           a reviewer approves, whatever the
+#                                           YAML says.
+#
+# Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look,
+# 4 busy, 5 the runbook's code changed since the run began, 6 paused (Azure is
+# still working: the script runs the same run id again), 64 bad request.
+# docs/calling-astromech.md says what a caller does with each.
+#
+# The run id is github.run_id. "Re-run failed jobs" keeps it, so a rerun
+# resumes the same Astromech run instead of starting a new one.
+#
+# Before using it:
+#   - Two app registrations, each with federated credentials (issuer
+#     https://token.actions.githubusercontent.com, audience
+#     api://AzureADTokenExchange):
+#       runner:   repo:<owner>/<repo>:ref:refs/heads/main             (job run)
+#                 repo:<owner>/<repo>:environment:astromech-approvals (job approve)
+#       approver: repo:<owner>/<repo>:environment:astromech-approvals, and nothing else
+#   - Create the tables once (Astromech can't, with grants scoped to single
+#     tables), then grant each role on one table only
+#     (.../tableServices/default/tables/<name>):
+#       runner:   Storage Table Data Contributor on astromech,
+#                 Storage Table Data Reader on astromechapprovals
+#       approver: Storage Table Data Contributor on astromechapprovals,
+#                 Storage Table Data Reader on astromech
+#     Give BOTH Storage Blob Data Contributor on the audit container, which
+#     needs a time-based retention policy with protected append writes.
+#   - An environment named `astromech-approvals` with required reviewers.
+#     Turn on "Prevent self-review" and allow only the main branch.
+#   - Repository variables (Settings > Secrets and variables > Actions >
+#     Variables): AZURE_TENANT_ID, ASTROMECH_RUNNER_CLIENT_ID,
+#     ASTROMECH_APPROVER_CLIENT_ID, ASTROMECH_TABLE_ENDPOINT. None is a secret.
+#   - Point ASTROMECH_RUNBOOK at your runbook (package.module:name).
+
+name: Astromech CLI run
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource:
+        description: What the runbook acts on (one run at a time per resource)
+        default: demo
+      value:
+        description: Setting to apply
+        default: "on"
+
+# Each job asks for the permissions it needs; nothing else is granted.
+permissions: {}
+
+env:
+  ASTROMECH_RUNBOOK: samples.cli.hello:runbook     # package.module:name
+  ASTROMECH_TABLE_ENDPOINT: ${{ vars.ASTROMECH_TABLE_ENDPOINT }}
+  ASTROMECH_TABLE_NAME: astromech
+  ASTROMECH_APPROVALS_TABLE: astromechapprovals
+  ASTROMECH_AUDIT_STORE: blob                       # write-once audit trail
+  ASTROMECH_AUDIT_CONTAINER: astromech-audit
+  ASTROMECH_CREDENTIAL: github-actions              # sign in with GitHub's OIDC token
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ASTROMECH_RUN_ID: ${{ github.run_id }}            # one workflow run = one Astromech run
+  ASTROMECH_RESOURCE: ${{ inputs.resource }}
+  # A rerun must pass the same inputs, so keep them in one place.
+  RUN_INPUTS: --input value=${{ inputs.value }} --input path=${{ github.workspace }}/hello-world.json
+  ASTROMECH_PAUSE_RETRIES: "3"                      # tries on exit 6 before the job fails
+  ASTROMECH_PAUSE_SECONDS: "60"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write          # lets Astromech ask GitHub for an OIDC token
+    outputs:
+      outcome: ${{ steps.astromech.outputs.outcome }}
+      stage: ${{ steps.astromech.outputs.stage }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Astromech
+        run: python -m pip install .
+      - name: astromech run
+        id: astromech
+        env:
+          AZURE_CLIENT_ID: ${{ vars.ASTROMECH_RUNNER_CLIENT_ID }}   # runner identity
+          ASTROMECH_GATE_OK: "true"   # stopping at the gate is how this job is meant to end
+          STARTED_BY: ${{ github.triggering_actor }}
+        # $RUN_INPUTS is left unquoted on purpose: it holds several options.
+        run: >-
+          .github/scripts/astromech-run.sh "$RUNNER_TEMP/result-run.json"
+          $RUN_INPUTS --started-by "$STARTED_BY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: astromech-run
+          path: ${{ runner.temp }}/result-run.json
+          if-no-files-found: ignore
+
+  approve:
+    needs: run
+    if: needs.run.outputs.outcome == 'waiting-for-approval'
+    runs-on: ubuntu-latest
+    # The required reviewers on this environment make the job wait for a person.
+    environment: astromech-approvals
+    permissions:
+      contents: read
+      actions: read            # to read this run's approvals
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Astromech
+        run: python -m pip install .
+
+      - name: Record who approved
+        env:
+          AZURE_CLIENT_ID: ${{ vars.ASTROMECH_APPROVER_CLIENT_ID }}  # approver identity
+          GH_TOKEN: ${{ github.token }}
+          GATE_STAGE: ${{ needs.run.outputs.stage }}
+        # Astromech records whoever --by names, so the workflow looks the
+        # approver up itself, from this run's approval record. If it finds no
+        # one it fails: it never records a guess. On a rerun the approval is
+        # already there, and `astromech approve` says so and changes nothing.
+        run: |
+          set -euo pipefail
+          test -n "$GATE_STAGE" || { echo "::error::No gate stage came from the run job"; exit 1; }
+          approver="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals" \
+            --jq '[ .[] | select(.state == "approved")
+                        | select(any(.environments[]; .name == "astromech-approvals"))
+                        | .user.login ] | unique | join(", ")')"
+          test -n "$approver" || { echo "::error::Could not find who approved run ${GITHUB_RUN_ID}"; exit 1; }
+          astromech approve --stage "$GATE_STAGE" --by "$approver" \
+            --evidence "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - name: astromech run
+        env:
+          AZURE_CLIENT_ID: ${{ vars.ASTROMECH_RUNNER_CLIENT_ID }}   # back to the runner identity
+          STARTED_BY: ${{ github.triggering_actor }}
+        run: >-
+          .github/scripts/astromech-run.sh "$RUNNER_TEMP/result-approve.json"
+          $RUN_INPUTS --started-by "$STARTED_BY"
+
+      - name: astromech status
+        if: always()
+        env:
+          AZURE_CLIENT_ID: ${{ vars.ASTROMECH_RUNNER_CLIENT_ID }}
+        run: astromech status
+
+      - name: astromech audit
+        if: always()
+        env:
+          AZURE_CLIENT_ID: ${{ vars.ASTROMECH_RUNNER_CLIENT_ID }}
+        # Checks the hash chain and prints the head hash into this run's log,
+        # a copy kept outside the storage account.
+        run: astromech audit
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: astromech-approve
+          path: ${{ runner.temp }}/result-approve.json
+          if-no-files-found: ignore

@@ -436,7 +436,7 @@ once.
 | `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for an emulator) |
 | `--table-name` | `ASTROMECH_TABLE_NAME` | `astromech` |
 | `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
-| `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`) |
+| `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
 | `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
 | `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | the sign-in's client id, `managed-identity` or `connection-string` |
 | `--audit-store` | `ASTROMECH_AUDIT_STORE` | `table` (or `blob`, `file`) |
@@ -460,6 +460,12 @@ service connection by workload identity federation, with no secrets. That needs
 `AZURESUBSCRIPTION_SERVICE_CONNECTION_ID` (an `AzureCLI@2` task sets these) and
 `SYSTEM_ACCESSTOKEN`, which you must map yourself:
 `env: SYSTEM_ACCESSTOKEN: $(System.AccessToken)`.
+
+With `--credential github-actions` it signs in from a GitHub Actions job by
+workload identity federation, also with no secrets. That needs
+`AZURE_TENANT_ID` and `AZURE_CLIENT_ID` (the app whose federated credential
+trusts the repository), and `permissions: id-token: write` on the job. The
+[GitHub Actions samples](../samples/github-actions/README.md) show it.
 
 ### Exit codes
 
@@ -989,9 +995,9 @@ pipeline, for example:
    is `ASTROMECH_SUMMARY {...}` with `"outcome":"waiting-for-approval"`.
 3. The pipeline waits for a person to approve (in Azure DevOps, an environment
    approval).
-4. The pipeline calls `Approve-AstroStage` under a **separate approver
-   identity**, with the approver's name (`-By`) and a link to the approval
-   (`-Evidence`).
+4. The pipeline starts the **approver runbook**, which calls
+   `Approve-AstroStage` under a **separate approver identity**, with the
+   approver's name (`-By`) and a link to the approval (`-Evidence`).
 5. The pipeline starts a new job with the **same run id**. Finished stages are
    skipped and the gated stage runs.
 
@@ -1000,11 +1006,15 @@ table, so a run can never approve its own gate. Approvals are insert-only; the
 first for a stage stands. Astromech doesn't decide who may approve. The caller
 says who did and points at its evidence.
 
-> **Not built yet:** there is no sample pipeline for this flow. Note that
-> `Approve-AstroStage` signs in only through the managed identity endpoint, which
-> a Microsoft-hosted ADO agent doesn't have. How the approver step signs in from
-> the pipeline is part of that open work. Pass `-Runbook` (not just
-> `-RunbookId`) so the approval is checked against the runbook's gates.
+`Approve-AstroStage` signs in with a managed identity, so it runs as a
+runbook too: [Approve-Stage.ps1](../samples/automation/approve-stage/Approve-Stage.ps1),
+in a second Automation account whose managed identity is the only one that
+can write approvals. The pipeline's own identity only needs the right to start
+jobs in that account, and only after a person approves.
+[astromech-automation.yml](../samples/github-actions/astromech-automation.yml)
+runs this whole flow from GitHub Actions, and
+[Calling Astromech from any tool](calling-astromech.md) gives the contract for
+any other caller.
 
 ## 6. The 3-hour limit and the `paused` outcome
 

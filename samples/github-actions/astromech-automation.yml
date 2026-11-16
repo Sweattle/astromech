@@ -1,0 +1,206 @@
+# Sample GitHub Actions workflow: start an Astromech.Automation runbook job in
+# Azure Automation, stop at its approval gate, wait for a person on a GitHub
+# environment, and carry on.
+#
+# Copy this file to .github/workflows/ and scripts/Start-AstroJob.ps1 to
+# .github/scripts/ (or change the paths below).
+#
+#   Job start    Starts the runbook with the run id and waits for the job.
+#                Reads the ASTROMECH_SUMMARY line it ends with. A job that
+#                ends paused (6) is started again with the same run id.
+#                Waiting for approval (2) ends this job green.
+#   Job approve  Only runs when `start` stopped at a gate. It targets the
+#                `astromech-approvals` environment, whose required reviewers
+#                make it wait for a person. It reads who approved from
+#                GitHub's approvals API, starts the APPROVER runbook to
+#                record it, then starts the runbook again with the same run id.
+#
+# Here GitHub never touches Astromech's storage. The Automation accounts'
+# managed identities do. GitHub only starts jobs, as one of two identities:
+#   starter           ASTROMECH_STARTER_CLIENT_ID   "Automation Job Operator" on
+#                                                   the MAIN Automation account,
+#                                                   which runs the runbooks.
+#   approval starter  ASTROMECH_APPROVER_CLIENT_ID  "Automation Job Operator" on
+#                                                   the APPROVER Automation
+#                                                   account only. Its only
+#                                                   federated credential trusts
+#                                                   the `astromech-approvals`
+#                                                   environment, so no job can
+#                                                   sign in as it until a
+#                                                   reviewer approves.
+# The approver account's managed identity is the only one that can write
+# approvals; the main account's can only read them. So a run can never approve
+# its own gate. samples/automation/approve-stage/Approve-Stage.ps1 says how to
+# grant each one.
+#
+# Exit codes: the same as the CLI (0 done, 1 failed, 2 waiting for approval,
+# 3 needs a look, 4 busy, 5 code changed, 6 paused). See
+# docs/calling-astromech.md.
+#
+# The run id is github.run_id. "Re-run failed jobs" keeps it, so a rerun
+# resumes the same Astromech run.
+#
+# Before using it:
+#   - Two Automation accounts in the same resource group, each with a
+#     PowerShell 7 Runtime Environment that has Astromech.Automation:
+#       main      your runbook (here samples/automation/hello/Hello.ps1,
+#                 imported as "Hello")
+#       approver  samples/automation/approve-stage/Approve-Stage.ps1,
+#                 imported as "Approve-Stage"
+#   - Two app registrations, each with federated credentials (issuer
+#     https://token.actions.githubusercontent.com, audience
+#     api://AzureADTokenExchange):
+#       starter:          repo:<owner>/<repo>:ref:refs/heads/main
+#                         repo:<owner>/<repo>:environment:astromech-approvals
+#       approval starter: repo:<owner>/<repo>:environment:astromech-approvals, and nothing else
+#   - An environment named `astromech-approvals` with required reviewers.
+#     Turn on "Prevent self-review" and allow only the main branch.
+#   - Repository variables: AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+#     ASTROMECH_STARTER_CLIENT_ID, ASTROMECH_APPROVER_CLIENT_ID,
+#     ASTROMECH_RESOURCE_GROUP, ASTROMECH_AUTOMATION_ACCOUNT,
+#     ASTROMECH_APPROVER_ACCOUNT, ASTROMECH_STORAGE_ACCOUNT. None is a secret.
+
+name: Astromech Automation run
+
+on:
+  workflow_dispatch:
+    inputs:
+      value:
+        description: Setting to apply
+        default: "on"
+
+permissions: {}
+
+env:
+  RUNBOOK: Hello                   # the Automation runbook's name in the main account
+  APPROVER_RUNBOOK: Approve-Stage  # the approver runbook's name in the approver account
+  RUN_ID: ${{ github.run_id }}     # one workflow run = one Astromech run
+  STARTED_BY: ${{ github.triggering_actor }}
+  VALUE: ${{ inputs.value }}
+  STORAGE_ACCOUNT: ${{ vars.ASTROMECH_STORAGE_ACCOUNT }}
+  PAUSE_RETRIES: "3"               # jobs to start on exit 6 before this job fails
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write              # for azure/login's OIDC sign-in
+    outputs:
+      outcome: ${{ steps.astromech.outputs.outcome }}
+      stage: ${{ steps.astromech.outputs.stage }}
+      runbookId: ${{ steps.astromech.outputs.runbookId }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ASTROMECH_STARTER_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          enable-AzPSSession: true
+      - name: Start the runbook job
+        id: astromech
+        uses: azure/powershell@v2
+        with:
+          azPSVersion: latest
+          # Inputs reach the script through env, never pasted into its text.
+          # The keys are the runbook's own parameters.
+          inlineScript: |
+            $parameters = @{
+              RunId          = $env:RUN_ID
+              StorageAccount = $env:STORAGE_ACCOUNT
+              StartedBy      = $env:STARTED_BY
+              Value          = $env:VALUE
+            } | ConvertTo-Json -Compress
+            & ./.github/scripts/Start-AstroJob.ps1 -Kind Run -GateOk `
+              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
+              -AutomationAccount '${{ vars.ASTROMECH_AUTOMATION_ACCOUNT }}' `
+              -Runbook $env:RUNBOOK -ParametersJson $parameters -PauseRetries $env:PAUSE_RETRIES
+            exit $LASTEXITCODE
+
+  approve:
+    needs: start
+    if: needs.start.outputs.outcome == 'waiting-for-approval'
+    runs-on: ubuntu-latest
+    # The required reviewers on this environment make the job wait for a person.
+    environment: astromech-approvals
+    permissions:
+      contents: read
+      actions: read                # to read this run's approvals
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find who approved
+        id: approver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Astromech records whoever -By names, so the workflow looks the
+        # approver up itself. If it finds no one it fails: it never records a guess.
+        run: |
+          set -euo pipefail
+          approver="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals" \
+            --jq '[ .[] | select(.state == "approved")
+                        | select(any(.environments[]; .name == "astromech-approvals"))
+                        | .user.login ] | unique | join(", ")')"
+          test -n "$approver" || { echo "::error::Could not find who approved run ${GITHUB_RUN_ID}"; exit 1; }
+          echo "by=$approver" >> "$GITHUB_OUTPUT"
+
+      # Sign in as the approval starter: allowed only in this environment.
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ASTROMECH_APPROVER_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          enable-AzPSSession: true
+      - name: Record the approval
+        uses: azure/powershell@v2
+        env:
+          APPROVED_BY: ${{ steps.approver.outputs.by }}
+          RUNBOOK_ID: ${{ needs.start.outputs.runbookId }}
+          GATE_STAGE: ${{ needs.start.outputs.stage }}
+          EVIDENCE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          azPSVersion: latest
+          # A rerun finds the approval already there; the runbook says so and
+          # changes nothing.
+          inlineScript: |
+            $parameters = @{
+              RunbookId      = $env:RUNBOOK_ID
+              RunId          = $env:RUN_ID
+              StageId        = $env:GATE_STAGE
+              By             = $env:APPROVED_BY
+              Evidence       = $env:EVIDENCE
+              StorageAccount = $env:STORAGE_ACCOUNT
+            } | ConvertTo-Json -Compress
+            & ./.github/scripts/Start-AstroJob.ps1 -Kind Approval `
+              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
+              -AutomationAccount '${{ vars.ASTROMECH_APPROVER_ACCOUNT }}' `
+              -Runbook $env:APPROVER_RUNBOOK -ParametersJson $parameters
+            exit $LASTEXITCODE
+
+      # Back to the starter, to start the next job of the same run.
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ASTROMECH_STARTER_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          enable-AzPSSession: true
+      - name: Start the runbook job again
+        uses: azure/powershell@v2
+        with:
+          azPSVersion: latest
+          # The same run id and inputs: finished stages are skipped and the
+          # gated stage runs.
+          inlineScript: |
+            $parameters = @{
+              RunId          = $env:RUN_ID
+              StorageAccount = $env:STORAGE_ACCOUNT
+              StartedBy      = $env:STARTED_BY
+              Value          = $env:VALUE
+            } | ConvertTo-Json -Compress
+            & ./.github/scripts/Start-AstroJob.ps1 -Kind Run `
+              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
+              -AutomationAccount '${{ vars.ASTROMECH_AUTOMATION_ACCOUNT }}' `
+              -Runbook $env:RUNBOOK -ParametersJson $parameters -PauseRetries $env:PAUSE_RETRIES
+            exit $LASTEXITCODE

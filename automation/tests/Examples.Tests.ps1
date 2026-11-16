@@ -171,6 +171,36 @@ Describe 'hello sample' {
     }
 }
 
+Describe 'approve-stage sample' {
+    It 'records the approval a waiting run needs, so the next job carries on' {
+        $ctx = New-TestContext
+        $file = Join-Path $TestDrive 'approve.json'
+        $params = @{ RunId = 'a1'; Value = 'on'; Path = $file; Context = $ctx }
+
+        # Job 1 of hello stops at its gate.
+        (Invoke-Sample 'hello/Hello.ps1' $params).Summary.outcome | Should -Be 'waiting-for-approval'
+
+        # The approver's runbook records the approval and says so in one JSON line.
+        $approve = Invoke-Sample 'approve-stage/Approve-Stage.ps1' @{
+            RunbookId = 'hello'; RunId = 'a1'; StageId = 'apply'; By = 'alice'; Evidence = 'CHG-1'; Context = $ctx
+        }
+        $approve.Error | Should -BeNullOrEmpty
+        $line = $approve.Lines | Where-Object { $_.StartsWith('ASTROMECH_APPROVAL ') } | Select-Object -Last 1
+        $result = $line.Substring('ASTROMECH_APPROVAL '.Length) | ConvertFrom-Json
+        $result.approved_by | Should -Be 'alice'
+        $result.created | Should -BeTrue
+
+        # A second approval changes nothing: the first one stands.
+        $again = Invoke-Sample 'approve-stage/Approve-Stage.ps1' @{
+            RunbookId = 'hello'; RunId = 'a1'; StageId = 'apply'; By = 'bob'; Context = $ctx
+        }
+        ($again.Lines | Where-Object { $_ -like '*already approved by alice*' }) | Should -Not -BeNullOrEmpty
+
+        # Job 2 of hello, same run id, carries on and finishes.
+        (Invoke-Sample 'hello/Hello.ps1' $params).Summary.outcome | Should -Be 'succeeded'
+    }
+}
+
 Describe 'script-stages sample' {
     It 'runs its script files, and pins them with the runbook' {
         $ctx = New-TestContext

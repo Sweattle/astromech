@@ -12,6 +12,8 @@ do, and the table points you to the folder that does it.
 | Change Azure with the Azure CLI, behind an approval gate | [cli/script_bash_az](cli/script_bash_az/runbook.py) (tags a resource group) |
 | Fail over a Cosmos DB account's write region | [cli/cosmos_failover_python](cli/cosmos_failover_python/runbook.py), [cli/cosmos_failover_pwsh](cli/cosmos_failover_pwsh/runbook.py), [cli/cosmos_failover_bash_az](cli/cosmos_failover_bash_az/runbook.py) |
 | Run a runbook from Azure DevOps, with a person approving the gate | [pipelines](pipelines/README.md) |
+| Run a runbook from GitHub Actions, CLI or Automation, with a person approving the gate | [github-actions](github-actions/README.md) |
+| Call Astromech from Jenkins, GitLab or any other tool | [Calling Astromech from any tool](../docs/calling-astromech.md) |
 | Run runbooks inside Azure Automation, in PowerShell 7 | [automation](automation/README.md) |
 | Deploy the Cosmos failover with **Bicep** | [bicep/cosmos-failover](bicep/README.md) |
 | Deploy the Cosmos failover with an **ARM JSON** template | [arm/cosmos-failover](arm/README.md) |
@@ -28,6 +30,7 @@ do, and the table points you to the folder that does it.
 | [terraform](terraform) | Terraform configurations (azapi provider) | [Terraform samples](terraform/README.md) |
 | [deployment-script](deployment-script) | What the Bicep, ARM and Terraform samples share: the script that runs in Azure, and the scripts that upload and deploy it | [deploymentScript guide](deployment-script/README.md) |
 | [pipelines](pipelines) | Azure DevOps pipelines | [Pipeline samples](pipelines/README.md) |
+| [github-actions](github-actions) | GitHub Actions workflows, for the CLI and for Automation | [GitHub Actions samples](github-actions/README.md) |
 
 The Bicep, ARM and Terraform samples are three versions of the same thing. Each
 one runs the [cli/cosmos_failover_bash_az](cli/cosmos_failover_bash_az/runbook.py)
