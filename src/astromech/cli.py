@@ -164,7 +164,11 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
     from azure.core.exceptions import HttpResponseError, ResourceExistsError
     from azure.data.tables import TableClient
 
-    from .identity import azure_pipelines_credential, managed_identity_credential
+    from .identity import (
+        azure_pipelines_credential,
+        github_actions_credential,
+        managed_identity_credential,
+    )
     from .tablestore import (
         AzureDataTablesBackend,
         AzureTableApprovalStore,
@@ -192,6 +196,12 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
             except ValueError as exc:
                 raise UsageError(str(exc)) from exc
             default_identity = environ.get("AZURESUBSCRIPTION_CLIENT_ID", "")
+        elif args.credential == "github-actions":
+            try:
+                credential = github_actions_credential(environ)
+            except ValueError as exc:
+                raise UsageError(str(exc)) from exc
+            default_identity = environ.get("AZURE_CLIENT_ID", "")
         else:
             credential = managed_identity_credential(client_id=args.client_id)
             default_identity = args.client_id or "managed-identity"
@@ -1126,7 +1136,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                         default=env("ASTROMECH_TABLE_CONNECTION_STRING"),
                         help="for a local emulator such as Azurite "
                              "[ASTROMECH_TABLE_CONNECTION_STRING]")
-    common.add_argument("--credential", choices=("managed-identity", "azure-pipelines"),
+    common.add_argument("--credential", choices=("managed-identity", "azure-pipelines",
+                                                       "github-actions"),
                         default=env("ASTROMECH_CREDENTIAL", "managed-identity"),
                         help="how to sign in to the table [ASTROMECH_CREDENTIAL]")
     common.add_argument("--client-id", default=env("ASTROMECH_CLIENT_ID"),

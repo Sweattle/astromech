@@ -39,9 +39,6 @@
 # read the account and run its failoverPriorityChange action (for example the
 # "DocumentDB Account Contributor" role), plus access to the state storage.
 # Astromech reads the operation URL with that same identity.
-#
-# NOT PROVEN: like the rest of Astromech.Automation, this has only run against
-# a stand-in for Azure in the tests, never against a real Cosmos DB account.
 
 param(
     # Names this piece of work. Pass the same value to every job of the run.

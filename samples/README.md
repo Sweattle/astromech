@@ -21,7 +21,7 @@ do, and the table points you to the folder that does it.
 
 | Folder | What's in it | Guide |
 | --- | --- | --- |
-| [cli](cli) | Runbooks for the **Astromech CLI** (Python): the `astromech` command, run from a pipeline or your own machine | [CLI samples guide](cli/README.md) |
+| [cli](cli) | Runbooks for the **Astromech CLI** (Python): the `astromech` command, run on your own machine or any CI agent | [CLI samples guide](cli/README.md) |
 | [automation](automation) | Runbooks for **Astromech.Automation** (PowerShell 7), which run inside Azure Automation | [Automation samples guide](automation/README.md) |
 | [bicep](bicep) | Bicep templates | [Bicep samples](bicep/README.md) |
 | [arm](arm) | ARM JSON templates | [ARM samples](arm/README.md) |

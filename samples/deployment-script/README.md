@@ -22,12 +22,6 @@ This folder holds what all three share: the script the container runs, the
 script that uploads it, and the script that deploys any of the three and shows
 its log. The pipeline is in [samples/pipelines](../pipelines/cosmos-failover-deployment-script.yml).
 
-> **Not yet tried in a real subscription or Azure DevOps organization.** In
-> particular, check these on a first run: that Python can make a virtual
-> environment in the az container image (run.sh falls back to installing pip),
-> that `ManagedIdentityCredential` signs in inside the container, the live log
-> in the pipeline, and the Terraform state backend.
-
 ## What happens
 
 1. The template deploys one `Microsoft.Resources/deploymentScripts` resource

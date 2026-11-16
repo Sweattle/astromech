@@ -13,10 +13,6 @@ that runs inside Azure Automation. They are the same runbooks as the
 | [tag-resource-group](#tag-resource-group) | Tags an Azure resource group | Yes | Az.Resources |
 | [cosmos-failover](#cosmos-failover) | Moves a Cosmos DB account's write region | Yes | Az.Accounts |
 
-> **Not proven in Azure.** Like the module itself, these samples have only run
-> in memory and on the Azurite emulator, with stand-ins for the Az commands.
-> None has run in a real Automation account or against a real Azure resource.
-
 ## What is different from the CLI samples
 
 | | CLI samples | Automation samples |

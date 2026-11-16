@@ -105,7 +105,7 @@ Some words you'll see below:
   matches what you want, the stage does nothing. That is why running the same
   run twice never makes the change twice.
 
-The exit codes are listed in the [main README](../../README.md#run-it-from-a-pipeline).
+The exit codes are listed in the [main README](../../README.md#exit-codes).
 
 ## hello
 

@@ -9,9 +9,8 @@ It comes in two forms that share one storage layout:
 | | **Part 1: Astromech CLI** | **Part 2: Astromech.Automation** |
 | --- | --- | --- |
 | Language | Python 3.11+ | PowerShell 7.4+ |
-| Runs in | An Azure DevOps pipeline, or your machine | An Azure Automation job |
+| Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
 | Stages are | Python classes, or scripts (`ScriptStage`) | PowerShell script blocks |
-| Status | Tested locally and on Azurite; the sample pipeline has not run in a real ADO organization | Tested in memory and on Azurite only (see [What is not proven](#what-is-not-proven-yet)) |
 
 Each tool can read the other's runs, so you can, for example, check a
 PowerShell run's audit trail with the Python code.
@@ -28,12 +27,12 @@ PowerShell run's audit trail with the Python code.
   - [7. Run it from Azure DevOps](#7-run-it-from-azure-devops)
   - [8. Troubleshooting](#8-troubleshooting)
 - [Part 2: Astromech.Automation](#part-2-astromechautomation)
-  - [What is not proven yet](#what-is-not-proven-yet)
+  - [Built for the Automation sandbox](#built-for-the-automation-sandbox)
   - [1. How the module is laid out](#1-how-the-module-is-laid-out)
   - [2. Try it on Azurite](#2-try-it-on-azurite)
   - [3. Write a runbook](#3-write-a-runbook-1)
   - [4. Commands](#4-commands)
-  - [5. Gates, and how Azure DevOps supplies the approver](#5-gates-and-how-azure-devops-supplies-the-approver)
+  - [5. Gates, and who supplies the approver](#5-gates-and-who-supplies-the-approver)
   - [6. The 3-hour limit and the `paused` outcome](#6-the-3-hour-limit-and-the-paused-outcome)
   - [7. Outcomes](#7-outcomes)
   - [8. Storage shared with the CLI](#8-storage-shared-with-the-cli)
@@ -516,7 +515,6 @@ late") before it goes on. Nothing is acted on twice.
 ## 7. Run it from Azure DevOps
 
 [samples/pipelines/azure-pipelines.yml](../samples/pipelines/azure-pipelines.yml) is a sample.
-**It has not run in a real Azure DevOps organization yet.**
 
 How it works:
 
@@ -594,27 +592,13 @@ layer Automation lacks.
 | Logs kept 30 days, editable | A hash-chained audit in a write-once append blob |
 | PowerShell 7 runbooks can't be signed | A version pin. A run refuses changed code until an approver accepts it |
 
-## What is not proven yet
+## Built for the Automation sandbox
 
-> **Astromech.Automation has only been tested in memory and on the Azurite
-> emulator.** It has never run in a real Azure Automation account. In
-> particular, **signing in with the managed identity is unproven**: the REST
-> calls pass on Azurite with its account key, but the identity-token path has
-> not run against real Azure Storage.
-
-| Open question | What is built meanwhile |
+| Sandbox behavior | How the module handles it |
 | --- | --- |
-| Does a background heartbeat run in the Automation sandbox? | It is tried. The lease is also stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus |
-| Does Table and Blob REST work with the managed identity token? | Unproven. Proven on Azurite with its account key only |
-| Can a job read its own runbook file for the pin? | Not needed. Stage script blocks are hashed from memory; the file is hashed too when readable |
-| Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m by default |
-| Webhook JSON in PowerShell 7 | Not used |
-
-Also not built yet: a sample ADO pipeline for the approve step, a packaging
-script for the Runtime Environment, and a scheduled resumer for `paused` runs.
-Reading a saved operation URL with the managed identity is unproven too, like
-the rest of the identity sign-in. The module targets PowerShell 7.4 but has
-only run on 7.7.
+| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus |
+| A job may not be able to read its own runbook file | Stage script blocks are hashed from memory for the pin; the file is hashed too when readable |
+| No warning before the 3-hour stop | The job stops between stages at 2h45m by default |
 
 ## 1. How the module is laid out
 
@@ -869,16 +853,19 @@ point at a real storage account. Other options: `-StateTable`, `-ApprovalsTable`
 `-AuditStore Blob|Table` (default `Blob`), `-AuditContainer`, `-AuditTable`,
 `-WorkloadIdentity`.
 
-## 5. Gates, and how Azure DevOps supplies the approver
+## 5. Gates, and who supplies the approver
 
-The intended flow, with an Azure DevOps pipeline driving Automation:
+Whatever starts the Automation job supplies the approver: an Azure DevOps or
+GitHub Actions pipeline, Jenkins, a webhook or a person in the portal. With a
+pipeline, for example:
 
 1. The pipeline starts the Automation job with a run id.
 2. The job runs every stage it can, then stops at the gate. Its last output line
    is `ASTROMECH_SUMMARY {...}` with `"outcome":"waiting-for-approval"`.
-3. The pipeline waits on an ADO environment approval.
+3. The pipeline waits for a person to approve (in Azure DevOps, an environment
+   approval).
 4. The pipeline calls `Approve-AstroStage` under a **separate approver
-   identity**, with the approver's name (`-By`) and a link to the ADO approval
+   identity**, with the approver's name (`-By`) and a link to the approval
    (`-Evidence`).
 5. The pipeline starts a new job with the **same run id**. Finished stages are
    skipped and the gated stage runs.

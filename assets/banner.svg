@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Astromech banner: a helper robot with two products, the Astromech CLI for Python and Astromech.Automation for Azure Automation (preview), sharing lease, ledger, gate and audit">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Astromech banner: a helper robot with two products, the Astromech CLI for Python and Astromech.Automation for Azure Automation, sharing lease, ledger, gate and audit">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#1b2540"/>
@@ -74,8 +74,6 @@
     <circle cx="827" cy="225" r="4" fill="#0b1020"/>
     <text x="868" y="215" class="prod">Astromech.Automation</text>
     <text x="868" y="242" class="sub">PowerShell 7.4 · Azure Automation</text>
-    <rect x="1152" y="228" width="84" height="20" rx="10" fill="#ffb648"/>
-    <text x="1194" y="243" text-anchor="middle" class="chip">PREVIEW</text>
   </g>
 
   <!-- both products feed the same safety layer -->

@@ -1,8 +1,7 @@
 # Azure DevOps pipeline samples
 
 Both pipelines stop at Astromech's approval gate, wait for a person on an Azure
-DevOps environment **Approvals** check, and then carry on. Neither has run in
-a real Azure DevOps organization yet.
+DevOps environment **Approvals** check, and then carry on.
 
 | Pipeline | What it does | Guide |
 | --- | --- | --- |

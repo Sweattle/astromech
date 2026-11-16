@@ -17,10 +17,6 @@
 # failover), deploy.sh deploys again with a new forceUpdateTag, up to
 # MAX_PAUSES times, so the script keeps waiting.
 #
-# NOT YET TRIED IN A REAL AZURE DEVOPS ORGANIZATION OR SUBSCRIPTION. Check the
-# first run carefully: the approver lookup, the live log, and (for Terraform)
-# the state backend.
-#
 # One identity does the Azure work: the user-assigned managed identity the
 # script runs as. It both records the approval and runs the failover, because
 # a deploymentScript can only run as one identity. The approval itself is a

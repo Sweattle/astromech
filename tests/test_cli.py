@@ -327,6 +327,17 @@ def test_pipeline_credential_names_what_is_missing() -> None:
     assert "AZURESUBSCRIPTION_CLIENT_ID" in out.getvalue()
 
 
+def test_github_credential_names_what_is_missing() -> None:
+    out = io.StringIO()
+    code = main(["status", "--runbook", RB, "--run-id", "1",
+                 "--table-endpoint", "https://acct.table.core.windows.net",
+                 "--credential", "github-actions"],
+                environ={"AZURE_TENANT_ID": "t"}, stdout=out)
+    assert code == EXIT_USAGE
+    assert "AZURE_CLIENT_ID" in out.getvalue()
+    assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" in out.getvalue()
+
+
 def test_json_lines_audit_sink_continues_sequences(tmp_path: Path) -> None:
     path = str(tmp_path / "audit.jsonl")
     clock = FakeClock()

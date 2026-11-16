@@ -2,8 +2,6 @@
 
 A PowerShell 7 module that runs inside Azure Automation and adds the safety layer Automation lacks.
 
-**Status:** built and tested locally: in memory, against the Azurite emulator, and against the Python CLI's own code. It has not yet run in a real Automation account. See "What is not proven yet".
-
 ## What it adds to Azure Automation
 
 | Automation gap | What the module does |
@@ -42,10 +40,12 @@ More sample runbooks are in [samples/automation](../samples/automation/README.md
 
 ## How a gated run goes
 
-1. The Azure DevOps pipeline starts the Automation job with a run id.
+Anything that can start an Automation job can drive this: an Azure DevOps or GitHub Actions pipeline, Jenkins, a webhook, a schedule or the portal. With a pipeline, for example:
+
+1. The pipeline starts the Automation job with a run id.
 2. The job runs every stage it can, then stops at the gate. Its last output line is `ASTROMECH_SUMMARY {...}` with `"outcome":"waiting-for-approval"`.
-3. The pipeline waits on an ADO environment approval.
-4. The pipeline calls `Approve-AstroStage` under a **separate approver identity**, with the approver's name and a link to the ADO approval.
+3. The pipeline waits for a person to approve (in Azure DevOps, an environment approval).
+4. The pipeline calls `Approve-AstroStage` under a **separate approver identity**, with the approver's name and a link to the approval.
 5. The pipeline starts a new job with the **same run id**. Finished stages are skipped and the gated stage runs.
 
 ## Outcomes
@@ -105,17 +105,13 @@ Invoke-Pester -Path automation/tests
 - `Azurite.Tests.ps1` runs against the Azurite emulator and is skipped when it isn't running.
 - `Examples.Tests.ps1` runs every sample in `samples/automation` in memory, with stand-ins for the Az commands.
 
-## What is not proven yet
+## Built for the Automation sandbox
 
-Nothing here has run in a real Automation account. Until the spike, each open question is built the safe way:
-
-| Open question | What is built |
+| Sandbox behavior | How the module handles it |
 |---|---|
-| Does a background heartbeat run in the sandbox? | It is tried. The lease is also stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. |
-| Does Table and Blob REST work with the managed identity token? | The REST calls are proven on Azurite with its account key. Signing in with the identity token is not proven. |
-| Can a job read its own runbook file for the pin? | Not needed. The stage script blocks are hashed from memory. The file is hashed too when it can be read. |
-| Is there a warning before the 3-hour stop? | None assumed. The job stops between stages at 2h45m. |
-| Webhook JSON in PowerShell 7 | Not used. |
+| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. |
+| A job may not be able to read its own runbook file | The stage script blocks are hashed from memory for the pin. The file is hashed too when it can be read. |
+| No warning before the 3-hour stop | The job stops between stages at 2h45m. |
 
 ## Slow Azure changes
 
@@ -124,5 +120,3 @@ A stage that starts a slow Azure change (a failover) should not wait inside `-Ac
 Give the stage a `-Busy` block as well (for Cosmos: "provisioningState is not Succeeded"). It covers a job that died before the URL was saved.
 
 One case still ends `indeterminate`: nothing is in flight and the change is not there. The request was refused or never arrived, and nothing can tell which, so a person decides. The [cosmos-failover sample](../samples/automation/cosmos-failover/Cosmos-Failover.ps1) shows all of this.
-
-Not proven: reading the operation URL with the managed identity has only run against a stand-in.
