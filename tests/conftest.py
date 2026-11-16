@@ -36,7 +36,9 @@ def az_account(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
                                "calls": 0}
 
     def fake_run(args, environ):  # type: ignore[no-untyped-def]
-        seen["calls"] = int(seen["calls"]) + 1  # type: ignore[arg-type]
+        calls = seen["calls"]
+        assert isinstance(calls, int)
+        seen["calls"] = calls + 1
         # Only `az account show` may reach here; anything else is a bug.
         assert list(args)[:2] == ["account", "show"], args
         if seen["fail"]:
