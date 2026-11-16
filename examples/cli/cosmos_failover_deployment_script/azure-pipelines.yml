@@ -1,0 +1,170 @@
+# Sample Azure DevOps pipeline: fail a Cosmos DB account over with the
+# Astromech CLI, run inside an Azure deploymentScript.
+#
+#   Stage Run      Deploys the deploymentScript (Bicep, ARM JSON or Terraform:
+#                  the `template` parameter). Astromech runs `preflight` and
+#                  stops at the approval gate on `failover`. deploy.sh prints
+#                  the script's log live while it runs.
+#   Stage Approve  Only runs when Run stopped at the gate. Its deployment job
+#                  targets an environment with an Approvals check, so it waits
+#                  for a person. It looks up who approved, then deploys again
+#                  with that person as the template's `approver` parameter and
+#                  a new forceUpdateTag. The script records the approval and
+#                  carries on from the gate: the run id is the same, and the
+#                  ledger in Azure Table Storage says what is already done.
+#
+# If Astromech reports "paused" (exit 6: Azure is still working on the
+# failover), deploy.sh deploys again with a new forceUpdateTag, up to
+# MAX_PAUSES times, so the script keeps waiting.
+#
+# NOT YET TRIED IN A REAL AZURE DEVOPS ORGANIZATION OR SUBSCRIPTION. Check the
+# first run carefully: the approver lookup, the live log, and (for Terraform)
+# the state backend.
+#
+# One identity does the Azure work: the user-assigned managed identity the
+# script runs as. It both records the approval and runs the failover, because
+# a deploymentScript can only run as one identity. The approval itself is a
+# person's: it comes from the Azure DevOps Approvals check, and the pipeline,
+# not the script, decides who that was. The pipeline's own service connection
+# only deploys the template and reads the logs.
+#
+# Before using it (the README in this folder has the full list):
+#   - Publish the bundle once: bash publish.sh <tenant> <account> <container>
+#   - Make the managed identity and give it its roles (README, "What the
+#     identity needs").
+#   - Make an Azure Resource Manager service connection that uses workload
+#     identity federation, named below as `serviceConnection`. Give it
+#     Contributor on the deploymentScript's resource group, Managed Identity
+#     Operator on the managed identity, and Storage Blob Data Reader on the
+#     container (to print the uploaded log). For Terraform, also Storage Blob
+#     Data Contributor on the state container.
+#   - Make an environment named `astromech-approvals` with an Approvals check.
+#   - Fill in the variables below. Nothing about your tenant or accounts is in
+#     this file: replace each <...>, or move them to a variable group.
+
+trigger: none
+
+parameters:
+  - name: template
+    displayName: Which version of the template to deploy
+    type: string
+    default: bicep
+    values: [bicep, json, terraform]
+  - name: targetRegion
+    displayName: Region to write in after the failover
+    type: string
+  - name: runId
+    displayName: Run id (leave empty for this build's id; reuse an old one to carry on that run)
+    type: string
+    default: ""
+
+variables:
+  serviceConnection: astromech-deploy-wif   # deploys the template
+  # Where things are. Every value is yours to fill in.
+  TENANT_ID: <tenant id>
+  SUBSCRIPTION_ID: <subscription id>
+  RESOURCE_GROUP: <resource group for the deploymentScript>
+  STORAGE_ACCOUNT: <storage account>
+  STORAGE_CONTAINER: <blob container for the bundle and logs>
+  COSMOS_RESOURCE_GROUP: <Cosmos DB account's resource group>
+  COSMOS_ACCOUNT: <Cosmos DB account name>
+  IDENTITY_NAME: <user-assigned managed identity name>
+  IDENTITY_RESOURCE_GROUP: <its resource group>
+  # Terraform only: the state lives in the same storage account.
+  TF_STATE_RESOURCE_GROUP: <storage account's resource group>
+  TF_STATE_CONTAINER: <blob container for Terraform state>
+  # The run.
+  TEMPLATE_KIND: ${{ parameters.template }}
+  TARGET_REGION: ${{ parameters.targetRegion }}
+  # A runtime expression: the runId parameter if given, else this build's id.
+  RUN_ID: $[ coalesce('${{ parameters.runId }}', variables['Build.BuildId']) ]
+  MAX_PAUSES: 4
+  TERRAFORM_VERSION: 1.9.8
+
+stages:
+  - stage: Run
+    jobs:
+      - job: deploy
+        pool:
+          vmImage: ubuntu-latest
+        # The script may wait an hour for Azure; allow more than that.
+        timeoutInMinutes: 180
+        steps:
+          - checkout: self
+          # Terraform, only when that version is chosen, and only if the
+          # agent doesn't have it already.
+          - ${{ if eq(parameters.template, 'terraform') }}:
+              - bash: |
+                  set -euo pipefail
+                  if command -v terraform >/dev/null; then terraform version; exit 0; fi
+                  curl -fsSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"
+                  sudo unzip -o -q /tmp/tf.zip -d /usr/local/bin
+                  terraform version
+                displayName: Install Terraform
+          - task: AzureCLI@2
+            name: failover            # output: failover.outcome
+            displayName: Deploy the failover script (stops at the approval gate)
+            inputs:
+              azureSubscription: $(serviceConnection)
+              scriptType: bash
+              scriptLocation: scriptPath
+              scriptPath: examples/cli/cosmos_failover_deployment_script/deploy.sh
+            env:
+              # A label in forceUpdateTag, so each rerun is easy to find.
+              TAG_PREFIX: b$(Build.BuildId)-run-a$(System.JobAttempt)
+
+  - stage: Approve
+    dependsOn: Run
+    condition: eq(dependencies.Run.outputs['deploy.failover.outcome'], 'waiting-for-approval')
+    jobs:
+      - deployment: approve
+        environment: astromech-approvals   # the Approvals check makes this wait
+        pool:
+          vmImage: ubuntu-latest
+        timeoutInMinutes: 180
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # A deployment job doesn't check the repo out by itself.
+                - checkout: self
+                - ${{ if eq(parameters.template, 'terraform') }}:
+                    - bash: |
+                        set -euo pipefail
+                        if command -v terraform >/dev/null; then terraform version; exit 0; fi
+                        curl -fsSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"
+                        sudo unzip -o -q /tmp/tf.zip -d /usr/local/bin
+                        terraform version
+                      displayName: Install Terraform
+                # Who approved: read from this build's approval record with the
+                # build's own token. If no approver is found the step fails: it
+                # never passes on a guess.
+                - bash: |
+                    set -euo pipefail
+                    approvals_url="$(System.CollectionUri)$(System.TeamProject)/_apis/pipelines/approvals?\$expand=steps&api-version=7.1"
+                    approver=$(curl -fsS -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" "$approvals_url" \
+                      | jq -r --arg build "$(Build.BuildId)" '
+                          [ .value[]
+                            | select((.pipeline.owner.id | tostring) == $build and .status == "approved")
+                            | .steps[] | select(.status == "approved")
+                            | (.actualApprover.uniqueName // .actualApprover.displayName) ]
+                          | unique | join(", ")')
+                    test -n "$approver" || { echo "##[error]Could not find who approved build $(Build.BuildId)"; exit 1; }
+                    echo "approved by: $approver"
+                    # Hand it to the next step as a pipeline variable.
+                    echo "##vso[task.setvariable variable=APPROVER]$approver"
+                  displayName: Look up who approved
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - task: AzureCLI@2
+                  displayName: Deploy again with the approver (runs the failover)
+                  inputs:
+                    azureSubscription: $(serviceConnection)
+                    scriptType: bash
+                    scriptLocation: scriptPath
+                    scriptPath: examples/cli/cosmos_failover_deployment_script/deploy.sh
+                  env:
+                    APPROVER: $(APPROVER)
+                    # The approval record, kept with the approval in the audit trail.
+                    APPROVAL_EVIDENCE: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
+                    TAG_PREFIX: b$(Build.BuildId)-approve-a$(System.JobAttempt)

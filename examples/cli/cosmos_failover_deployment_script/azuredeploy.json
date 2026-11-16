@@ -1,0 +1,235 @@
+// azuredeploy.json: run the Astromech Cosmos DB failover runbook in an Azure
+// deploymentScript, as a plain ARM JSON template.
+//
+// This template and main.bicep are two standalone versions of the same thing,
+// each written by hand. Neither is built from the other, so a change to one has
+// to be made to the other as well. (The Terraform version is in terraform/.)
+//
+// ARM accepts // and /* */ comments in a template deployed with az or Azure
+// PowerShell. The portal's template editor may not, so deploy it from the
+// command line.
+//
+// What it deploys: one Microsoft.Resources/deploymentScripts resource (AzureCLI
+// kind) that runs as a user-assigned managed identity. Its inline bootstrap
+// downloads the bundle from your storage account (made by publish.sh) and runs
+// the run.sh inside it, which runs the examples.cli.cosmos_failover_bash_az
+// runbook with the Astromech CLI.
+//
+// Reruns: Azure runs a deploymentScript again only when one of its properties
+// changes. forceUpdateTag is the property to change: give it a new value (the
+// default is the current time) and the script runs again. The run id stays the
+// same and Astromech keeps its ledger and audit in Azure Table Storage, so a
+// rerun skips finished stages and carries on from where it stopped.
+//
+// Deploy into the resource group that should hold the deploymentScript:
+//   az deployment group create -g <group> --template-file azuredeploy.json --parameters ...
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    // --- Where things are ---------------------------------------------------
+    "tenantId": {
+      "type": "string",
+      "metadata": { "description": "Tenant (directory) id to work in. The script refuses to run if az is signed in anywhere else, and the az guard only allows this tenant." }
+    },
+    "subscriptionId": {
+      "type": "string",
+      "metadata": { "description": "Subscription id of the Cosmos DB account. The managed identity is looked up here too, unless identitySubscriptionId says otherwise." }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": { "description": "Azure region for the deploymentScript resource and its container." }
+    },
+    // --- Storage: the bundle, the logs, and Astromech's tables --------------
+    "storageAccountName": {
+      "type": "string",
+      "metadata": { "description": "Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals, audit)." }
+    },
+    "storageContainerName": {
+      "type": "string",
+      "metadata": { "description": "Blob container holding the bundle and the logs." }
+    },
+    "bundleBlobName": {
+      "type": "string",
+      "defaultValue": "astromech/bundle.tar.gz",
+      "metadata": { "description": "Name of the bundle blob in the container (what publish.sh uploaded)." }
+    },
+    // --- The Cosmos DB account to fail over ---------------------------------
+    "cosmosResourceGroup": {
+      "type": "string",
+      "metadata": { "description": "Resource group of the Cosmos DB account." }
+    },
+    "cosmosAccountName": {
+      "type": "string",
+      "metadata": { "description": "Name of the Cosmos DB account." }
+    },
+    "targetRegion": {
+      "type": "string",
+      "metadata": { "description": "Region to write in after the failover. It must already hold a copy of the data. \"West US\" and \"westus\" both work." }
+    },
+    // --- The identity the script runs as -------------------------------------
+    "identityName": {
+      "type": "string",
+      "metadata": { "description": "Name of the user-assigned managed identity the script runs as." }
+    },
+    "identityResourceGroup": {
+      "type": "string",
+      "metadata": { "description": "Resource group of the user-assigned managed identity." }
+    },
+    "identitySubscriptionId": {
+      "type": "string",
+      // A default can use an earlier parameter: here, the Cosmos subscription.
+      "defaultValue": "[parameters('subscriptionId')]",
+      "metadata": { "description": "Subscription of the user-assigned managed identity. Defaults to subscriptionId." }
+    },
+    // --- The run --------------------------------------------------------------
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "metadata": { "description": "Astromech run id. Keep it the same for every rerun of one failover; use a new one for a new failover (a fail-back, say)." }
+    },
+    "scriptName": {
+      "type": "string",
+      "defaultValue": "[format('astromech-cf-{0}', parameters('runId'))]",
+      "metadata": { "description": "Name of the deploymentScript resource. One per run id, so reruns update the same resource." }
+    },
+    "approver": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Who approved the failover in the Azure DevOps environment check. Empty on the first deployment, which stops at the approval gate." }
+    },
+    "approvalEvidence": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Link to the approval record (the pipeline passes the build URL). Optional." }
+    },
+    "forceUpdateTag": {
+      "type": "string",
+      // utcNow() is only allowed in a parameter's default. It is new on every
+      // deployment, so leaving this out always runs the script again.
+      "defaultValue": "[utcNow()]",
+      "metadata": { "description": "Change this to make Azure run the script again. The default, the current time, is new on every deployment." }
+    },
+    "azCliVersion": {
+      "type": "string",
+      "defaultValue": "2.63.0",
+      "metadata": { "description": "Azure CLI version of the script container image." }
+    }
+  },
+  "variables": {
+    // The managed identity's full resource id. It may live in another resource
+    // group or subscription, so all three parts come from parameters.
+    "identityId": "[resourceId(parameters('identitySubscriptionId'), parameters('identityResourceGroup'), 'Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName'))]",
+    // The table endpoint, built from the account name and this cloud's storage
+    // suffix (core.windows.net in public Azure), so no host name is hardcoded.
+    "tableEndpoint": "[format('https://{0}.table.{1}', parameters('storageAccountName'), environment().suffixes.storage)]",
+    // The bootstrap the container runs, one line per \n. It is short on
+    // purpose: download the bundle as the managed identity (--auth-mode login,
+    // no keys or SAS), unpack it, and hand over to run.sh, which does the real
+    // work and logging. The same text is in main.bicep.
+    "bootstrap": "set -euo pipefail\nwork=/tmp/astromech\nmkdir -p \"$work\"\necho \"downloading $DS_BUNDLE_BLOB from $DS_STORAGE_ACCOUNT/$DS_STORAGE_CONTAINER\"\naz storage blob download --auth-mode login --only-show-errors --output none \\\n  --account-name \"$DS_STORAGE_ACCOUNT\" --container-name \"$DS_STORAGE_CONTAINER\" \\\n  --name \"$DS_BUNDLE_BLOB\" --file \"$work/bundle.tar.gz\"\ntar -xzf \"$work/bundle.tar.gz\" -C \"$work\"\nexec bash \"$work/run.sh\"\n"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deploymentScripts",
+      "apiVersion": "2023-08-01",
+      "name": "[parameters('scriptName')]",
+      "location": "[parameters('location')]",
+      "kind": "AzureCLI",
+      // The script runs as this identity: az inside the container is already
+      // signed in as it. What it needs is listed in the sample's README.
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('identityId')]": {}
+        }
+      },
+      "properties": {
+        "azCliVersion": "[parameters('azCliVersion')]",
+        "scriptContent": "[variables('bootstrap')]",
+        // A new value makes Azure run the script again (see the top of the file).
+        "forceUpdateTag": "[parameters('forceUpdateTag')]",
+        // The longest the script may run. A failover waits up to an hour, and
+        // a rerun after a pause waits again, so a day is plenty.
+        "timeout": "P1D",
+        // Always: delete the container and its storage as soon as the script
+        // ends, whatever the result. run.sh uploads the log first, so it survives.
+        "cleanupPreference": "Always",
+        // How long Azure keeps the deploymentScript resource after it ends.
+        "retentionInterval": "P1D",
+        // Settings for the bootstrap and run.sh (DS_*) and for astromech
+        // itself (ASTROMECH_*). None is a secret, so all use "value".
+        "environmentVariables": [
+          // Where to work.
+          { "name": "DS_TENANT_ID", "value": "[parameters('tenantId')]" },
+          { "name": "DS_SUBSCRIPTION_ID", "value": "[parameters('subscriptionId')]" },
+          // Where the bundle is and where the logs go.
+          { "name": "DS_STORAGE_ACCOUNT", "value": "[parameters('storageAccountName')]" },
+          { "name": "DS_STORAGE_CONTAINER", "value": "[parameters('storageContainerName')]" },
+          { "name": "DS_BUNDLE_BLOB", "value": "[parameters('bundleBlobName')]" },
+          // The runbook's inputs.
+          { "name": "DS_COSMOS_RESOURCE_GROUP", "value": "[parameters('cosmosResourceGroup')]" },
+          { "name": "DS_COSMOS_ACCOUNT", "value": "[parameters('cosmosAccountName')]" },
+          { "name": "DS_TARGET_REGION", "value": "[parameters('targetRegion')]" },
+          // The approval (empty until the ADO environment check is approved).
+          { "name": "DS_APPROVER", "value": "[parameters('approver')]" },
+          { "name": "DS_APPROVAL_EVIDENCE", "value": "[parameters('approvalEvidence')]" },
+          { "name": "DS_GATE_STAGE", "value": "failover" },
+          // Names this rerun's log blob.
+          { "name": "DS_FORCE_UPDATE_TAG", "value": "[parameters('forceUpdateTag')]" },
+          // Astromech: which runbook, which run, and what it acts on.
+          { "name": "ASTROMECH_RUNBOOK", "value": "examples.cli.cosmos_failover_bash_az:runbook" },
+          { "name": "ASTROMECH_RUN_ID", "value": "[parameters('runId')]" },
+          { "name": "ASTROMECH_RESOURCE", "value": "[parameters('cosmosAccountName')]" },
+          // Astromech: state, approvals and audit all in Azure Table Storage,
+          // so they outlive the container and a rerun resumes.
+          { "name": "ASTROMECH_TABLE_ENDPOINT", "value": "[variables('tableEndpoint')]" },
+          { "name": "ASTROMECH_TABLE_NAME", "value": "astromech" },
+          { "name": "ASTROMECH_APPROVALS_TABLE", "value": "astromechapprovals" },
+          { "name": "ASTROMECH_AUDIT_STORE", "value": "table" },
+          { "name": "ASTROMECH_AUDIT_TABLE", "value": "astromechaudit" },
+          // Astromech: sign in to the tables as the managed identity (by
+          // client id, since a container can hold more than one identity).
+          // reference() reads the existing identity's clientId.
+          { "name": "ASTROMECH_CREDENTIAL", "value": "managed-identity" },
+          { "name": "ASTROMECH_CLIENT_ID", "value": "[reference(variables('identityId'), '2023-01-31').clientId]" },
+          // Plain progress lines: the pipeline prints this log, and Azure
+          // DevOps logging commands in it would act on the pipeline.
+          { "name": "ASTROMECH_LOG_FORMAT", "value": "plain" }
+        ]
+      }
+    }
+  ],
+  // What run.sh wrote to AZ_SCRIPTS_OUTPUT_PATH. The pipeline reads these to
+  // decide what to do next. They only exist when the script exits 0, which it
+  // does for done, waiting for approval, and paused.
+  "outputs": {
+    "outcome": {
+      "type": "string",
+      "metadata": { "description": "succeeded, waiting-for-approval or paused." },
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', parameters('scriptName'))).outputs.outcome]"
+    },
+    "exitCode": {
+      "type": "string",
+      "metadata": { "description": "The astromech run exit code: 0, 2 or 6." },
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', parameters('scriptName'))).outputs.exitCode]"
+    },
+    "stage": {
+      "type": "string",
+      "metadata": { "description": "The stage the run stopped at, if any." },
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', parameters('scriptName'))).outputs.stage]"
+    },
+    "runId": {
+      "type": "string",
+      "metadata": { "description": "The Astromech run id." },
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', parameters('scriptName'))).outputs.runId]"
+    },
+    "logBlob": {
+      "type": "string",
+      "metadata": { "description": "Where this rerun's full log is in the storage container." },
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', parameters('scriptName'))).outputs.logBlob]"
+    }
+  }
+}

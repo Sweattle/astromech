@@ -1,0 +1,219 @@
+# Cosmos DB failover in an Azure deploymentScript
+
+This sample runs the [Cosmos DB failover runbook](../cosmos_failover_bash_az/runbook.py)
+with the **Astromech CLI** inside an Azure
+[deploymentScript](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-script-template):
+a short-lived container that Azure starts from a template, runs a script in,
+and then deletes. It uses the Astromech CLI only, not Astromech.Automation.
+
+The same deploymentScript comes in three versions. Each is written by hand and
+stands alone, and you can use any one of them:
+
+| Version | Files |
+| --- | --- |
+| Bicep | [main.bicep](main.bicep) |
+| ARM JSON | [azuredeploy.json](azuredeploy.json) |
+| Terraform (azapi provider) | [terraform/](terraform) |
+
+They take the same parameters and do the same thing. None is generated from
+another, so a change to one has to be made to the others as well.
+
+> **Not yet tried in a real subscription or Azure DevOps organization.** In
+> particular, check these on a first run: that Python can make a virtual
+> environment in the az container image (run.sh falls back to installing pip),
+> that `ManagedIdentityCredential` signs in inside the container, the live log
+> in the pipeline, and the Terraform state backend.
+
+## What happens
+
+1. The template deploys one `Microsoft.Resources/deploymentScripts` resource
+   (AzureCLI kind) that runs as your **user-assigned managed identity**.
+2. Its inline bootstrap downloads `bundle.tar.gz` from your storage account,
+   signed in as that identity (no keys or SAS). The bundle holds the Astromech
+   wheel, the runbook and [run.sh](run.sh).
+3. [run.sh](run.sh) checks the tenant, keeps the az guard on, installs
+   Astromech, records the approval if an approver was passed in, and runs the
+   runbook.
+4. On every exit, run.sh uploads the full log to
+   `logs/<run id>/<time>-<forceUpdateTag>.log` in your container. Azure deletes
+   the script's own storage as soon as it ends (`cleanupPreference: Always`),
+   so this upload is the copy that lasts.
+5. The run's outcome becomes the deployment's outputs: `succeeded`,
+   `waiting-for-approval` or `paused`. Any other result fails the deployment.
+
+The settings the brief asked for are the same in all three versions:
+`cleanupPreference` is `Always`, `timeout` is `P1D`, and `retentionInterval`
+is `P1D`.
+
+## Reruns
+
+Azure runs a deploymentScript again only when one of its properties changes.
+**`forceUpdateTag` is the property to change.** Give it a new value (by
+default it is the deployment time, which is new every time) and the script runs
+again.
+
+Keep the **run id** the same. Astromech keeps its ledger, approvals and audit
+trail in Azure Table Storage, outside the container, so a rerun with the same
+run id skips the stages that are done and carries on from where the last one
+stopped:
+
+| Last outcome | Rerun does |
+| --- | --- |
+| `waiting-for-approval` (exit 2) | Records the approver, then runs the failover |
+| `paused` (exit 6: Azure is still working on the failover) | Waits again for Azure to finish; never sends the failover twice |
+| `succeeded` | Nothing: every stage is already done |
+
+To fail back, start a **new** run id with the old region as the target.
+
+The bundle is pinned per run: if you republish a changed runbook part way
+through a run, the next rerun stops with exit 5 (see the
+[exit codes](../README.md#when-something-goes-wrong)).
+
+## The approver
+
+The approver is a person's decision in Azure DevOps. The pipeline's Approve
+stage waits on an environment **Approvals** check, looks up who approved, and
+passes that person to the template as the `approver` parameter. run.sh records
+them with `astromech approve --by <approver> --evidence <build URL>`, so the
+audit trail names the person, not the managed identity.
+
+A deploymentScript can only run as one identity, so the managed identity both
+records the approval and runs the failover. The [main pipeline sample](../../../pipelines/azure-pipelines.yml)
+uses two identities instead, so the runner can't write approvals. Here the
+check is the Azure DevOps Approvals check itself: no one can deploy with an
+approver without getting past it.
+
+## The az guard
+
+The guard stays on all the way through:
+
+* [run.sh](run.sh) stops if az in the container is in any tenant but
+  `tenantId`, and sets `ASTROMECH_AZ_ALLOW_TENANTS` to that tenant, so
+  Astromech's guard refuses az work anywhere else before every stage.
+* [deploy.sh](deploy.sh) and [publish.sh](publish.sh) do the same check on the
+  machine they run on.
+* The Microsoft corporate tenant is always refused, whatever you set.
+
+## Parameters
+
+Every account value is a parameter; nothing is hardcoded. Terraform uses the
+same names in snake_case (`tenant_id`, `storage_account_name`, and so on), plus
+`resource_group_name`, because a Terraform run has no `-g`.
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `tenantId` | Tenant to work in | required |
+| `subscriptionId` | Subscription of the Cosmos DB account | required |
+| `location` | Region for the script's container | the resource group's |
+| `storageAccountName` | Holds the bundle, the logs and the Astromech tables | required |
+| `storageContainerName` | Blob container for the bundle and the logs | required |
+| `bundleBlobName` | The bundle's blob name | `astromech/bundle.tar.gz` |
+| `cosmosResourceGroup` | The Cosmos DB account's resource group | required |
+| `cosmosAccountName` | The Cosmos DB account | required |
+| `targetRegion` | Region to write in after the failover | required |
+| `identityName` | The user-assigned managed identity | required |
+| `identityResourceGroup` | Its resource group | required |
+| `identitySubscriptionId` | Its subscription | `subscriptionId` |
+| `runId` | The Astromech run id (1 to 40 characters) | required |
+| `scriptName` | The deploymentScript's name | `astromech-cf-<runId>` |
+| `approver` | Who approved in Azure DevOps | empty |
+| `approvalEvidence` | Link to the approval | empty |
+| `forceUpdateTag` | Change it to rerun | the current time |
+| `azCliVersion` | az image version | `2.63.0` |
+
+## Set it up once
+
+1. **The storage account.** Make a blob container for the bundle and logs, and
+   the three Astromech tables:
+
+   ```bash
+   az storage container create --account-name <account> --name <container> --auth-mode login
+   az storage table create --account-name <account> --name astromech --auth-mode login
+   az storage table create --account-name <account> --name astromechapprovals --auth-mode login
+   az storage table create --account-name <account> --name astromechaudit --auth-mode login
+   ```
+
+   For Terraform, also make a container for its state.
+
+2. **What the identity needs.** Make a user-assigned managed identity and give it:
+
+   | Role | On | For |
+   | --- | --- | --- |
+   | Storage Blob Data Contributor | the bundle and logs container | download the bundle, upload the logs |
+   | Storage Table Data Contributor | each of the three tables | the ledger, approvals and audit trail |
+   | DocumentDB Account Contributor | the Cosmos DB account | read it and change its failover priorities |
+
+3. **What the deployer needs.** Whoever deploys the template (you, or the
+   pipeline's service connection) needs Contributor on the deploymentScript's
+   resource group (Azure makes a container instance and a storage account there
+   while the script runs) and Managed Identity Operator on the identity. To
+   print the uploaded log, it also needs Storage Blob Data Reader on the
+   container.
+
+4. **Publish the bundle**, from the repo root, with az signed in to your own
+   account:
+
+   ```bash
+   bash examples/cli/cosmos_failover_deployment_script/publish.sh <tenant id> <storage account> <container>
+   ```
+
+## Run it
+
+**From the pipeline:** [azure-pipelines.yml](azure-pipelines.yml). Fill in its
+variables, make the `astromech-approvals` environment with an Approvals check,
+and choose `bicep`, `json` or `terraform` when you run it. The Run stage stops
+at the gate. Once someone approves, the Approve stage deploys again with their
+name and the failover runs.
+
+**By hand, or from any shell:** [deploy.sh](deploy.sh) does what the pipeline
+does: it starts the deployment without waiting, prints new log lines as they
+come, and deploys again while the run is paused. Set its variables (listed at
+the top of the file) and run it:
+
+```bash
+TEMPLATE_KIND=bicep RUN_ID=cf-1 ... bash examples/cli/cosmos_failover_deployment_script/deploy.sh
+# stops at the gate; then, with the approver:
+TEMPLATE_KIND=bicep RUN_ID=cf-1 APPROVER=alice ... bash examples/cli/cosmos_failover_deployment_script/deploy.sh
+```
+
+Or deploy one version straight, with no live log:
+
+```bash
+az deployment group create -g <group> --template-file main.bicep --parameters @my.parameters.json
+az deployment group create -g <group> --template-file azuredeploy.json --parameters @my.parameters.json
+terraform -chdir=terraform init -backend-config=...   # see terraform/versions.tf
+terraform -chdir=terraform apply -var-file=my.tfvars
+```
+
+## The logs
+
+* **Live:** while the script runs, deploy.sh reads its log every 15 seconds
+  (`az deployment-scripts show-log`) and prints only what is new. Terraform's
+  `apply` waits until it's done, so deploy.sh runs it in the background and
+  reads the log the same way.
+* **Kept:** `logs/<run id>/` in your container, one blob per rerun. deploy.sh
+  prints the end of it once the script finishes, because Azure deletes the
+  script's own copy of the log as soon as it ends.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| [main.bicep](main.bicep) | The deploymentScript, in Bicep |
+| [azuredeploy.json](azuredeploy.json) | The same, in ARM JSON (with comments: deploy it with az or Azure PowerShell, not the portal editor) |
+| [terraform/](terraform) | The same, in Terraform with the azapi provider |
+| [run.sh](run.sh) | What the container runs: tenant check, install, approve, run, upload the log |
+| [publish.sh](publish.sh) | Builds the bundle and uploads it to storage |
+| [deploy.sh](deploy.sh) | Deploys any version, prints the live log, reruns while paused |
+| [azure-pipelines.yml](azure-pipelines.yml) | The sample Azure DevOps pipeline, with the approval stage |
+
+## Limits
+
+* A pipeline sign-in token lasts about an hour. A failover that keeps one az
+  or Terraform call waiting longer than that may lose its sign-in. deploy.sh
+  checks on the deployment every few seconds rather than in one long call, but
+  `terraform apply` is one long call.
+* The container needs internet access to install Astromech's dependencies from
+  PyPI.
+* The table endpoint in the Terraform version uses public Azure's storage
+  suffix; the templates read it from the cloud they deploy to.

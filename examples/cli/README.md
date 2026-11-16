@@ -14,6 +14,7 @@ sample in the language you use.
 | [script_csharp](#the-json-file-samples) | Same as hello, as scripts | C# (single file) | .NET 10 SDK |
 | [script_bash_az](#script_bash_az) | Tags an Azure resource group | Bash + Azure CLI | `bash`, `az login` |
 | [cosmos_failover_*](#the-cosmos-db-failover-samples) | Moves a Cosmos DB account's write region | Python, PowerShell or Bash, all with the Azure CLI | `az login` |
+| [cosmos_failover_deployment_script](#cosmos_failover_deployment_script) | The Bash failover, run in an Azure deploymentScript from Bicep, ARM JSON or Terraform | Bash + Azure CLI, in Azure | an Azure subscription, a managed identity |
 
 ## Before you start
 
@@ -283,6 +284,19 @@ astromech audit   --runbook examples.cli.cosmos_failover_python:runbook --run-id
 
 To fail back, start a new run (a new `--run-id`) with the old region as
 `region`.
+
+## cosmos_failover_deployment_script
+
+**Folder:** [cosmos_failover_deployment_script](cosmos_failover_deployment_script/README.md)
+
+Runs the `cosmos_failover_bash_az` runbook in an Azure deploymentScript, a
+container that Azure starts from a template, instead of on your machine or
+a pipeline agent. It comes in three standalone versions: Bicep, ARM JSON and
+Terraform (azapi). It has a sample Azure DevOps pipeline that shows the
+script's log live and passes in the approver from an environment approval.
+Reruns use `forceUpdateTag` and the same run id, so a run carries on from
+where it stopped. Its own [README](cosmos_failover_deployment_script/README.md)
+has the setup steps.
 
 ## When something goes wrong
 

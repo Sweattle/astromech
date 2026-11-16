@@ -16,6 +16,7 @@ sample lives in a folder of its own, with any scripts it runs beside it.
 | The same, with each stage a script file | [cli/script_python](cli/script_python), [cli/script_pwsh](cli/script_pwsh), [cli/script_csharp](cli/script_csharp) | [automation/script-stages](automation/script-stages) |
 | Tags an Azure resource group | [cli/script_bash_az](cli/script_bash_az) | [automation/tag-resource-group](automation/tag-resource-group) |
 | Planned failover of a Cosmos DB account's write region | [cli/cosmos_failover_python](cli/cosmos_failover_python), [cli/cosmos_failover_pwsh](cli/cosmos_failover_pwsh), [cli/cosmos_failover_bash_az](cli/cosmos_failover_bash_az) | [automation/cosmos-failover](automation/cosmos-failover) |
+| The same failover, run in an Azure deploymentScript (Bicep, ARM JSON or Terraform) | [cli/cosmos_failover_deployment_script](cli/cosmos_failover_deployment_script) | |
 
 The CLI has one sample per language. Azure Automation runs PowerShell, so
 each group has one Automation sample. The
