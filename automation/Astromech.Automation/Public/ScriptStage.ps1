@@ -24,9 +24,27 @@
 #     variables, plus ASTROMECH_RUNBOOK_ID, ASTROMECH_RUN_ID, ASTROMECH_STAGE,
 #     ASTROMECH_RESOURCE_ID and ASTROMECH_FENCING_TOKEN. Arguments are a fixed
 #     list. Nothing goes through a shell, so no input is read as a command.
+#   * The script inherits the worker's environment, except the pipeline's
+#     sign-in tokens and Astromech's storage key ($AstroWithheldVariables).
+#     The names withheld (never the values) go to the log. A stage that needs
+#     one names it in -Environment, which always wins. Managed identity
+#     variables (IDENTITY_*) are left alone.
 
 # The interpreters a script stage can use.
 $script:AstroShells = @('python', 'pwsh', 'powershell', 'bash', 'dotnet')
+
+# Not passed on from the worker's environment to a script: the pipeline's
+# sign-in tokens and Astromech's own storage key. A script that has them can
+# sign in as the runner (and write the ledger, lease or audit trail) or leak
+# them. Same list as the Python CLI's WITHHELD_VARIABLES, so a script sees the
+# same under both. A stage that needs one names it in -Environment.
+$script:AstroWithheldVariables = @(
+    'SYSTEM_ACCESSTOKEN'                                   # Azure DevOps job token
+    'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'  # GitHub OIDC
+    'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RUNTIME_URL', 'ACTIONS_RESULTS_URL', 'ACTIONS_CACHE_URL'
+    'GITHUB_TOKEN', 'GH_TOKEN'
+    'ASTROMECH_TABLE_CONNECTION_STRING'                    # may carry the account key
+)
 
 # Output kept for the audit record (the job log gets every line).
 $script:AstroScriptStdoutKeep = 3000
@@ -84,7 +102,9 @@ function New-AstroScriptStage {
     Seconds before the script is stopped. Defaults to the stage's MaxMinutes.
 
     .PARAMETER Environment
-    Extra environment variables for the script (not secrets).
+    Extra environment variables for the script (not secrets). A pipeline token
+    that is otherwise withheld (SYSTEM_ACCESSTOKEN, ACTIONS_ID_TOKEN_*,
+    GITHUB_TOKEN...) is passed on only if it is named here.
 
     .PARAMETER WorkingDirectory
     Where the script runs. Defaults to the current directory.
@@ -322,6 +342,12 @@ function Invoke-AstroScriptFile {
     $info.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $info.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
     if ($Spec.WorkingDirectory) { $info.WorkingDirectory = $Spec.WorkingDirectory }
+    # The worker's environment, less the tokens (compared without case, as
+    # Windows does). Names in -Environment are put back below, on purpose.
+    $named = @($Spec.Environment.Keys | ForEach-Object { ([string]$_).ToUpperInvariant() })
+    $withheld = @(@($info.Environment.Keys) | Where-Object { $script:AstroWithheldVariables -contains $_.ToUpperInvariant() } | Sort-Object)
+    foreach ($key in $withheld) { [void]$info.Environment.Remove($key) }
+    $withheld = @($withheld | Where-Object { $named -notcontains $_.ToUpperInvariant() })
     foreach ($key in $Spec.Environment.Keys) { $info.Environment[[string]$key] = [string]$Spec.Environment[$key] }
     $info.Environment['ASTROMECH_RUNBOOK_ID'] = $StageContext.RunbookId
     $info.Environment['ASTROMECH_RUN_ID'] = $StageContext.RunId
@@ -345,6 +371,7 @@ function Invoke-AstroScriptFile {
     }
 
     $prefix = "[$($StageContext.StageId)$(if ($Label) { " $Label" })] "
+    if ($withheld.Count -and $say) { & $say ($prefix + 'not passed to the script: ' + ($withheld -join ', ')) }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     try { $process = [System.Diagnostics.Process]::Start($info) }
     catch { throw (New-AstroException 'NotStarted' "could not start $name with ${interpreter}: $($_.Exception.Message)") }

@@ -886,7 +886,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | `busy_check` | A read-only script whose last non-empty line is `busy` or `idle` (anything else, or a non-zero exit, raises `CheckFailed`). Pinned with the runbook. `ScriptStage.busy(ctx)` runs it; `None` without one. |
 | `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_input("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
 | `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
-| `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). |
+| `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). A name from `WITHHELD_VARIABLES` given in `env` is passed on as given. |
 
 | What happens | Result |
 | --- | --- |
@@ -899,7 +899,11 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 
 The script gets `ASTROMECH_INPUT_<NAME>` for each run input (`input_variable(name)`
 gives the name), and `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
-`ASTROMECH_RESOURCE_ID`, `ASTROMECH_FENCING_TOKEN`. Its output is echoed line by
+`ASTROMECH_RESOURCE_ID`, `ASTROMECH_FENCING_TOKEN`. It inherits the worker's
+environment less `WITHHELD_VARIABLES` (the pipeline's sign-in tokens and
+`ASTROMECH_TABLE_CONNECTION_STRING`; `inherited_environment(environ)` returns
+what is kept and the names left out, matched without case); the names held back
+are logged as `[stage] not passed to the script: ...`. Its output is echoed line by
 line, prefixed `[stage]`, with `nativeedge.redact_for_log` masking applied. The
 stage's audit record gets, through `StageContext.record_output`, the exit code
 (`native_exit_codes`), `name@sha256:...` digests of the script, its stdout and its

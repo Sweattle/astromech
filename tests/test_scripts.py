@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -29,7 +30,9 @@ from astromech.scripts import (
     ScriptPinError,
     ScriptStage,
     find_interpreter,
+    WITHHELD_VARIABLES,
     from_input,
+    inherited_environment,
     input_variable,
 )
 from tests.test_runner import Env
@@ -222,6 +225,68 @@ def test_inputs_and_run_details_reach_the_script(tmp_path: Path) -> None:
     assert seen["ASTROMECH_STAGE"] == "go"
     assert seen["ASTROMECH_RESOURCE_ID"] == RESOURCE
     assert seen["ASTROMECH_RUNBOOK_ID"] == "scripted"
+
+
+def test_pipeline_tokens_are_not_passed_to_the_script(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "env.json"
+    _write(tmp_path, "dump.py", "import json, os, sys\n"
+           "json.dump(dict(os.environ), open(sys.argv[1], 'w'))\n")
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", "ado-secret")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "gh-secret")
+    monkeypatch.setenv("ASTROMECH_TABLE_CONNECTION_STRING", "AccountKey=key-secret")
+    monkeypatch.setenv("ASTROMECH_TEST_KEEP", "kept")
+    rb = _book(Stage("go"), ScriptStage("dump.py", shell="python", base=tmp_path,
+                                        args=[str(out)]))
+    assert _run(Env(), rb).outcome is RunOutcome.SUCCEEDED
+    seen = {k.upper(): v for k, v in
+            json.loads(out.read_text(encoding="utf-8")).items()}
+    assert not WITHHELD_VARIABLES & seen.keys()
+    assert seen["ASTROMECH_TEST_KEEP"] == "kept"
+    assert "PATH" in seen
+    # The log names what was withheld, never the values.
+    shown = capsys.readouterr().out
+    assert "not passed to the script:" in shown
+    assert "SYSTEM_ACCESSTOKEN" in shown and "ACTIONS_ID_TOKEN_REQUEST_TOKEN" in shown
+    assert "ado-secret" not in shown and "gh-secret" not in shown
+    assert "key-secret" not in shown
+
+
+def test_a_token_named_in_env_is_passed_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "env.json"
+    _write(tmp_path, "dump.py", "import json, os, sys\n"
+           "json.dump(dict(os.environ), open(sys.argv[1], 'w'))\n")
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", "ado-secret")
+    rb = _book(Stage("go"), ScriptStage(
+        "dump.py", shell="python", base=tmp_path, args=[str(out)],
+        env={"SYSTEM_ACCESSTOKEN": "on purpose"}))
+    assert _run(Env(), rb).outcome is RunOutcome.SUCCEEDED
+    seen = {k.upper(): v for k, v in
+            json.loads(out.read_text(encoding="utf-8")).items()}
+    assert seen["SYSTEM_ACCESSTOKEN"] == "on purpose"
+    # Nothing was withheld, so nothing is said.
+    assert "not passed to the script" not in capsys.readouterr().out
+
+
+def test_withheld_names_are_matched_without_case() -> None:
+    kept, withheld = inherited_environment({
+        "System_AccessToken": "x", "github_token": "y",
+        "IDENTITY_ENDPOINT": "http://localhost", "IDENTITY_HEADER": "h", "PATH": "p"})
+    assert withheld == ["System_AccessToken", "github_token"]
+    # Managed identity variables stay, so `az login --identity` works.
+    assert kept == {"IDENTITY_ENDPOINT": "http://localhost",
+                    "IDENTITY_HEADER": "h", "PATH": "p"}
+
+
+def test_the_withheld_list_matches_the_powershell_module() -> None:
+    module = (Path(__file__).parent.parent / "automation" / "Astromech.Automation"
+              / "Public" / "ScriptStage.ps1").read_text(encoding="utf-8")
+    block = module.split("$script:AstroWithheldVariables = @(", 1)[1].split("\n)", 1)[0]
+    names = set(re.findall(r"'([A-Z_]+)'", block))
+    assert names == WITHHELD_VARIABLES
 
 
 def test_secrets_in_output_are_masked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

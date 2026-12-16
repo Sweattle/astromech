@@ -186,6 +186,45 @@ if (Test-Path $env:ASTROMECH_INPUT_STATE_FILE) { "noise"; (Get-Content $env:ASTR
         $text | Should -BeLike '*REDACTED*'
     }
 
+    It 'does not pass the pipeline''s tokens to the script, and says which it held back' {
+        $out = Join-Path $TestDrive 'env.txt'
+        $s = New-TestScript 'dump.ps1' "Get-ChildItem env: | ForEach-Object { `$_.Name.ToUpperInvariant() + '=' + `$_.Value } | Set-Content -Path '$out'"
+        $saved = @{}
+        $set = @{ SYSTEM_ACCESSTOKEN = 'ado-secret'; ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'gh-secret'; ASTROMECH_TABLE_CONNECTION_STRING = 'AccountKey=key-secret'; ASTROMECH_TEST_KEEP = 'kept' }
+        foreach ($k in $set.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
+        try {
+            $ctx = New-ScriptContext
+            $rb = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(New-AstroScriptStage -Id 'apply' -Shell pwsh -Script $s)
+            $lines = Invoke-AstroRunbook -Context $ctx -Runbook $rb -RunId 'run1' -ResourceId 'demo' -NoHeartbeat
+        } finally {
+            foreach ($k in $saved.Keys) { if ($null -eq $saved[$k]) { Remove-Item -Path "env:$k" -ErrorAction SilentlyContinue } else { Set-Item -Path "env:$k" -Value $saved[$k] } }
+        }
+        $seen = Get-Content $out
+        foreach ($name in 'SYSTEM_ACCESSTOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ASTROMECH_TABLE_CONNECTION_STRING') {
+            $seen | Where-Object { $_ -like "$name=*" } | Should -BeNullOrEmpty
+        }
+        $seen | Should -Contain 'ASTROMECH_TEST_KEEP=kept'
+        $text = ($lines | Out-String)
+        $text | Should -BeLike '*not passed to the script:*SYSTEM_ACCESSTOKEN*'
+        $text | Should -Not -BeLike '*ado-secret*'
+        $text | Should -Not -BeLike '*gh-secret*'
+    }
+
+    It 'passes a token on when the stage names it in -Environment' {
+        $out = Join-Path $TestDrive 'env2.txt'
+        $s = New-TestScript 'dump2.ps1' "Set-Content -Path '$out' -Value `$env:SYSTEM_ACCESSTOKEN"
+        $saved = $env:SYSTEM_ACCESSTOKEN
+        $env:SYSTEM_ACCESSTOKEN = 'ado-secret'
+        try {
+            $ctx = New-ScriptContext
+            $rb = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(
+                New-AstroScriptStage -Id 'apply' -Shell pwsh -Script $s -Environment @{ SYSTEM_ACCESSTOKEN = 'on purpose' })
+            $lines = Invoke-AstroRunbook -Context $ctx -Runbook $rb -RunId 'run1' -ResourceId 'demo' -NoHeartbeat
+        } finally { if ($null -eq $saved) { Remove-Item env:SYSTEM_ACCESSTOKEN -ErrorAction SilentlyContinue } else { $env:SYSTEM_ACCESSTOKEN = $saved } }
+        Get-Content $out | Should -BeExactly 'on purpose'
+        ($lines | Out-String) | Should -Not -BeLike '*not passed to the script*'
+    }
+
     It 'reads a busy check strictly' {
         $s = New-TestScript 'go.ps1' 'exit 0'
         $busy = New-TestScript 'busy.ps1' "'maybe'"

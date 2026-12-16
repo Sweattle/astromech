@@ -339,6 +339,17 @@ How a script stage behaves:
   `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
   `ASTROMECH_RESOURCE_ID` and `ASTROMECH_FENCING_TOKEN`. No shell is involved, so
   no input can be read as a command.
+- **Pipeline tokens are held back.** The script inherits the worker's
+  environment *except* the pipeline's sign-in tokens and Astromech's storage
+  key: `SYSTEM_ACCESSTOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`,
+  `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_RUNTIME_URL`,
+  `ACTIONS_RESULTS_URL`, `ACTIONS_CACHE_URL`, `GITHUB_TOKEN`, `GH_TOKEN` and
+  `ASTROMECH_TABLE_CONNECTION_STRING`. Astromech has already signed in with
+  them; a script that had them could sign in as the runner or leak them. The
+  log names what was held back (never the values). A script that really needs
+  one gets it only if the stage names it in `env`. Managed identity variables
+  (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`) are passed on, so
+  `az login --identity` still works.
 - **Output** streams to the log as it comes, with secret-looking strings masked.
   The audit record gets the exit code, SHA-256s of the script and its output,
   and the end of the output.
@@ -960,7 +971,8 @@ means done; a missing interpreter or an edited script means nothing ran
 with secret-looking strings masked. `-Check` and `-Want` work like `check` and
 `want`, and `-BusyCheck` like `busy_check`. `-Arguments`, `-Environment` (a
 hashtable, not for secrets) and `-WorkingDirectory` match `args`, `env` and
-`cwd`. It takes the same policy switches and `-MaxMinutes` as
+`cwd`. The same pipeline tokens are held back from the script, unless named in
+`-Environment`. It takes the same policy switches and `-MaxMinutes` as
 `New-AstroStage`. Each file is pinned with the
 runbook and hashed again right before it runs. `-Shell` is `python`, `pwsh`,
 `powershell`, `bash` or `dotnet`; set `ASTROMECH_SHELL_<NAME>` to an absolute

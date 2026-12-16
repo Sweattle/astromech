@@ -59,6 +59,15 @@ What the Runner and the stage do between them:
   ``ASTROMECH_RESOURCE_ID`` and ``ASTROMECH_FENCING_TOKEN``. Arguments are a
   fixed list given in the runbook. Nothing goes through a shell, so no input can
   be read as a command.
+* **Tokens withheld.** The script inherits the worker's environment, except
+  the pipeline's sign-in tokens and Astromech's own storage key
+  (`WITHHELD_VARIABLES`: ``SYSTEM_ACCESSTOKEN``, ``ACTIONS_ID_TOKEN_*``,
+  ``GITHUB_TOKEN``, ``ASTROMECH_TABLE_CONNECTION_STRING``...). Astromech has
+  already used them to sign in; a script, or anything it starts, gets no copy
+  to leak or to sign in as the runner with. The names withheld (never the
+  values) are written to the log. A stage that really needs one names it in
+  ``env``, which always wins. Managed identity variables (``IDENTITY_*``) are
+  left alone, so ``az login --identity`` still works.
 
 Interpreters. `shell` is one of ``python`` (the Python running Astromech),
 ``pwsh`` (PowerShell 7), ``powershell`` (Windows PowerShell 5.1, on Windows
@@ -101,6 +110,29 @@ SHELLS = ("python", "pwsh", "powershell", "bash", "dotnet")
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 # After this many seconds with no output, say the script is still running.
 DEFAULT_HEARTBEAT_SECONDS = 30.0
+
+# Not passed on from the worker's environment to a script: the pipeline's
+# sign-in tokens and Astromech's own storage key. Astromech reads them itself to
+# sign in; a script that has them can sign in as the runner (and write the
+# ledger, the lease or the audit trail) or leak them. A stage that needs one
+# must name it in `env`. Same list as the PowerShell module's
+# $AstroWithheldVariables, so a script sees the same under both.
+WITHHELD_VARIABLES = frozenset({
+    # Azure DevOps: the job's access token, when the pipeline maps it.
+    "SYSTEM_ACCESSTOKEN",
+    # GitHub Actions: what mints an OIDC token for the workflow, the runner's
+    # own service token, and the repository tokens workflows often map.
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_RUNTIME_URL",
+    "ACTIONS_RESULTS_URL",
+    "ACTIONS_CACHE_URL",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    # Astromech's own storage: a connection string may carry the account key.
+    "ASTROMECH_TABLE_CONNECTION_STRING",
+})
 
 # What is kept of the output for the audit record (the log gets all of it).
 _STDOUT_TAIL_CHARS = 3000
@@ -165,7 +197,8 @@ class ScriptStage:
         heartbeat: Seconds of silence before a "still running" line is
             written; None for none.
         env: Extra environment variables for the script (not secrets: use the
-            environment of the worker for those).
+            environment of the worker for those). A name from
+            `WITHHELD_VARIABLES` given here is passed on as given.
         cwd: Where the script runs; the current directory if None.
         base: The folder relative paths are taken from; by default the folder
             of the calling module.
@@ -316,7 +349,9 @@ class ScriptStage:
         prefix = f"[{ctx.stage.value}{' ' + label if label else ''}] "
         # Build the environment once, so the az guard checks exactly the
         # environment (PATH, AZURE_CONFIG_DIR) that the script will run with.
-        env = self._environment(ctx)
+        env, withheld = self._environment(ctx)
+        if withheld:
+            _say(f"{prefix}not passed to the script: {', '.join(withheld)}")
         if self.needs_az:
             # Raises AzAccountRefused (a PreIssuanceFailure) on a work or
             # unknown account, before the script is started: nothing ran.
@@ -382,9 +417,13 @@ class ScriptStage:
                     f"ran past its {self.timeout:g}s timeout and was stopped; "
                     "its outcome is unknown")
 
-    def _environment(self, ctx: StageContext) -> dict[str, str]:
-        env = dict(os.environ)
+    def _environment(self, ctx: StageContext) -> tuple[dict[str, str], list[str]]:
+        """The script's environment, and the names withheld from it."""
+        env, withheld = inherited_environment(os.environ)
         env.update(self.env)
+        # A token named in `env` was passed on on purpose: not withheld.
+        named = {name.upper() for name in self.env}
+        withheld = [name for name in withheld if name.upper() not in named]
         env.update({
             "ASTROMECH_RUNBOOK_ID": ctx.runbook_id,
             "ASTROMECH_RUN_ID": ctx.run_id,
@@ -404,7 +443,7 @@ class ScriptStage:
             env.setdefault("MSBUILDDISABLENODEREUSE", "1")
             env.setdefault("DOTNET_CLI_USE_MSBUILD_SERVER", "0")
             env.setdefault("UseSharedCompilation", "false")
-        return env
+        return env, withheld
 
 
 # --------------------------------------------------------------------------- #
@@ -422,6 +461,22 @@ def from_input(name: str, default: str | None = None) -> Callable[[StageContext]
         return value
 
     return want
+
+
+def inherited_environment(
+        environ: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """`environ` without `WITHHELD_VARIABLES`, and the names left out (sorted).
+
+    Names are compared without regard to case, as Windows does.
+    """
+    kept: dict[str, str] = {}
+    withheld: list[str] = []
+    for name, value in environ.items():
+        if name.upper() in WITHHELD_VARIABLES:
+            withheld.append(name)
+        else:
+            kept[name] = value
+    return kept, sorted(withheld)
 
 
 def input_variable(name: str) -> str:
@@ -584,6 +639,7 @@ __all__ = [
     "DEFAULT_HEARTBEAT_SECONDS",
     "SHELLS",
     "UNCHECKED",
+    "WITHHELD_VARIABLES",
     "CheckFailed",
     "ScriptError",
     "ScriptLaunchError",
@@ -593,5 +649,6 @@ __all__ = [
     "ScriptTimeout",
     "find_interpreter",
     "from_input",
+    "inherited_environment",
     "input_variable",
 ]
