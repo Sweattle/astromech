@@ -78,6 +78,9 @@ env:
   STARTED_BY: ${{ github.triggering_actor }}
   VALUE: ${{ inputs.value }}
   STORAGE_ACCOUNT: ${{ vars.ASTROMECH_STORAGE_ACCOUNT }}
+  RESOURCE_GROUP: ${{ vars.ASTROMECH_RESOURCE_GROUP }}
+  AUTOMATION_ACCOUNT: ${{ vars.ASTROMECH_AUTOMATION_ACCOUNT }}
+  APPROVER_ACCOUNT: ${{ vars.ASTROMECH_APPROVER_ACCOUNT }}
   PAUSE_RETRIES: "3"               # jobs to start on exit 6 before this job fails
 
 jobs:
@@ -113,8 +116,8 @@ jobs:
               Value          = $env:VALUE
             } | ConvertTo-Json -Compress
             & ./.github/scripts/Start-AstroJob.ps1 -Kind Run -GateOk `
-              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
-              -AutomationAccount '${{ vars.ASTROMECH_AUTOMATION_ACCOUNT }}' `
+              -ResourceGroup $env:RESOURCE_GROUP `
+              -AutomationAccount $env:AUTOMATION_ACCOUNT `
               -Runbook $env:RUNBOOK -ParametersJson $parameters -PauseRetries $env:PAUSE_RETRIES
             exit $LASTEXITCODE
 
@@ -174,8 +177,8 @@ jobs:
               StorageAccount = $env:STORAGE_ACCOUNT
             } | ConvertTo-Json -Compress
             & ./.github/scripts/Start-AstroJob.ps1 -Kind Approval `
-              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
-              -AutomationAccount '${{ vars.ASTROMECH_APPROVER_ACCOUNT }}' `
+              -ResourceGroup $env:RESOURCE_GROUP `
+              -AutomationAccount $env:APPROVER_ACCOUNT `
               -Runbook $env:APPROVER_RUNBOOK -ParametersJson $parameters
             exit $LASTEXITCODE
 
@@ -200,7 +203,7 @@ jobs:
               Value          = $env:VALUE
             } | ConvertTo-Json -Compress
             & ./.github/scripts/Start-AstroJob.ps1 -Kind Run `
-              -ResourceGroup '${{ vars.ASTROMECH_RESOURCE_GROUP }}' `
-              -AutomationAccount '${{ vars.ASTROMECH_AUTOMATION_ACCOUNT }}' `
+              -ResourceGroup $env:RESOURCE_GROUP `
+              -AutomationAccount $env:AUTOMATION_ACCOUNT `
               -Runbook $env:RUNBOOK -ParametersJson $parameters -PauseRetries $env:PAUSE_RETRIES
             exit $LASTEXITCODE

@@ -73,8 +73,11 @@ variables:
   # The run.
   TEMPLATE_KIND: ${{ parameters.template }}
   TARGET_REGION: ${{ parameters.targetRegion }}
-  # A runtime expression: the runId parameter if given, else this build's id.
-  RUN_ID: $[ coalesce('${{ parameters.runId }}', variables['Build.BuildId']) ]
+  # The runId parameter if given, else this build's id. The parameter goes in
+  # a variable of its own first: pasted into the expression's quotes, a value
+  # with a ' in it would rewrite the expression.
+  RUN_ID_PARAMETER: ${{ parameters.runId }}
+  RUN_ID: $[ coalesce(variables['RUN_ID_PARAMETER'], variables['Build.BuildId']) ]
   MAX_PAUSES: 4
   TERRAFORM_VERSION: 1.9.8
 

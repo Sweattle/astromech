@@ -82,8 +82,12 @@ env:
   AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ASTROMECH_RUN_ID: ${{ github.run_id }}            # one workflow run = one Astromech run
   ASTROMECH_RESOURCE: ${{ inputs.resource }}
-  # A rerun must pass the same inputs, so keep them in one place.
-  RUN_INPUTS: --input value=${{ inputs.value }} --input path=${{ github.workspace }}/hello-world.json
+  # The run's inputs. A rerun must pass the same ones, so keep them in one
+  # place. The steps pass them quoted ("value=$INPUT_VALUE"): left unquoted, a
+  # value with spaces in it would add options of its own to the command, such
+  # as a different --table-endpoint or --audit-store.
+  INPUT_VALUE: ${{ inputs.value }}
+  INPUT_PATH: ${{ github.workspace }}/hello-world.json
   ASTROMECH_PAUSE_RETRIES: "3"                      # tries on exit 6 before the job fails
   ASTROMECH_PAUSE_SECONDS: "60"
 
@@ -109,10 +113,10 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.ASTROMECH_RUNNER_CLIENT_ID }}   # runner identity
           ASTROMECH_GATE_OK: "true"   # stopping at the gate is how this job is meant to end
           STARTED_BY: ${{ github.triggering_actor }}
-        # $RUN_INPUTS is left unquoted on purpose: it holds several options.
         run: >-
           .github/scripts/astromech-run.sh "$RUNNER_TEMP/result-run.json"
-          $RUN_INPUTS --started-by "$STARTED_BY"
+          --input "value=$INPUT_VALUE" --input "path=$INPUT_PATH"
+          --started-by "$STARTED_BY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -164,7 +168,8 @@ jobs:
           STARTED_BY: ${{ github.triggering_actor }}
         run: >-
           .github/scripts/astromech-run.sh "$RUNNER_TEMP/result-approve.json"
-          $RUN_INPUTS --started-by "$STARTED_BY"
+          --input "value=$INPUT_VALUE" --input "path=$INPUT_PATH"
+          --started-by "$STARTED_BY"
 
       - name: astromech status
         if: always()
