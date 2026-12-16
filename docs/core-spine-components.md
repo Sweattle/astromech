@@ -273,7 +273,8 @@ the README for a sample pipeline.
 | Two workers act on one resource | Fenced lease; every write checks the token |
 | A long step outlives the lease | Heartbeat renews at TTL/3; lease checked right before every side effect |
 | A gated stage runs without approval | Runner stops until an `Approval` is in the approvals store |
-| A run approves its own gate | Approvals in their own table; the runner identity can only read it |
+| A run approves its own gate | Approvals in their own table; the runner identity can only read it, and every run refuses to start if it can write there |
+| The person who started a run approves it | Opt-in four eyes: `approve --require-distinct-approver` / `-RequireDistinctApprover` |
 | An edited runbook resumes under old rules | Runner compares stored vs declared stage policy and fails |
 | A crash repeats an irreversible step | Ledger intent + persisted continuation token; no blind re-issue |
 | Lost updates under contention | Version compare-and-set, ETag If-Match |

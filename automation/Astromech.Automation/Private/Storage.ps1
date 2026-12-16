@@ -389,6 +389,39 @@ function Get-AstroPartition {
     return , $rows.ToArray()
 }
 
+function Test-AstroTableWritable {
+    # $true if the signed-in identity can add a row to $Table. It tries: it
+    # inserts a throwaway row, then deletes it. HTTP 403 means it cannot. A
+    # missing table is created first, because an identity that can create the
+    # table can also write to it. Any other answer throws: the caller cannot
+    # tell, so it must stop. In memory, the tables in Memory.ReadOnlyTables
+    # stand for ones this identity may only read.
+    param($Context, [string]$Table)
+    if ($Context.Kind -eq 'Memory') { return $Table -notin $Context.Memory.ReadOnlyTables }
+    # Real approval partitions are encode(runbook_id|run_id), and runbook ids
+    # never start with "@", so a probe row is never read as an approval.
+    $probe = @{ PartitionKey = '@astromech-write-probe'; RowKey = [guid]::NewGuid().ToString('N') }
+    foreach ($attempt in 1, 2) {
+        $response = Send-AstroRequest $Context Table POST $Table -Headers @{ Prefer = 'return-no-content' } `
+            -Body (ConvertTo-AstroTableBody $probe) -ContentType 'application/json'
+        if ($response.Status -in 201, 204) {
+            # A leftover probe row is harmless, so a failed delete is ignored.
+            try {
+                [void](Send-AstroRequest $Context Table DELETE (Get-AstroEntityPath $Table $probe.PartitionKey $probe.RowKey) `
+                    -Headers @{ 'If-Match' = '*' })
+            } catch { Write-Verbose "probe row left in $Table ($(Get-AstroErrorText $_))" }
+            return $true
+        }
+        if ($response.Status -eq 403) { return $false }
+        if ($response.Status -ne 404 -or $attempt -eq 2) { throw (Get-AstroResponseError "test writing to table $Table" $response) }
+        $body = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-AstroJson @{ TableName = $Table } -Compact))
+        $created = Send-AstroRequest $Context Table POST 'Tables' -Headers @{ Prefer = 'return-no-content' } `
+            -Body $body -ContentType 'application/json'
+        if ($created.Status -eq 403) { return $false }
+        if ($created.Status -notin 201, 204, 409) { throw (Get-AstroResponseError "create table $Table" $created) }
+    }
+}
+
 function New-AstroTable {
     # Create a table if it is missing.
     param($Context, [string]$Table)

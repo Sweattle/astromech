@@ -257,6 +257,14 @@ function Invoke-AstroRunbook {
     .PARAMETER NoHeartbeat
     Do not renew the lease in the background. The lease is still stretched
     to cover each stage's -MaxMinutes before the stage starts.
+
+    .PARAMETER AllowSelfApproval
+    Run even if this identity can write approvals. Before anything else, a
+    run checks that its identity cannot write to the approvals table (it
+    tries, with a throwaway row): if it could, it could approve its own
+    gates, so the run refuses. Use this only for a trial. The check is
+    skipped for the in-memory store and a local emulator, where there is
+    only one identity.
     #>
     [CmdletBinding()]
     param(
@@ -269,6 +277,7 @@ function Invoke-AstroRunbook {
         [ValidateRange(1, 100000)][int]$TimeBudgetMinutes = 165,
         [ValidateRange(1, 180)][int]$LeaseMinutes = 5,
         [switch]$NoHeartbeat,
+        [switch]$AllowSelfApproval,
         [switch]$PassThru
     )
     if ($Runbook.PSObject.TypeNames -notcontains 'Astromech.Runbook') { throw '-Runbook must come from New-AstroRunbook' }
@@ -282,6 +291,15 @@ function Invoke-AstroRunbook {
         if ($stage.MaxMinutes -gt $TimeBudgetMinutes) {
             throw "stage '$($stage.Id)' may take $($stage.MaxMinutes) minutes, more than the job's $TimeBudgetMinutes minute budget; it could never start"
         }
+    }
+
+    # A run must not be able to approve its own gates.
+    if (-not $Context.SingleIdentity -and (Test-AstroTableWritable $Context $Context.ApprovalsTable)) {
+        $problem = "the identity running this ($($Context.WorkloadIdentity)) can write to the approvals table '$($Context.ApprovalsTable)', so a run could approve its own gates"
+        if (-not $AllowSelfApproval) {
+            throw "$problem. Give it Storage Table Data Reader on that one table and no Table role on the whole account, so only the approver identity can write approvals. For a trial, -AllowSelfApproval runs anyway."
+        }
+        Write-Warning "$problem. Running anyway (-AllowSelfApproval)."
     }
 
     # Inputs are stored as text, so make every value a string once, here.

@@ -250,6 +250,20 @@ access. Then a run can never approve its own gate. Astromech records whoever
 `--by` names, plus your pointer to the evidence (`--evidence`). The first
 approval for a stage stands.
 
+Every `run` checks the first part for you. It tries to write a throwaway row to
+the approvals table (and deletes it). If that works, the run refuses to start
+(exit 64) and says which grant to change: a role on the whole storage account
+includes the approvals table. `--allow-self-approval`
+(`ASTROMECH_ALLOW_SELF_APPROVAL=true`) runs anyway, with a warning, for a trial.
+A local emulator is never checked: there every caller uses the same account key.
+
+For four eyes, add `--require-distinct-approver`
+(`ASTROMECH_REQUIRE_DISTINCT_APPROVER=true`) to `approve`. It refuses an
+approval whose only approver is the person who started the run
+(`--started-by`). `--by` may list several people, separated by commas; one who
+didn't start the run is enough. Names are compared ignoring case, so start and
+approve must name people the same way: both logins, or both email addresses.
+
 ### Reversibility
 
 | Value | Meaning | If the worker dies mid-stage |
@@ -417,7 +431,9 @@ Command-specific options:
 | `--inputs-file` | `run` | A JSON object of string inputs |
 | `--started-by` | `run` | Who asked for the run. Default `BUILD_REQUESTEDFOR`, then your user name, then `astromech-cli` |
 | `--wait-ok` | `run` | Exit 0 instead of 2 when the run stops at a gate |
+| `--allow-self-approval` (or `ASTROMECH_ALLOW_SELF_APPROVAL=true`) | `run` | Run even if this identity can write approvals. Trials only |
 | `--evidence` (or `--reference`) | `approve` | Where the approval is recorded: a URL or ticket id |
+| `--require-distinct-approver` (or `ASTROMECH_REQUIRE_DISTINCT_APPROVER=true`) | `approve` | Four eyes: refuse if the only approver started the run |
 | `--confirm-irreversible` | `reopen` | Required to reopen an irreversible stage |
 
 `reopen --by` defaults to `BUILD_REQUESTEDFOR` or your user name. `approve` and
@@ -956,6 +972,7 @@ in flight: the name is part of every storage key.
 | `-TimeBudgetMinutes` | When to stop cleanly between stages | 165 |
 | `-LeaseMinutes` | Lease length between renewals | 5 |
 | `-NoHeartbeat` | Don't renew the lease in the background | off |
+| `-AllowSelfApproval` | Run even if this identity can write approvals (trials only). Without it, a run whose identity can write to the approvals table refuses to start | off |
 | `-PassThru` | Return the summary as an object: no output lines, no error | off |
 
 Each Automation job has a new job id, so the run id must be one you choose (a
@@ -1022,9 +1039,13 @@ pipeline, for example:
    skipped and the gated stage runs.
 
 Why a separate identity: the runbook's identity can only read the approvals
-table, so a run can never approve its own gate. Approvals are insert-only; the
+table, so a run can never approve its own gate. `Invoke-AstroRunbook` checks
+this before every run and refuses if its identity can write approvals
+(`-AllowSelfApproval` overrides it for a trial). Approvals are insert-only; the
 first for a stage stands. Astromech doesn't decide who may approve. The caller
-says who did and points at its evidence.
+says who did and points at its evidence. For four eyes, pass
+`-RequireDistinctApprover` to `Approve-AstroStage` (or `Approve-Stage.ps1`): it
+refuses an approval whose only approver started the run.
 
 `Approve-AstroStage` signs in with a managed identity, so it runs as a
 runbook too: [Approve-Stage.ps1](../samples/automation/approve-stage/Approve-Stage.ps1),

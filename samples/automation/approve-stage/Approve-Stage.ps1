@@ -47,6 +47,10 @@ param(
     # The client id of a user-assigned managed identity, if the approver
     # account uses one. Leave it out for the system-assigned identity.
     [string]$ClientId,
+    # Four eyes: refuse if the only approver is who started the run. -By and
+    # the run's StartedBy must name people the same way (both logins, or both
+    # emails).
+    [switch]$RequireDistinctApprover,
     # For tests only: a ready-made context from New-AstroContext. Leave it out.
     [object]$Context
 )
@@ -63,7 +67,7 @@ if (-not $Context) {
 # Record the approval. Approve-AstroStage throws on a bad stage id or an
 # empty -By, which ends the job Failed so the caller sees it.
 $approval = Approve-AstroStage -Context $Context -RunbookId $RunbookId -RunId $RunId `
-    -StageId $StageId -By $By -Evidence $Evidence
+    -StageId $StageId -By $By -Evidence $Evidence -RequireDistinctApprover:$RequireDistinctApprover
 
 # Say what happened in plain words for the job log...
 if ($approval.Created) {

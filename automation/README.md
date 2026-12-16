@@ -6,7 +6,7 @@ A PowerShell 7 module that runs inside Azure Automation and adds the safety laye
 
 | Automation gap | What the module does |
 |---|---|
-| No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in their own table that the runbook's identity can only read. |
+| No approval gates | A gated stage stops the job with `waiting-for-approval`. Approvals sit in their own table that the runbook's identity can only read, and every run refuses to start if its identity can write there. |
 | No checkpoints in PowerShell 7 | A ledger. A new job with the same run id skips finished stages and never repeats an irreversible one. |
 | Jobs stopped at 3 hours | A time budget stops the job cleanly between stages (`paused`). The next job carries on. |
 | A job can die while Azure works on a slow change | The stage saves Azure's operation URL (`Save-AstroOperation`). The next job asks it, waits, and never sends the change twice. |

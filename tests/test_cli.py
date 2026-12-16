@@ -42,6 +42,7 @@ class Env:
         self.approvals = ApprovalLog(InMemoryApprovalStore(), self.clock)
         self.sink = InMemoryAuditSink()
         self.factory_calls = 0
+        self.runner_can_approve = False  # what the approvals-write probe finds
 
     def factory(self, args: argparse.Namespace, environ: Mapping[str, str]) -> Services:
         self.factory_calls += 1
@@ -49,6 +50,7 @@ class Env:
             lock_store=self.lock_store, ledger=self.ledger, runs=self.runs,
             approvals=self.approvals, audit=AuditEmitter(self.sink, self.clock), clock=self.clock,
             workload_identity="test-pipeline",
+            runner_can_approve=lambda: self.runner_can_approve,
         )
 
     def cli(
@@ -738,3 +740,111 @@ def test_a_runbook_whose_pinned_source_is_missing_is_a_bad_request(
         assert code == EXIT_USAGE and "missing.ps1" in text
     finally:
         sys.modules.pop("broken_book", None)
+
+
+# --------------------------------------------------------------------------- #
+# A run cannot approve its own gates
+# --------------------------------------------------------------------------- #
+
+
+def test_run_refuses_when_its_identity_can_write_approvals() -> None:
+    env = Env()
+    env.runner_can_approve = True
+    code, text = _run(env)
+    assert code == EXIT_USAGE
+    assert "can write to the approvals table 'astromechapprovals'" in text
+    assert "Storage Table Data Reader" in text
+    assert cli_runbook.ACTS == {}
+    assert env.runs.get("deploy", "7") is None
+
+
+def test_allow_self_approval_runs_anyway_with_a_warning() -> None:
+    env = Env()
+    env.runner_can_approve = True
+    code, text = _run(env, "--allow-self-approval")
+    assert code == 2
+    assert "Running anyway (--allow-self-approval)" in text
+    assert cli_runbook.ACTS == {"prep": 1}
+
+
+def test_allow_self_approval_can_come_from_the_environment() -> None:
+    env = Env()
+    env.runner_can_approve = True
+    code, text = _run(env, environ={"ASTROMECH_ALLOW_SELF_APPROVAL": "true"})
+    assert code == 2
+    assert "Running anyway" in text
+
+
+def test_a_runner_that_cannot_write_approvals_runs_with_no_warning() -> None:
+    env = Env()
+    code, text = _run(env)
+    assert code == 2
+    assert "approvals table" not in text
+
+
+@pytest.mark.parametrize("conn, local", [
+    ("UseDevelopmentStorage=true", True),
+    ("DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=k;"
+     "TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;", True),
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://localhost:10002/a", True),
+    ("DefaultEndpointsProtocol=https;AccountName=prod;AccountKey=k;"
+     "EndpointSuffix=core.windows.net", False),
+    ("AccountName=a;AccountKey=k;TableEndpoint=https://a.table.core.windows.net", False),
+    ("AccountName=a;AccountKey=k;TableEndpoint=https://127.0.0.1.evil.example/a", False),
+])
+def test_only_a_local_emulator_skips_the_approvals_write_check(
+    conn: str, local: bool
+) -> None:
+    from astromech.cli import is_local_emulator
+
+    assert is_local_emulator(conn) is local
+
+
+# --------------------------------------------------------------------------- #
+# Four eyes: --require-distinct-approver
+# --------------------------------------------------------------------------- #
+
+
+def _approve(env: Env, by: str, *extra: str,
+             environ: Mapping[str, str] | None = None) -> tuple[int, str]:
+    return env.cli("approve", "--runbook", RB, "--run-id", "7", "--stage", "apply",
+                   "--by", by, *extra, environ=environ)
+
+
+def test_four_eyes_refuses_the_person_who_started_the_run() -> None:
+    env = Env()
+    assert _run(env, "--started-by", "Alice")[0] == 2
+    code, text = _approve(env, "alice", "--require-distinct-approver")
+    assert code == EXIT_USAGE
+    assert "started this run and cannot also approve it" in text
+    assert env.approvals.find("deploy", "7", "apply") is None
+
+
+def test_four_eyes_accepts_someone_else() -> None:
+    env = Env()
+    _run(env, "--started-by", "alice")
+    code, _ = _approve(env, "bob", "--require-distinct-approver")
+    assert code == 0
+    assert _run(env, "--started-by", "alice")[0] == 0
+
+
+def test_four_eyes_accepts_a_list_with_someone_else_in_it() -> None:
+    env = Env()
+    _run(env, "--started-by", "alice")
+    code, _ = _approve(env, "alice, bob", "--require-distinct-approver")
+    assert code == 0
+
+
+def test_four_eyes_can_come_from_the_environment() -> None:
+    env = Env()
+    _run(env, "--started-by", "alice")
+    code, _ = _approve(env, "alice",
+                       environ={"ASTROMECH_REQUIRE_DISTINCT_APPROVER": "true"})
+    assert code == EXIT_USAGE
+
+
+def test_without_four_eyes_the_starter_may_approve() -> None:
+    env = Env()
+    _run(env, "--started-by", "alice")
+    code, _ = _approve(env, "alice")
+    assert code == 0

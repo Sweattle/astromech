@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import sys
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -143,6 +144,10 @@ class Services:
     # reopen (state + audit), ensure_storage(approvals=True) for approve.
     ensure_storage: Callable[..., None] = field(default=lambda **_: None)
     audit_reader: AuditReader | None = None
+    # True if this identity can write approvals, so a run could approve its
+    # own gates. `run` refuses then. False against a local emulator, where
+    # there is only one identity to start with.
+    runner_can_approve: Callable[[], bool] = field(default=lambda: False)
 
     @property
     def lock(self) -> FencedLock:
@@ -176,6 +181,7 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
         AzureTableLedgerStore,
         AzureTableLockStore,
         AzureTableRunStore,
+        can_write_table,
     )
 
     make_client: Callable[[str], TableClient]
@@ -273,7 +279,29 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
         workload_identity=identity,
         ensure_storage=ensure_storage,
         audit_reader=sink,
+        runner_can_approve=(
+            (lambda: False) if conn is not None and is_local_emulator(conn)
+            else (lambda: can_write_table(approvals_client))
+        ),
     )
+
+
+def is_local_emulator(connection_string: str) -> bool:
+    """True if `connection_string` points at a storage emulator on this machine
+    (Azurite). There every caller signs in with the same account key, so runner
+    and approver cannot be kept apart."""
+    parts: dict[str, str] = {}
+    for pair in connection_string.split(";"):
+        name, sep, value = pair.partition("=")
+        if sep:
+            parts[name.strip().lower()] = value.strip()
+    if parts.get("usedevelopmentstorage", "").lower() == "true":
+        return True
+    endpoint = parts.get("tableendpoint")
+    if not endpoint:
+        return False
+    host = urllib.parse.urlsplit(endpoint).hostname or ""
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def _blob_sink(
@@ -725,6 +753,7 @@ def cmd_run(
     inputs = _parse_inputs(args)
     svc = services()
     svc.ensure_storage()
+    _check_runner_cannot_approve(args, svc, out)
     runner = Runner(
         lock=svc.lock, ledger=svc.ledger, runs=svc.runs, approvals=svc.approvals,
         audit=svc.audit, audit_reader=svc.audit_reader,
@@ -761,6 +790,30 @@ def cmd_run(
     if result.outcome is RunOutcome.WAITING_FOR_APPROVAL and args.wait_ok:
         code = 0
     return _Result(code, payload)
+
+
+def _check_runner_cannot_approve(
+    args: argparse.Namespace, svc: Services, out: Output
+) -> None:
+    """Refuse to run if this identity can write approvals: it could approve
+    its own gates. `--allow-self-approval` turns the refusal into a warning."""
+    if not svc.runner_can_approve():
+        return
+    problem = (
+        f"the identity running this ({svc.workload_identity}) can write to the "
+        f"approvals table {args.approvals_table!r}, so a run could approve its "
+        "own gates"
+    )
+    if args.allow_self_approval:
+        out.issue("warning", f"{problem}. Running anyway (--allow-self-approval).")
+        return
+    raise UsageError(
+        f"{problem}. Give it Storage Table Data Reader on that one table and no "
+        "Table role on the whole account, so only the approver identity can "
+        "write approvals (docs/core-spine-components.md, \"Approvals\"). For a "
+        "trial, --allow-self-approval (ASTROMECH_ALLOW_SELF_APPROVAL=true) runs "
+        "anyway."
+    )
 
 
 def _report_outcome(
@@ -832,6 +885,25 @@ def cmd_status(
     return _Result(code, payload)
 
 
+def _check_distinct_approver(approved_by: str, started_by: str | None) -> None:
+    """Refuse an approval given only by the person who started the run.
+
+    `approved_by` may name several people, separated by commas (the samples
+    join every approver found). One of them who is not the starter is enough.
+    Names are compared ignoring case, so both must be in the same form (both
+    logins, or both email addresses)."""
+    starter = (started_by or "").strip().casefold()
+    if not starter:
+        raise UsageError(
+            "--require-distinct-approver: the run does not say who started it, "
+            "so the approver cannot be checked against them")
+    approvers = {a.strip().casefold() for a in approved_by.split(",") if a.strip()}
+    if approvers <= {starter}:
+        raise UsageError(
+            f"--require-distinct-approver: {approved_by.strip()} started this run "
+            "and cannot also approve it; someone else must")
+
+
 def cmd_approve(
     args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
     out: Output,
@@ -846,6 +918,8 @@ def cmd_approve(
     svc = services()
     svc.ensure_storage(approvals=True)
     run = _require_run(svc, runbook, args.run_id)
+    if args.require_distinct_approver:
+        _check_distinct_approver(args.approved_by, run.started_by)
     # An approval is for the code the approver saw. If the runbook has changed
     # since the run began, that is not this code.
     pin = _pin(svc, run, runbook)
@@ -1210,6 +1284,11 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                      default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
                      or env("USER") or "astromech-cli",
                      help="who asked for the run [BUILD_REQUESTEDFOR]")
+    run.add_argument("--allow-self-approval", action="store_true",
+                     default=env("ASTROMECH_ALLOW_SELF_APPROVAL", "").lower() == "true",
+                     help="run even if this identity can write approvals (trials "
+                          "only: a run could then approve its own gates) "
+                          "[ASTROMECH_ALLOW_SELF_APPROVAL]")
     run.add_argument("--wait-ok", action="store_true",
                      help="exit 0 (not 2) when the run stops at a gate; the "
                           "'outcome' output still says waiting-for-approval")
@@ -1224,8 +1303,13 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                               "for example from the pipeline's approval record)")
     approve.add_argument("--evidence", "--reference", dest="evidence", default="",
                          help="where the approval is recorded (a URL or ticket id)")
+    approve.add_argument("--require-distinct-approver", action="store_true",
+                         default=env("ASTROMECH_REQUIRE_DISTINCT_APPROVER", "").lower()
+                         == "true",
+                         help="refuse if the only approver is who started the run "
+                              "(four eyes) [ASTROMECH_REQUIRE_DISTINCT_APPROVER]")
 
-    repin = sub.add_parser("repin", parents=[common],
+    repin =sub.add_parser("repin", parents=[common],
                            help="accept that the runbook changed since a run began")
     repin.add_argument("--by", dest="approved_by",
                        help="who accepts the change (required)")

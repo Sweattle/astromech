@@ -36,8 +36,9 @@ read the other's runs.
   acting on it together.
 - **Safe re-runs.** A ledger records each finished stage, so a crashed run
   resumes where it stopped and never repeats an irreversible step.
-- **Approval gates.** A stage marked as gated waits for a person. The runner's
-  identity can't approve its own gate.
+- **Approval gates.** A stage marked as gated waits for a person. A run
+  refuses to start if its own identity could write an approval, so it can't
+  approve its own gate.
 - **A pinned runbook.** A run that waits at a gate for days never resumes on
   code nobody approved.
 - **An audit trail you can trust.** Every step is hash-chained, and it can be

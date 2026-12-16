@@ -39,6 +39,12 @@ function Approve-AstroStage {
 
     .PARAMETER Evidence
     Where the approval came from: the ADO approval URL, a ticket id.
+
+    .PARAMETER RequireDistinctApprover
+    Four eyes: refuse if the only approver is the person who started the run.
+    -By may name several people separated by commas; one who is not the
+    starter is enough. Names are compared ignoring case, so -By and the run's
+    -StartedBy must be in the same form (both logins, or both emails).
     #>
     [CmdletBinding()]
     param(
@@ -48,7 +54,8 @@ function Approve-AstroStage {
         [Parameter(Mandatory)][string]$RunId,
         [Parameter(Mandatory)][string]$StageId,
         [Parameter(Mandatory)][string]$By,
-        [string]$Evidence = ''
+        [string]$Evidence = '',
+        [switch]$RequireDistinctApprover
     )
     $parts = Get-AstroRunbookParts $Runbook $RunbookId
     if (-not $By.Trim()) { throw 'an approval must name who approved it' }
@@ -59,6 +66,15 @@ function Approve-AstroStage {
         $stage = $parts.Runbook.Stages | Where-Object { $_.Id -ceq $StageId } | Select-Object -First 1
         if (-not $stage) { throw "runbook '$($parts.Id)' has no stage '$StageId'" }
         if (-not $stage.Gated) { throw "stage '$StageId' of runbook '$($parts.Id)' is not gated" }
+    }
+    if ($RequireDistinctApprover) {
+        $run = Get-AstroRun $Context $parts.Id $RunId
+        $starter = if ($run) { ([string]$run.started_by).Trim() } else { '' }
+        if (-not $starter) { throw '-RequireDistinctApprover: the run does not say who started it, so the approver cannot be checked against them' }
+        $approvers = @($By.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (-not @($approvers | Where-Object { $_ -ne $starter })) {
+            throw "-RequireDistinctApprover: $($By.Trim()) started this run and cannot also approve it; someone else must"
+        }
     }
 
     $created = Add-AstroApprovalRow $Context $parts.Id $RunId $StageId $By.Trim() $Evidence

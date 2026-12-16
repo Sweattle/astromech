@@ -67,7 +67,8 @@ Three rules make the gate hold:
 
 - **Two identities.** The one that runs runbooks can read approvals but not
   write them. Only the approver identity can write them. So a run can never
-  approve its own gate.
+  approve its own gate. Every run checks this before it starts, and refuses
+  (exit 64) if its identity can write approvals.
 - **The approver identity is locked behind your tool's approval.** In Azure
   DevOps, put an Approvals check on its service connection. In GitHub, give
   it only a federated credential for the protected environment. Elsewhere,

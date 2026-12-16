@@ -108,6 +108,10 @@ function New-AstroContext {
         AuditHeads        = @{}          # per-run cache of the end of the audit trail
         Token             = @{ Value = $null; Expires = [datetime]::MinValue }
         WorkloadIdentity  = $WorkloadIdentity
+        # $true where runner and approver cannot be kept apart (the in-memory
+        # store, an emulator's one account key), so Invoke-AstroRunbook does
+        # not check that this identity cannot write approvals.
+        SingleIdentity    = $true
         FakeClock         = $null
         PollSeconds       = $PollSeconds          # between looks at a slow Azure change
         OperationReader   = $OperationReader      # how to ask about a saved operation URL ($null: managed identity)
@@ -120,11 +124,12 @@ function New-AstroContext {
             $context.TableEndpoint = "https://$StorageAccount.table.core.windows.net"
             $context.BlobEndpoint = "https://$StorageAccount.blob.core.windows.net"
             $context.ClientId = $ClientId
+            $context.SingleIdentity = $false
             if (-not $WorkloadIdentity) { $context.WorkloadIdentity = 'automation-managed-identity' }
         }
         'Memory' {
             $context.Kind = 'Memory'
-            $context.Memory = [hashtable]::Synchronized(@{ Tables = @{}; Blobs = @{}; ETag = 0; Immutable = $false; FailAudit = $false })
+            $context.Memory = [hashtable]::Synchronized(@{ Tables = @{}; Blobs = @{}; ETag = 0; Immutable = $false; FailAudit = $false; ReadOnlyTables = @() })
             $context.FakeClock = [hashtable]::Synchronized(@{ Utc = [datetime]::new(2026, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc) })
             if (-not $WorkloadIdentity) { $context.WorkloadIdentity = 'in-memory' }
         }

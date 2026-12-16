@@ -597,3 +597,61 @@ class AzureTableApprovalStore:
             )
             for props in rows
         ]
+
+
+# The partition a write probe uses. Real approval partitions are
+# encode(runbook_id|run_id), and runbook ids never start with "@", so a probe
+# row can never be read as an approval.
+PROBE_PARTITION = "@astromech-write-probe"
+
+
+class WriteProbeClient(Protocol):
+    """The three `TableClient` calls `can_write_table` makes."""
+
+    def create_entity(self, entity: dict[str, object]) -> object: ...
+    def delete_entity(self, partition_key: str, row_key: str) -> object: ...
+    def create_table(self) -> object: ...
+
+
+def can_write_table(client: WriteProbeClient) -> bool:
+    """True if the signed-in identity can add a row to `client`'s table.
+
+    It tries: it inserts a throwaway row under `PROBE_PARTITION`, then deletes
+    it. An HTTP 403 means it cannot. A missing table is created first, because
+    an identity that can create the table can also write to it (an identity
+    with a grant on the one table only gets 403 there too).
+
+    Raises:
+        HttpResponseError: For any answer other than success, 403 or 404 (no
+            sign-in, a network fault): the caller cannot tell, so it must stop.
+    """
+    from uuid import uuid4
+
+    from azure.core.exceptions import HttpResponseError
+
+    row_key = uuid4().hex
+    for attempt in (1, 2):
+        try:
+            client.create_entity(entity={"PartitionKey": PROBE_PARTITION, "RowKey": row_key})
+        except ResourceNotFoundError:
+            if attempt == 2:
+                raise
+            try:
+                client.create_table()
+            except ResourceExistsError:
+                pass  # someone made it in between
+            except HttpResponseError as exc:
+                if exc.status_code == 403:
+                    return False
+                raise
+            continue
+        except HttpResponseError as exc:
+            if exc.status_code == 403:
+                return False
+            raise
+        try:
+            client.delete_entity(partition_key=PROBE_PARTITION, row_key=row_key)
+        except HttpResponseError:
+            pass  # a leftover probe row is harmless: it is never read as an approval
+        return True
+    return False  # not reached: the loop returns or raises

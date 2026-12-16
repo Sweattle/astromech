@@ -993,3 +993,118 @@ Describe 'Context safety' {
         { New-AstroRunbook -Name 'x' -Stages @((New-AstroStage -Id 'a' -Act { }), (New-AstroStage -Id 'a' -Act { })) } | Should -Throw '*twice*'
     }
 }
+
+Describe 'A run cannot approve its own gates' {
+    BeforeEach {
+        $ctx = New-TestContext
+        $ctx.SingleIdentity = $false   # as in Azure: runner and approver are two identities
+        $world = New-World
+        $book = New-TestRunbook $world
+    }
+
+    It 'refuses to run when its identity can write approvals' {
+        { Invoke-TestRun $ctx $book } | Should -Throw "*can write to the approvals table 'astromechapprovals'*Storage Table Data Reader*"
+        $world.acts.show | Should -BeNullOrEmpty
+        InModuleScope Astromech.Automation -Parameters @{ Ctx = $ctx } {
+            param($Ctx)
+            Get-AstroRun $Ctx 'tag-group' 'run1' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'runs when its identity can only read approvals' {
+        $ctx.Memory.ReadOnlyTables = @('astromechapprovals')
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'waiting-for-approval'
+    }
+
+    It 'runs anyway with -AllowSelfApproval, and warns' {
+        $result = Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run1' -ResourceId '/subs/1/rg/demo' `
+            -Inputs @{ value = 'new' } -NoHeartbeat -PassThru -AllowSelfApproval -WarningVariable warned -WarningAction SilentlyContinue
+        $result.outcome | Should -Be 'waiting-for-approval'
+        "$warned" | Should -BeLike '*Running anyway (-AllowSelfApproval)*'
+    }
+
+    It 'skips the check where there is only one identity' {
+        $one = New-TestContext
+        $one.SingleIdentity | Should -BeTrue
+        (Invoke-TestRun $one $book).outcome | Should -Be 'waiting-for-approval'
+    }
+
+    It 'treats a managed identity context as two identities' {
+        (New-AstroContext -StorageAccount 'somestorage').SingleIdentity | Should -BeFalse
+    }
+}
+
+Describe 'Probing the approvals table over REST' {
+    BeforeAll {
+        # Answer Send-AstroRequest from a list of HTTP statuses, and note each call.
+        function Invoke-Probe {
+            param([int[]]$Statuses)
+            InModuleScope Astromech.Automation -Parameters @{ Statuses = $Statuses } {
+                param($Statuses)
+                $script:answers = [System.Collections.Generic.Queue[int]]::new([int[]]$Statuses)
+                $script:calls = [System.Collections.Generic.List[string]]::new()
+                Mock Send-AstroRequest {
+                    $script:calls.Add("$Method $Path")
+                    return @{ Status = $script:answers.Dequeue(); Headers = @{}; Bytes = [byte[]]@() }
+                }
+                $ctx = New-AstroContext -StorageAccount 'somestorage'
+                try {
+                    $writable = Test-AstroTableWritable $ctx 'astromechapprovals'
+                    return @{ Writable = $writable; Calls = @($script:calls) }
+                } catch {
+                    return @{ Error = $_.Exception.Message; Calls = @($script:calls) }
+                }
+            }
+        }
+    }
+
+    It 'finds a writer and deletes its probe row' {
+        $r = Invoke-Probe 204, 204
+        $r.Writable | Should -BeTrue
+        $r.Calls[0] | Should -Be 'POST astromechapprovals'
+        $r.Calls[1] | Should -BeLike "DELETE astromechapprovals(PartitionKey='%40astromech-write-probe',RowKey='*')"
+    }
+    It 'finds a reader by its 403' {
+        (Invoke-Probe 403).Writable | Should -BeFalse
+    }
+    It 'creates a missing table, then probes again' {
+        $r = Invoke-Probe 404, 204, 204, 204
+        $r.Writable | Should -BeTrue
+        $r.Calls[1] | Should -Be 'POST Tables'
+    }
+    It 'cannot write when it cannot even create the missing table' {
+        (Invoke-Probe 404, 403).Writable | Should -BeFalse
+    }
+    It 'stops on any other answer rather than guessing' {
+        (Invoke-Probe 500).Error | Should -BeLike '*test writing to table astromechapprovals*500*'
+    }
+}
+
+Describe 'Four eyes: -RequireDistinctApprover' {
+    BeforeEach {
+        $ctx = New-TestContext
+        $world = New-World
+        $book = New-TestRunbook $world
+        # Invoke-TestRun starts the run as 'pipeline 42'.
+        [void](Invoke-TestRun $ctx $book)
+    }
+
+    It 'refuses the person who started the run' {
+        { Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'Pipeline 42' -RequireDistinctApprover } |
+            Should -Throw '*started this run and cannot also approve it*'
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'waiting-for-approval'
+    }
+    It 'accepts someone else' {
+        (Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'alice' -RequireDistinctApprover).Created | Should -BeTrue
+    }
+    It 'accepts a list with someone else in it' {
+        (Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'pipeline 42, alice' -RequireDistinctApprover).Created | Should -BeTrue
+    }
+    It 'refuses when it cannot tell who started the run' {
+        { Approve-AstroStage -Context $ctx -RunbookId 'tag-group' -RunId 'nosuchrun' -StageId 'tag' -By 'alice' -RequireDistinctApprover } |
+            Should -Throw '*does not say who started it*'
+    }
+    It 'lets the starter approve when it is not asked for' {
+        (Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'pipeline 42').Created | Should -BeTrue
+    }
+}
