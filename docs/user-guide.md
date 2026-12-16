@@ -67,17 +67,34 @@ WSL launcher.
 ```bash
 python -m venv .venv
 .venv/Scripts/activate        # Windows; on Linux or macOS: source .venv/bin/activate
-pip install -e .
+pip install --require-hashes -r requirements.txt
+pip install --no-deps -e .
 ```
 
-This gives you the `astromech` command (`python -m astromech` works too). For
-development, install the extras and run the checks:
+This gives you the `astromech` command (`python -m astromech` works too). The
+first line installs the dependencies at the exact versions in the lockfile, and
+pip refuses any file whose hash doesn't match. `pip install -e .` alone also
+works, with whatever versions PyPI has today. For development, install the dev
+lockfile and run the checks:
 
 ```bash
-pip install -e .[dev]
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
 pytest
 mypy
+pip-audit --disable-pip -r requirements.txt -r requirements-dev.txt
 ```
+
+**Changing a dependency.** Edit `pyproject.toml`, then make the lockfiles again:
+
+```bash
+pip-compile --generate-hashes --strip-extras --allow-unsafe --no-emit-index-url --output-file requirements.txt pyproject.toml
+pip-compile --generate-hashes --strip-extras --allow-unsafe --no-emit-index-url --extra dev --output-file requirements-dev.txt pyproject.toml
+```
+
+Dependabot proposes updates to both files, and to the actions CI uses, every
+week. CI (`.github/workflows/ci.yml`) runs mypy, both test suites (with
+Azurite) and pip-audit on every push and pull request.
 
 Check the install. `plan` only lists stages, so it needs no storage:
 

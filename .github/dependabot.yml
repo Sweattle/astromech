@@ -1,0 +1,26 @@
+# Dependabot opens a pull request when a pinned dependency has a new version
+# or a security fix.
+#
+#   pip             requirements.txt and requirements-dev.txt, the hash-pinned
+#                   lockfiles pip-compile makes from pyproject.toml
+#   github-actions  the actions in .github/workflows, pinned to commit SHAs
+#
+# The sample workflows in samples/github-actions are not scanned (Dependabot
+# reads only .github/workflows); they pin the same actions at the same SHAs,
+# so update them together with ci.yml.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

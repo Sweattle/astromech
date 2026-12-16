@@ -7,6 +7,7 @@
 #
 #   bundle.tar.gz
 #     run.sh                        the script the container runs
+#     requirements.txt              the dependencies, pinned with hashes
 #     wheel/astromech_runner-*.whl  the Astromech CLI, built from this repo
 #     samples/__init__.py          so `samples.cli.<name>` can be imported
 #     samples/cli/__init__.py
@@ -45,8 +46,10 @@ python -m astromech.azguard
 stage_dir="$(mktemp -d)"
 trap 'rm -rf "$stage_dir"' EXIT
 
-# The wheel only (--no-deps): the container installs the dependencies itself.
+# The wheel only (--no-deps): the container installs the dependencies itself,
+# from the lockfile, each checked against its hash.
 python -m pip wheel --quiet --no-deps --wheel-dir "$stage_dir/wheel" "$repo"
+cp "$repo/requirements.txt" "$stage_dir/requirements.txt"
 # The runbook, with the package files that make it importable. Python caches
 # are left out so the bundle is the same on every machine.
 mkdir -p "$stage_dir/samples/cli"
@@ -57,7 +60,7 @@ find "$stage_dir" -name __pycache__ -type d -prune -exec rm -rf {} +
 cp "$here/run.sh" "$stage_dir/run.sh"
 
 # Pack it. -C makes the paths in the archive start at the bundle's root.
-tar -czf "$stage_dir/bundle.tar.gz" -C "$stage_dir" run.sh wheel samples
+tar -czf "$stage_dir/bundle.tar.gz" -C "$stage_dir" run.sh requirements.txt wheel samples
 
 # Upload as you (--auth-mode login: an Azure AD sign-in, no account key). You
 # need Storage Blob Data Contributor on the container.

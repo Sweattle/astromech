@@ -106,7 +106,11 @@ stages:
           - task: UsePythonVersion@0
             inputs:
               versionSpec: "3.12"
-          - script: python -m pip install .
+          # Dependencies from the lockfile, each checked against its hash,
+          # then Astromech itself with nothing more pulled in.
+          - script: |
+              python -m pip install --require-hashes -r requirements.txt
+              python -m pip install --no-deps .
             displayName: Install Astromech
           - task: AzureCLI@2
             name: astromech            # outputs: astromech.outcome, .exitCode, .stage, .runId
@@ -147,7 +151,9 @@ stages:
                 - task: UsePythonVersion@0
                   inputs:
                     versionSpec: "3.12"
-                - script: python -m pip install .
+                - script: |
+                    python -m pip install --require-hashes -r requirements.txt
+                    python -m pip install --no-deps .
                   displayName: Install Astromech
                 - task: AzureCLI@2
                   displayName: Record who approved

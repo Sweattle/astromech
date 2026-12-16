@@ -146,7 +146,11 @@ if ! python3 -m venv "$venv" 2>/dev/null; then
 fi
 # The wheel's own dependencies (azure-identity, azure-data-tables,
 # azure-storage-blob) come from PyPI, so the container needs internet access.
-"$venv/bin/python" -m pip install --quiet --disable-pip-version-check "$root"/wheel/*.whl
+# They are the exact versions in the lockfile, and pip refuses any file whose
+# hash doesn't match it. Then the wheel, with nothing more pulled in.
+"$venv/bin/python" -m pip install --quiet --disable-pip-version-check \
+    --require-hashes -r "$root/requirements.txt"
+"$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps "$root"/wheel/*.whl
 # Put the venv first on PATH, so `astromech` is the one just installed.
 export PATH="$venv/bin:$PATH"
 

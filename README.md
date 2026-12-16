@@ -148,11 +148,18 @@ A pipeline acts on the exit code. Both products use the same codes.
 ## Develop
 
 ```
-pip install -e .[dev]
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
 pytest
 mypy
+pip-audit --disable-pip -r requirements.txt -r requirements-dev.txt
 Invoke-Pester -Path automation/tests
 ```
+
+Dependencies are pinned with hashes in `requirements.txt` (and
+`requirements-dev.txt`), made from `pyproject.toml` with pip-compile; see the
+[user guide](docs/user-guide.md#1-install) for how to change one. CI runs all of
+the above on every push and pull request.
 
 The Azurite tests skip unless Azurite is running (Table on `127.0.0.1:10002`,
 Blob on `127.0.0.1:10000`).

@@ -80,6 +80,9 @@ variables:
   RUN_ID: $[ coalesce(variables['RUN_ID_PARAMETER'], variables['Build.BuildId']) ]
   MAX_PAUSES: 4
   TERRAFORM_VERSION: 1.9.8
+  # The zip's SHA-256, from HashiCorp's terraform_<version>_SHA256SUMS. Change
+  # it with the version: the install step refuses a zip that doesn't match.
+  TERRAFORM_SHA256: 186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8
 
 stages:
   - stage: Run
@@ -98,6 +101,7 @@ stages:
                   set -euo pipefail
                   if command -v terraform >/dev/null; then terraform version; exit 0; fi
                   curl -fsSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"
+                  echo "$(TERRAFORM_SHA256)  /tmp/tf.zip" | sha256sum --check --strict -
                   sudo unzip -o -q /tmp/tf.zip -d /usr/local/bin
                   terraform version
                 displayName: Install Terraform
@@ -133,6 +137,7 @@ stages:
                         set -euo pipefail
                         if command -v terraform >/dev/null; then terraform version; exit 0; fi
                         curl -fsSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"
+                        echo "$(TERRAFORM_SHA256)  /tmp/tf.zip" | sha256sum --check --strict -
                         sudo unzip -o -q /tmp/tf.zip -d /usr/local/bin
                         terraform version
                       displayName: Install Terraform
