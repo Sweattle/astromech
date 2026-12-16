@@ -134,7 +134,11 @@ $env:ASTROMECH_AUDIT_STORE = "file"
 ```
 
 The account key is Azurite's public development key, the same on every machine,
-not a secret. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
+not a secret. A connection string is for a local emulator only: Astromech
+refuses one unless every endpoint it names is on this machine (`127.0.0.1`,
+`localhost` or `::1`) and it names `TableEndpoint` (and `BlobEndpoint` with the
+blob audit store), so an account key is never sent to Azure. In Azure, use
+`--table-endpoint` and sign in with an identity. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
 `astromech-audit.jsonl` in the current folder.
 
 **Step 3. Run the `hello` sample.** It "deploys" a setting into a JSON file, so
@@ -484,7 +488,7 @@ once.
 | `--runbook` | `ASTROMECH_RUNBOOK` | none |
 | `--run-id` | `ASTROMECH_RUN_ID`, then `BUILD_BUILDID` | none |
 | `--table-endpoint` | `ASTROMECH_TABLE_ENDPOINT` | none |
-| `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for an emulator) |
+| `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for a local emulator only; refused unless every endpoint is on this machine) |
 | `--table-name` | `ASTROMECH_TABLE_NAME` | `astromech` |
 | `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
 | `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
@@ -710,6 +714,7 @@ stage per gate.
 | `status` says "marked running but no worker holds the lease" | The worker stopped part way | Run the same run id again to resume |
 | Exit 5 | Code or scripts changed since the run began | Put the old code back, or have an approver `repin` |
 | Exit 64, `say where the state lives` | No storage set | Set `ASTROMECH_TABLE_ENDPOINT` or a connection string |
+| Exit 64, `a connection string is for a local emulator only` | The connection string names an Azure endpoint, or leaves out `TableEndpoint` / `BlobEndpoint` | In Azure use `--table-endpoint` and an identity; for Azurite name each endpoint as `http://127.0.0.1:...` |
 | Exit 64, `cannot import runbook module` | Wrong `--runbook`, or wrong folder | Run from the folder that holds the package |
 | `must all differ` | Two stores share a table name | Give state, approvals and audit their own tables |
 | `the azure-pipelines credential needs these environment variables` | Not in an `AzureCLI@2` task, or `SYSTEM_ACCESSTOKEN` not mapped | Use `AzureCLI@2` and map `SYSTEM_ACCESSTOKEN` |

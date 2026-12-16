@@ -433,7 +433,7 @@ def test_approvals_table_must_differ_from_the_others() -> None:
     code = main(["status", "--runbook", RB, "--run-id", "1",
                  "--table-connection-string",
                  "DefaultEndpointsProtocol=http;AccountName=a;AccountKey=a2V5;"
-                 "TableEndpoint=http://127.0.0.1:1/a;",
+                 "TableEndpoint=http://127.0.0.1:1/a;BlobEndpoint=http://127.0.0.1:2/a;",
                  "--table-name", "astro", "--approvals-table", "Astro"],
                 environ={}, stdout=out)
     assert code == EXIT_USAGE and "--approvals-table" in out.getvalue()
@@ -800,6 +800,60 @@ def test_only_a_local_emulator_skips_the_approvals_write_check(
     from astromech.cli import is_local_emulator
 
     assert is_local_emulator(conn) is local
+
+
+@pytest.mark.parametrize("conn, blob", [
+    ("UseDevelopmentStorage=true", True),
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://127.0.0.1:10002/a;"
+     "BlobEndpoint=http://127.0.0.1:10000/a", True),
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://localhost:10002/a", False),
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://[::1]:10002/a;"
+     "BlobEndpoint=http://[::1]:10000/a", True),
+])
+def test_a_local_connection_string_is_allowed(conn: str, blob: bool) -> None:
+    from astromech.cli import check_local_connection_string
+
+    check_local_connection_string(conn, blob=blob)
+
+
+@pytest.mark.parametrize("conn, blob, says", [
+    # The account's own Azure endpoints, worked out from its name.
+    ("DefaultEndpointsProtocol=https;AccountName=prod;AccountKey=k;"
+     "EndpointSuffix=core.windows.net", False, "TableEndpoint"),
+    ("AccountName=a;AccountKey=k;TableEndpoint=https://a.table.core.windows.net",
+     False, "a.table.core.windows.net is not on this machine"),
+    ("AccountName=a;AccountKey=k;TableEndpoint=https://127.0.0.1.evil.example/a",
+     False, "evil.example/a is not on this machine"),
+    # A local table, but the audit blobs would go to Azure.
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://127.0.0.1:10002/a", True,
+     "BlobEndpoint"),
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://127.0.0.1:10002/a;"
+     "BlobEndpoint=https://a.blob.core.windows.net", True,
+     "a.blob.core.windows.net is not on this machine"),
+    # Any endpoint it names counts, even one Astromech does not use.
+    ("AccountName=a;AccountKey=k;TableEndpoint=http://127.0.0.1:10002/a;"
+     "QueueEndpoint=https://a.queue.core.windows.net", False,
+     "a.queue.core.windows.net is not on this machine"),
+])
+def test_a_connection_string_that_leaves_this_machine_is_refused(
+        conn: str, blob: bool, says: str) -> None:
+    from astromech.cli import UsageError, check_local_connection_string
+
+    with pytest.raises(UsageError, match="local emulator only") as caught:
+        check_local_connection_string(conn, blob=blob)
+    assert says in str(caught.value)
+
+
+def test_the_cli_refuses_an_azure_connection_string_before_connecting() -> None:
+    out = io.StringIO()
+    code = main(["status", "--runbook", RB, "--run-id", "1",
+                 "--table-connection-string",
+                 "DefaultEndpointsProtocol=https;AccountName=prod;AccountKey=a2V5;"
+                 "EndpointSuffix=core.windows.net"],
+                environ={}, stdout=out)
+    assert code == EXIT_USAGE
+    assert "local emulator only" in out.getvalue()
+    assert "a2V5" not in out.getvalue()
 
 
 # --------------------------------------------------------------------------- #

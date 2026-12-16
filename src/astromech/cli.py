@@ -192,6 +192,9 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
     conn: str | None = None
     if args.table_connection_string:
         conn = args.table_connection_string
+        # An account key is for a local emulator only, as in the PowerShell
+        # module: in Azure, sign in with an identity (--table-endpoint).
+        check_local_connection_string(conn, blob=args.audit_store == "blob")
 
         def make_client(name: str) -> TableClient:
             return TableClient.from_connection_string(
@@ -293,22 +296,65 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
     )
 
 
-def is_local_emulator(connection_string: str) -> bool:
-    """True if `connection_string` points at a storage emulator on this machine
-    (Azurite). There every caller signs in with the same account key, so runner
-    and approver cannot be kept apart."""
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _connection_parts(connection_string: str) -> dict[str, str]:
     parts: dict[str, str] = {}
     for pair in connection_string.split(";"):
         name, sep, value = pair.partition("=")
         if sep:
             parts[name.strip().lower()] = value.strip()
+    return parts
+
+
+def _is_local(endpoint: str) -> bool:
+    try:
+        host = urllib.parse.urlsplit(endpoint).hostname or ""
+    except ValueError:
+        return False
+    return host in _LOCAL_HOSTS
+
+
+def is_local_emulator(connection_string: str) -> bool:
+    """True if `connection_string` points at a storage emulator on this machine
+    (Azurite). There every caller signs in with the same account key, so runner
+    and approver cannot be kept apart."""
+    parts = _connection_parts(connection_string)
     if parts.get("usedevelopmentstorage", "").lower() == "true":
         return True
     endpoint = parts.get("tableendpoint")
-    if not endpoint:
-        return False
-    host = urllib.parse.urlsplit(endpoint).hostname or ""
-    return host in ("127.0.0.1", "localhost", "::1")
+    return endpoint is not None and _is_local(endpoint)
+
+
+def check_local_connection_string(connection_string: str, *, blob: bool) -> None:
+    """Refuse a connection string that would send its account key off this machine.
+
+    A connection string carries an account key, which is for a local emulator
+    only (as in the PowerShell module's New-AstroContext). Every endpoint it
+    names must be on this machine, it must name a TableEndpoint, and, when the
+    audit goes to blobs (`blob`), a BlobEndpoint too: without one the storage
+    SDK would work out the account's public Azure endpoint and send the key
+    there. ``UseDevelopmentStorage=true`` is always local.
+
+    Raises:
+        UsageError: Saying which endpoint is the problem.
+    """
+    parts = _connection_parts(connection_string)
+    if parts.get("usedevelopmentstorage", "").lower() == "true":
+        return
+    hint = ("a connection string is for a local emulator only; in Azure use "
+            "--table-endpoint (or ASTROMECH_TABLE_ENDPOINT) and sign in with an identity")
+    needed = ["tableendpoint"] + (["blobendpoint"] if blob else [])
+    for name in needed:
+        if not parts.get(name):
+            label = "TableEndpoint" if name == "tableendpoint" else "BlobEndpoint"
+            raise UsageError(
+                f"{hint}. It must name {label}=http://127.0.0.1:... (without it the "
+                "account's Azure endpoint would be used)")
+    for name, value in parts.items():
+        if name.endswith("endpoint") and value and not _is_local(value):
+            raise UsageError(f"{hint}. {value} is not on this machine")
 
 
 def _blob_sink(
@@ -1231,8 +1277,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                         help="table holding locks, ledger and runs [ASTROMECH_TABLE_NAME]")
     common.add_argument("--table-connection-string",
                         default=env("ASTROMECH_TABLE_CONNECTION_STRING"),
-                        help="for a local emulator such as Azurite "
-                             "[ASTROMECH_TABLE_CONNECTION_STRING]")
+                        help="for a local emulator such as Azurite only; refused "
+                             "for any other host [ASTROMECH_TABLE_CONNECTION_STRING]")
     common.add_argument("--credential", choices=("managed-identity", "azure-pipelines",
                                                        "github-actions"),
                         default=env("ASTROMECH_CREDENTIAL", "managed-identity"),
