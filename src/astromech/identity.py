@@ -135,6 +135,57 @@ def github_actions_credential(environ: Mapping[str, str]) -> TokenCredential:
     )
 
 
+# The scope Astromech signs in to storage with.
+STORAGE_SCOPE = "https://storage.azure.com/.default"
+
+
+def token_identity(token: str) -> str | None:
+    """Who an Entra ID access token was issued to, as ``oid <object id>, app
+    <app id>``, read from its claims. None if `token` is not a JWT with them.
+
+    This only reads the claims; it does not check the signature. That is
+    enough here: the token came straight from Entra ID to this process, and
+    Azure Storage checks the signature on every request it is used for.
+    """
+    import base64
+
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    body = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(body))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    oid = claims.get("oid")
+    app = claims.get("appid") or claims.get("azp")
+    found = [f"{name} {value}" for name, value in (("oid", oid), ("app", app))
+             if isinstance(value, str) and value]
+    return ", ".join(found) or None
+
+
+def verified_workload_identity(credential: TokenCredential, label: str) -> str:
+    """The name the audit trail records for this run's identity.
+
+    It is the identity Entra ID signed in, read from the storage token
+    (`token_identity`), after `label` if one was given: for example
+    ``deploy-runner (oid 1b2c..., app 9f8e...)``. A label alone is only a
+    claim, so if the token can't be read the result says so.
+    """
+    try:
+        who = token_identity(credential.get_token(STORAGE_SCOPE).token)
+    except Exception as exc:  # noqa: BLE001 - any failure: say it is unverified
+        who = None
+        reason = f"not verified: {type(exc).__name__}"
+    else:
+        reason = "not verified: the token names no identity"
+    if who is None:
+        return f"{label} ({reason})" if label else f"unknown ({reason})"
+    return f"{label} ({who})" if label else who
+
+
 def resolve_credential(factory: CredentialFactory) -> TokenCredential:
     """Single indirection point so tests and callers inject a fake/real factory."""
     return factory()

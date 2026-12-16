@@ -1108,3 +1108,46 @@ Describe 'Four eyes: -RequireDistinctApprover' {
         (Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'pipeline 42').Created | Should -BeTrue
     }
 }
+
+Describe 'The recorded identity comes from the token' {
+    BeforeAll {
+        function New-TestJwt {
+            param([hashtable]$Claims)
+            $encode = { param($o) [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress))).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+            return "$(& $encode @{ alg = 'RS256' }).$(& $encode $Claims).signature"
+        }
+    }
+
+    It 'reads the object and app id from a token' {
+        $jwt = New-TestJwt @{ oid = 'o-1'; appid = 'a-1'; tid = 't' }
+        InModuleScope Astromech.Automation -Parameters @{ Jwt = $jwt } {
+            param($Jwt)
+            Get-AstroTokenIdentity $Jwt | Should -Be 'oid o-1, app a-1'
+            Get-AstroTokenIdentity 'not-a-jwt' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'records the signed-in identity after its label, with a managed identity' {
+        $jwt = New-TestJwt @{ oid = 'o-1'; azp = 'a-2' }
+        InModuleScope Astromech.Automation -Parameters @{ Jwt = $jwt } {
+            param($Jwt)
+            Mock Get-AstroBearerToken { $Jwt }
+            $ctx = New-AstroContext -StorageAccount 'somestorage' -WorkloadIdentity 'deploy-runner'
+            Get-AstroWorkloadIdentity $ctx | Should -Be 'deploy-runner (oid o-1, app a-2)'
+        }
+    }
+
+    It 'says when the label cannot be checked' {
+        InModuleScope Astromech.Automation {
+            Mock Get-AstroBearerToken { throw 'no managed identity here' }
+            $ctx = New-AstroContext -StorageAccount 'somestorage'
+            Get-AstroWorkloadIdentity $ctx | Should -Be 'automation-managed-identity (not verified: no token)'
+        }
+    }
+
+    It 'keeps the label where there is no token' {
+        InModuleScope Astromech.Automation {
+            Get-AstroWorkloadIdentity (New-AstroContext -InMemory) | Should -Be 'in-memory'
+        }
+    }
+}

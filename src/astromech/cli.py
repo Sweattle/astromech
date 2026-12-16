@@ -175,6 +175,7 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
         azure_pipelines_credential,
         github_actions_credential,
         managed_identity_credential,
+        verified_workload_identity,
     )
     from .tablestore import (
         AzureDataTablesBackend,
@@ -196,7 +197,8 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
             return TableClient.from_connection_string(
                 args.table_connection_string, table_name=name)
 
-        identity = args.workload_identity or "connection-string"
+        # An account key says nothing about who is using it.
+        identity = f"{args.workload_identity or 'connection-string'} (account key: not verified)"
     elif args.table_endpoint:
         if args.credential == "azure-pipelines":
             try:
@@ -218,7 +220,10 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
         def make_client(name: str) -> TableClient:
             return TableClient(endpoint=endpoint, table_name=name, credential=credential)
 
-        identity = args.workload_identity or default_identity
+        # The identity Entra ID actually signed in, from the token; the
+        # --workload-identity name (or the client id) is only its label.
+        identity = verified_workload_identity(
+            credential, args.workload_identity or default_identity)
     else:
         raise UsageError(
             "say where the state lives: --table-endpoint (or ASTROMECH_TABLE_ENDPOINT), "
@@ -1235,7 +1240,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     common.add_argument("--client-id", default=env("ASTROMECH_CLIENT_ID"),
                         help="user-assigned managed identity client id [ASTROMECH_CLIENT_ID]")
     common.add_argument("--workload-identity", default=env("ASTROMECH_WORKLOAD_IDENTITY"),
-                        help="name recorded in the audit trail [ASTROMECH_WORKLOAD_IDENTITY]")
+                        help="a label for this identity in the audit trail; the "
+                             "identity itself is read from the sign-in token "
+                             "[ASTROMECH_WORKLOAD_IDENTITY]")
     common.add_argument("--approvals-table",
                         default=env("ASTROMECH_APPROVALS_TABLE", "astromechapprovals"),
                         help="table holding approvals, kept apart so the runner's "

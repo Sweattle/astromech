@@ -64,6 +64,52 @@ function Get-AstroBearerToken {
     return $cache.Value
 }
 
+function Get-AstroTokenIdentity {
+    # Who an Entra ID access token was issued to, as "oid <object id>, app
+    # <app id>", read from its claims; $null if it is not a JWT with them.
+    # Only the claims are read, not the signature: the token came straight
+    # from the managed identity endpoint, and Storage checks the signature
+    # on every request it is used for.
+    param([string]$Token)
+    $parts = $Token.Split('.')
+    if ($parts.Count -ne 3) { return $null }
+    $body = $parts[1].Replace('-', '+').Replace('_', '/')
+    $body += '=' * ((4 - $body.Length % 4) % 4)
+    try { $claims = ConvertFrom-AstroJson ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($body))) }
+    catch { return $null }
+    if ($claims -isnot [System.Collections.IDictionary]) { return $null }
+    $app = if ($claims['appid']) { $claims['appid'] } else { $claims['azp'] }
+    $found = @()
+    if ($claims['oid'] -is [string] -and $claims['oid']) { $found += "oid $($claims['oid'])" }
+    if ($app -is [string] -and $app) { $found += "app $app" }
+    if (-not $found) { return $null }
+    return $found -join ', '
+}
+
+function Get-AstroWorkloadIdentity {
+    # The name the audit trail records for this run's identity. With a
+    # managed identity it is the identity Entra ID signed in, read from the
+    # storage token, after the -WorkloadIdentity label: for example
+    # "automation-managed-identity (oid 1b2c..., app 9f8e...)". A label alone
+    # is only a claim, so if the token can't be read the name says so. The
+    # in-memory store and an emulator have no token: their label is used.
+    param($Context)
+    if ($Context.VerifiedIdentity) { return $Context.VerifiedIdentity }
+    $label = [string]$Context.WorkloadIdentity
+    if ($Context.Kind -eq 'Memory' -or $Context.Auth -ne 'ManagedIdentity') { return $label }
+    try {
+        $who = Get-AstroTokenIdentity (Get-AstroBearerToken $Context)
+        $reason = 'not verified: the token names no identity'
+    } catch {
+        $who = $null
+        $reason = 'not verified: no token'
+    }
+    $name = if ($who) { "$label ($who)" } else { "$label ($reason)" }
+    # Cache only a verified name; an unverified one is tried again next time.
+    if ($who) { $Context.VerifiedIdentity = $name }
+    return $name
+}
+
 # The only hosts a saved operation URL may point at: Azure Resource Manager,
 # in the public cloud and the two sovereign clouds. The GET carries the
 # managed identity's token, so it must never be sent anywhere else, whatever

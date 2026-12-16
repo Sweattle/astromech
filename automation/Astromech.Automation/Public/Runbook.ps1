@@ -295,7 +295,7 @@ function Invoke-AstroRunbook {
 
     # A run must not be able to approve its own gates.
     if (-not $Context.SingleIdentity -and (Test-AstroTableWritable $Context $Context.ApprovalsTable)) {
-        $problem = "the identity running this ($($Context.WorkloadIdentity)) can write to the approvals table '$($Context.ApprovalsTable)', so a run could approve its own gates"
+        $problem = "the identity running this ($(Get-AstroWorkloadIdentity $Context)) can write to the approvals table '$($Context.ApprovalsTable)', so a run could approve its own gates"
         if (-not $AllowSelfApproval) {
             throw "$problem. Give it Storage Table Data Reader on that one table and no Table role on the whole account, so only the approver identity can write approvals. For a trial, -AllowSelfApproval runs anyway."
         }

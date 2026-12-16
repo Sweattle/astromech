@@ -102,7 +102,7 @@ function Write-AstroAudit {
         # The person behind the action: the approver if there is one,
         # otherwise whoever started the run.
         human_identity      = $(if ($approval) { [string]$approval.approved_by } else { [string]$Run.started_by })
-        workload_identity   = [string]$Context.WorkloadIdentity
+        workload_identity   = Get-AstroWorkloadIdentity $Context
         approval_ref        = $(if ($approval) { [string]$approval.reference } else { '' })
         fencing_token       = $Token
         before_state        = $before

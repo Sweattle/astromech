@@ -51,7 +51,9 @@ function New-AstroContext {
     policy. For an emulator or a trial only.
 
     .PARAMETER WorkloadIdentity
-    The name written into audit records as "what ran this".
+    A label for "what ran this" in audit records. With a managed identity the
+    record names the identity itself too, read from its token, after this
+    label: "label (oid ..., app ...)". The label alone is only a claim.
 
     .PARAMETER PollSeconds
     Seconds between looks at Azure while a stage waits for a slow change it

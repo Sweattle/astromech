@@ -250,6 +250,13 @@ access. Then a run can never approve its own gate. Astromech records whoever
 `--by` names, plus your pointer to the evidence (`--evidence`). The first
 approval for a stage stands.
 
+**Which names are checked.** Each audit record names the identity that wrote
+it, read from that identity's own sign-in token (its object id and app id), so
+it can't be made up. The people's names, `--by` and `--started-by`, are what
+the caller says: Astromech can't see who clicked approve in your pipeline. The
+samples look them up from the platform's own approval record, and the audit
+trail shows which verified identity recorded each one.
+
 Every `run` checks the first part for you. It tries to write a throwaway row to
 the approvals table (and deletes it). If that works, the run refuses to start
 (exit 64) and says which grant to change: a role on the whole storage account
@@ -454,7 +461,7 @@ once.
 | `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
 | `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
 | `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
-| `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | the sign-in's client id, `managed-identity` or `connection-string` |
+| `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | a label: the sign-in's client id, `managed-identity` or `connection-string`. The audit trail records the identity read from the token after it |
 | `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`) |
 | `--audit-table` | `ASTROMECH_AUDIT_TABLE` | `astromechaudit` |
 | `--audit-container` | `ASTROMECH_AUDIT_CONTAINER` | `astromech-audit` |

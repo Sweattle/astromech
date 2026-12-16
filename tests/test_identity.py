@@ -112,3 +112,60 @@ def test_github_oidc_reader_asks_for_the_entra_audience(monkeypatch: Any) -> Non
         "&audience=api%3A//AzureADTokenExchange"
     )
     assert seen["auth"] == "Bearer request-bearer"
+
+
+# --------------------------------------------------------------------------- #
+# The identity the audit trail records comes from the token, not a flag
+# --------------------------------------------------------------------------- #
+
+
+def _jwt(claims: dict[str, object]) -> str:
+    import base64
+    import json as _json
+
+    def part(data: dict[str, object]) -> str:
+        raw = base64.urlsafe_b64encode(_json.dumps(data).encode()).decode()
+        return raw.rstrip("=")
+
+    return f"{part({'alg': 'RS256'})}.{part(claims)}.signature"
+
+
+class _TokenCredential:
+    def __init__(self, token: str | Exception) -> None:
+        self._token = token
+        self.scopes: tuple[str, ...] = ()
+
+    def get_token(self, *scopes: str, **kwargs: object) -> AccessToken:
+        self.scopes = scopes
+        if isinstance(self._token, Exception):
+            raise self._token
+        return AccessToken(self._token, 0)
+
+
+def test_token_identity_reads_object_and_app_id() -> None:
+    from astromech.identity import token_identity
+
+    assert token_identity(_jwt({"oid": "o-1", "appid": "a-1", "tid": "t"})) == "oid o-1, app a-1"
+    assert token_identity(_jwt({"oid": "o-1", "azp": "a-2"})) == "oid o-1, app a-2"
+    assert token_identity(_jwt({"sub": "x"})) is None
+    assert token_identity("not-a-jwt") is None
+    assert token_identity("a.!!!.c") is None
+
+
+def test_the_recorded_identity_is_the_signed_in_one_after_its_label() -> None:
+    from astromech.identity import STORAGE_SCOPE, verified_workload_identity
+
+    cred = _TokenCredential(_jwt({"oid": "o-1", "appid": "a-1"}))
+    assert verified_workload_identity(cred, "deploy-runner") == "deploy-runner (oid o-1, app a-1)"
+    assert cred.scopes == (STORAGE_SCOPE,)
+    assert verified_workload_identity(cred, "") == "oid o-1, app a-1"
+
+
+def test_a_label_that_cannot_be_checked_says_so() -> None:
+    from astromech.identity import verified_workload_identity
+
+    failing = _TokenCredential(RuntimeError("no identity endpoint"))
+    assert verified_workload_identity(failing, "runner") == "runner (not verified: RuntimeError)"
+    opaque = _TokenCredential("opaque-token")
+    assert verified_workload_identity(opaque, "runner") == (
+        "runner (not verified: the token names no identity)")
