@@ -198,7 +198,7 @@ def test_cli_end_to_end_writes_the_audit_to_its_own_table() -> None:
               "--table-connection-string", _AZURITE_CONN,
               "--table-name", "astrostate" + suffix,
               "--approvals-table", "astroappr" + suffix,
-              "--audit-table", "astroaudit" + suffix]
+              "--audit-store", "table", "--audit-table", "astroaudit" + suffix]
 
     def cli(*argv: str) -> tuple[int, str]:
         out = io.StringIO()

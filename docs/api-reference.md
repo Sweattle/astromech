@@ -76,7 +76,7 @@ Settings (flag, then environment variable): `--runbook` `ASTROMECH_RUNBOOK`;
 `ASTROMECH_TABLE_CONNECTION_STRING` (for Azurite); `--credential`
 `ASTROMECH_CREDENTIAL` (`managed-identity` or `azure-pipelines`); `--client-id`
 `ASTROMECH_CLIENT_ID`; `--workload-identity` `ASTROMECH_WORKLOAD_IDENTITY`;
-`--audit-store` `ASTROMECH_AUDIT_STORE` (`table`, the default, `blob` or `file`);
+`--audit-store` `ASTROMECH_AUDIT_STORE` (`blob`, the default, `table` or `file`; `run` warns that a `table` or `file` trail can be edited);
 `--blob-endpoint` `ASTROMECH_BLOB_ENDPOINT` (with `blob`; defaults to the table
 endpoint's account, `.table.` swapped for `.blob.`; with a connection string its
 `BlobEndpoint` is used); `--audit-container` `ASTROMECH_AUDIT_CONTAINER` (default

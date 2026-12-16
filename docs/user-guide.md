@@ -455,7 +455,7 @@ once.
 | `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
 | `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
 | `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | the sign-in's client id, `managed-identity` or `connection-string` |
-| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `table` (or `blob`, `file`) |
+| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`) |
 | `--audit-table` | `ASTROMECH_AUDIT_TABLE` | `astromechaudit` |
 | `--audit-container` | `ASTROMECH_AUDIT_CONTAINER` | `astromech-audit` |
 | `--blob-endpoint` | `ASTROMECH_BLOB_ENDPOINT` | the table endpoint's account |
@@ -568,9 +568,12 @@ before it, so `astromech audit` can show a record that was changed or removed.
 
 | Store | Flag | Use it for | Write-once? |
 | --- | --- | --- | --- |
-| Table (default) | `--audit-store table` | Everyday use | No: anyone with write access can edit a row. The hash chain shows it |
-| Blob | `--audit-store blob` | A trail storage itself refuses to change | Yes, with a retention policy |
+| Blob (default) | `--audit-store blob` | Everyday use: a trail storage itself refuses to change | Yes, with a retention policy |
+| Table | `--audit-store table` | Where you can't set a retention policy | No: anyone with write access can edit a row, the runner included. The hash chain shows a careless edit, not one that recomputes every hash |
 | File | `--audit-store file` | Trying things out | No |
+
+Table and file trails can be edited, so a run that uses one says so in a
+warning every time. The PowerShell module defaults to blob too.
 
 **Blob store.** Each run's trail is one append blob in a container that has a
 time-based retention policy with protected append writes. Records can be added;

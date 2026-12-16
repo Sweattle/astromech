@@ -405,11 +405,12 @@ def test_audit_command_with_no_records_exits_1(tmp_path: Path) -> None:
     assert code == 1 and "No audit records" in text
 
 
-def test_audit_store_defaults_to_its_own_table() -> None:
+def test_audit_store_defaults_to_write_once_blobs() -> None:
     from astromech.cli import build_parser
 
     args = build_parser({}).parse_args(["status", "--runbook", RB])
-    assert (args.audit_store, args.audit_table) == ("table", "astromechaudit")
+    assert (args.audit_store, args.audit_container) == ("blob", "astromech-audit")
+    assert args.audit_table == "astromechaudit"  # used with --audit-store table
     args = build_parser({"ASTROMECH_AUDIT_STORE": "file"}).parse_args(
         ["status", "--runbook", RB])
     assert args.audit_store == "file"
@@ -421,7 +422,8 @@ def test_audit_table_must_differ_from_the_state_table() -> None:
                  "--table-connection-string",
                  "DefaultEndpointsProtocol=http;AccountName=a;AccountKey=a2V5;"
                  "TableEndpoint=http://127.0.0.1:1/a;",
-                 "--table-name", "astro", "--audit-table", "ASTRO"],
+                 "--table-name", "astro", "--audit-store", "table",
+                 "--audit-table", "ASTRO"],
                 environ={}, stdout=out)
     assert code == EXIT_USAGE and "table of their own" in out.getvalue()
 
@@ -848,3 +850,25 @@ def test_without_four_eyes_the_starter_may_approve() -> None:
     _run(env, "--started-by", "alice")
     code, _ = _approve(env, "alice")
     assert code == 0
+
+
+# --------------------------------------------------------------------------- #
+# An audit trail that can be edited is said to be one
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("store, where", [("table", "an Azure Table"),
+                                          ("file", "a local file")])
+def test_run_warns_when_the_audit_trail_can_be_edited(store: str, where: str) -> None:
+    env = Env()
+    code, text = _run(env, "--audit-store", store)
+    assert code == 2
+    assert f"the audit trail goes to {where} (--audit-store {store})" in text
+    assert "this run's identity included" in text
+
+
+def test_run_with_the_default_blob_store_gives_no_audit_warning() -> None:
+    env = Env()
+    code, text = _run(env)
+    assert code == 2
+    assert "the audit trail goes to" not in text

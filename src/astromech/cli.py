@@ -24,10 +24,12 @@ Approvals go to their own table (``--approvals-table astromechapprovals``) so th
 identity that runs runbooks can be given read-only access to it: only the
 identity that approves can write an approval.
 
-The audit trail goes to its own Azure Table by default (``--audit-store table``,
-``--audit-table astromechaudit``). ``--audit-store blob`` writes it write-once to
-append blobs in a container under an immutability policy (``--audit-container``,
-``--blob-endpoint``); ``--audit-store file`` writes a local JSON-lines file.
+By default the audit trail is written once to append blobs in a container
+under an immutability policy (``--audit-store blob``, ``--audit-container``,
+``--blob-endpoint``), so nobody can change it afterwards, not even the identity
+that wrote it. ``--audit-store table`` writes it to its own Azure Table
+(``--audit-table astromechaudit``) and ``--audit-store file`` to a local
+JSON-lines file; both can be edited, so ``run`` warns every time it uses one.
 
 Exit codes (the same ones `RunOutcome.exit_code` defines):
 
@@ -754,6 +756,7 @@ def cmd_run(
     svc = services()
     svc.ensure_storage()
     _check_runner_cannot_approve(args, svc, out)
+    _warn_if_audit_editable(args, out)
     runner = Runner(
         lock=svc.lock, ledger=svc.ledger, runs=svc.runs, approvals=svc.approvals,
         audit=svc.audit, audit_reader=svc.audit_reader,
@@ -790,6 +793,21 @@ def cmd_run(
     if result.outcome is RunOutcome.WAITING_FOR_APPROVAL and args.wait_ok:
         code = 0
     return _Result(code, payload)
+
+
+def _warn_if_audit_editable(args: argparse.Namespace, out: Output) -> None:
+    """Say so when the audit trail goes somewhere it can be edited."""
+    if args.audit_store == "blob":
+        return
+    where = "a local file" if args.audit_store == "file" else "an Azure Table"
+    out.issue(
+        "warning",
+        f"the audit trail goes to {where} (--audit-store {args.audit_store}), "
+        "where anyone who can write to it, this run's identity included, can "
+        "edit it. The hash chain shows a careless edit, not one that recomputes "
+        "every hash. For a trail nobody can change, use the default "
+        "--audit-store blob with a retention policy on the container.",
+    )
 
 
 def _check_runner_cannot_approve(
@@ -1224,9 +1242,10 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                              "identity can be read-only on it "
                              "[ASTROMECH_APPROVALS_TABLE]")
     common.add_argument("--audit-store", choices=("table", "blob", "file"),
-                        default=env("ASTROMECH_AUDIT_STORE", "table"),
-                        help="where the audit trail goes: its own Azure Table "
-                             "(default), write-once append blobs, or a local file "
+                        default=env("ASTROMECH_AUDIT_STORE", "blob"),
+                        help="where the audit trail goes: write-once append "
+                             "blobs (default), its own Azure Table, or a local "
+                             "file; table and file can be edited "
                              "[ASTROMECH_AUDIT_STORE]")
     common.add_argument("--blob-endpoint", default=env("ASTROMECH_BLOB_ENDPOINT"),
                         help="https://<account>.blob.core.windows.net, with "
