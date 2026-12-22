@@ -15,8 +15,8 @@
 // Reruns: Azure runs a deploymentScript again only when one of its properties
 // changes. forceUpdateTag is the property to change: give it a new value (the
 // default is the current time) and the script runs again. Because the run id
-// stays the same and Astromech keeps its ledger and audit in Azure Table
-// Storage, a rerun skips finished stages and carries on from where it stopped.
+// stays the same and Astromech keeps its ledger in Azure Table Storage
+// and its audit trail in blobs, a rerun skips finished stages and carries on from where it stopped.
 //
 // Every account value is a parameter. Nothing about a tenant, subscription or
 // account is written into the template.
@@ -39,7 +39,7 @@ param location string = resourceGroup().location
 
 // --- Storage: the bundle, the logs, and Astromech's tables ------------------
 
-@description('Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals, audit).')
+@description('Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals) and write-once audit container.')
 param storageAccountName string
 
 @description('Blob container holding the bundle and the logs.')
@@ -172,14 +172,16 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       { name: 'ASTROMECH_RUNBOOK', value: 'samples.cli.cosmos_failover_bash_az:runbook' }
       { name: 'ASTROMECH_RUN_ID', value: runId }
       { name: 'ASTROMECH_RESOURCE', value: cosmosAccountName }
-      // Astromech: state, approvals and audit all in Azure Table Storage, so
-      // they outlive the container and a rerun resumes.
+      // Astromech: state and approvals in Azure Table Storage, so they
+      // outlive the script's container and a rerun resumes. The audit trail
+      // goes to write-once blobs in the same storage account; the container
+      // needs a retention policy (deployment-script/README.md, "Set it up once").
       { name: 'ASTROMECH_TABLE_ENDPOINT', value: tableEndpoint }
       { name: 'ASTROMECH_TABLE_NAME', value: 'astromech' }
       { name: 'ASTROMECH_APPROVALS_TABLE', value: 'astromechapprovals' }
-      { name: 'ASTROMECH_AUDIT_STORE', value: 'table' }
-      { name: 'ASTROMECH_AUDIT_TABLE', value: 'astromechaudit' }
-      // Astromech: sign in to the tables as the managed identity (by client
+      { name: 'ASTROMECH_AUDIT_STORE', value: 'blob' }
+      { name: 'ASTROMECH_AUDIT_CONTAINER', value: 'astromech-audit' }
+      // Astromech: sign in to storage as the managed identity (by client
       // id, since a container can hold more than one identity).
       { name: 'ASTROMECH_CREDENTIAL', value: 'managed-identity' }
       { name: 'ASTROMECH_CLIENT_ID', value: identity.properties.clientId }

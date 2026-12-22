@@ -21,8 +21,8 @@
 #   3. Installs Astromech from the wheel into a virtual environment.
 #   4. If the template was given an approver (from the Azure DevOps environment
 #      approval), records the approval for the gated stage.
-#   5. Runs the runbook with a fixed run id. The ledger and audit trail live in
-#      Azure Table Storage, so a rerun (a new forceUpdateTag) skips the
+#   5. Runs the runbook with a fixed run id. The ledger lives in Azure Table
+#      Storage and the audit trail in blobs, so a rerun (a new forceUpdateTag) skips the
 #      finished stages and carries on from where the last one stopped.
 #   6. Writes the run's outcome to the deploymentScript outputs, so the
 #      pipeline can tell "waiting for approval" and "paused" from "done".

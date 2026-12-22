@@ -50,8 +50,9 @@ Azure runs a deploymentScript again only when one of its properties changes.
 default it is the deployment time, which is new every time) and the script runs
 again.
 
-Keep the **run id** the same. Astromech keeps its ledger, approvals and audit
-trail in Azure Table Storage, outside the container, so a rerun with the same
+Keep the **run id** the same. Astromech keeps its ledger and approvals in
+Azure Table Storage and its audit trail in write-once blobs, outside the
+script's container, so a rerun with the same
 run id skips the stages that are done and carries on from where the last one
 stopped:
 
@@ -103,7 +104,7 @@ same names in snake_case (`tenant_id`, `storage_account_name`, and so on), plus
 | `tenantId` | Tenant to work in | required |
 | `subscriptionId` | Subscription of the Cosmos DB account | required |
 | `location` | Region for the script's container | the resource group's |
-| `storageAccountName` | Holds the bundle, the logs and the Astromech tables | required |
+| `storageAccountName` | Holds the bundle, the logs, the Astromech tables and the audit container | required |
 | `storageContainerName` | Blob container for the bundle and the logs | required |
 | `bundleBlobName` | The bundle's blob name | `astromech/bundle.tar.gz` |
 | `cosmosResourceGroup` | The Cosmos DB account's resource group | required |
@@ -122,14 +123,18 @@ same names in snake_case (`tenant_id`, `storage_account_name`, and so on), plus
 ## Set it up once
 
 1. **The storage account.** Make a blob container for the bundle and logs, and
-   the three Astromech tables:
+   the two Astromech tables:
 
    ```bash
    az storage container create --account-name <account> --name <container> --auth-mode login
    az storage table create --account-name <account> --name astromech --auth-mode login
    az storage table create --account-name <account> --name astromechapprovals --auth-mode login
-   az storage table create --account-name <account> --name astromechaudit --auth-mode login
    ```
+
+   Then make the `astromech-audit` container and give it a retention policy, as in
+   [Write-once audit container](../../docs/core-spine-components.md#write-once-audit-container).
+   Without a policy, Astromech refuses to run (exit 64). Keep it separate from the
+   bundle and logs container, which has to stay writable.
 
    For Terraform, also make a container for its state.
 
@@ -138,7 +143,8 @@ same names in snake_case (`tenant_id`, `storage_account_name`, and so on), plus
    | Role | On | For |
    | --- | --- | --- |
    | Storage Blob Data Contributor | the bundle and logs container | download the bundle, upload the logs |
-   | Storage Table Data Contributor | each of the three tables | the ledger, approvals and audit trail |
+   | Storage Blob Data Contributor | the `astromech-audit` container | write the audit trail |
+   | Storage Table Data Contributor | each of the two tables | the ledger and approvals |
    | DocumentDB Account Contributor | the Cosmos DB account | read it and change its failover priorities |
 
 3. **What the deployer needs.** Whoever deploys the template (you, or the
@@ -213,5 +219,8 @@ terraform -chdir=samples/terraform/cosmos-failover apply -var-file=my.tfvars
   `terraform apply` is one long call.
 * The container needs internet access to install Astromech's dependencies from
   PyPI.
+* Finish any run that is part way through before you move from an older version
+  of this sample, which kept the audit trail in the `astromechaudit` table: a
+  run's trail does not move between stores.
 * The table endpoint in the Terraform version uses public Azure's storage
   suffix; the templates read it from the cloud they deploy to.

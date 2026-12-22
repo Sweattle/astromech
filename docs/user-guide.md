@@ -490,13 +490,13 @@ once.
 | `--store` | `ASTROMECH_STORE` | `azure` (or `sqlite`, see [The SQLite store](#the-sqlite-store)) |
 | `--sqlite-path` | `ASTROMECH_SQLITE_PATH` | `.astromech/state.db` (with `--store sqlite`) |
 | `--table-endpoint` | `ASTROMECH_TABLE_ENDPOINT` | none |
-| `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for a local emulator only; refused unless every endpoint is on this machine) |
+| `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for a local emulator only; refused unless every endpoint is on this machine, and refused together with `--table-endpoint`) |
 | `--table-name` | `ASTROMECH_TABLE_NAME` | `astromech` |
 | `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
 | `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
 | `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
 | `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | a label: the sign-in's client id, `managed-identity` or `connection-string`. The audit trail records the identity read from the token after it. With `--store sqlite`, the default is your user name |
-| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`); with `--store sqlite`, `table` (or `file`) |
+| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`; anything else is refused); with `--store sqlite`, `table` (or `file`) |
 | `--audit-table` | `ASTROMECH_AUDIT_TABLE` | `astromechaudit` |
 | `--audit-container` | `ASTROMECH_AUDIT_CONTAINER` | `astromech-audit` |
 | `--blob-endpoint` | `ASTROMECH_BLOB_ENDPOINT` | the table endpoint's account |

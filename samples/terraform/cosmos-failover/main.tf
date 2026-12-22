@@ -8,8 +8,8 @@
 # Reruns: Azure runs a deploymentScript again only when one of its properties
 # changes. force_update_tag is the property to change. Left null, it is the
 # time of the plan, so every `terraform apply` runs the script again. The run
-# id stays the same and Astromech keeps its ledger and audit in Azure Table
-# Storage, so a rerun skips finished stages and carries on from where it
+# id stays the same and Astromech keeps its ledger in Azure Table Storage and
+# its audit trail in blobs, so a rerun skips finished stages and carries on from where it
 # stopped.
 #
 #   terraform init  -backend-config=...   (see versions.tf)
@@ -128,14 +128,17 @@ resource "azapi_resource" "failover" {
         { name = "ASTROMECH_RUNBOOK", value = "samples.cli.cosmos_failover_bash_az:runbook" },
         { name = "ASTROMECH_RUN_ID", value = var.run_id },
         { name = "ASTROMECH_RESOURCE", value = var.cosmos_account_name },
-        # Astromech: state, approvals and audit all in Azure Table Storage, so
-        # they outlive the container and a rerun resumes.
+        # Astromech: state and approvals in Azure Table Storage, so they
+        # outlive the script's container and a rerun resumes. The audit trail
+        # goes to write-once blobs in the same storage account; the container
+        # needs a retention policy (deployment-script/README.md, "Set it up
+        # once").
         { name = "ASTROMECH_TABLE_ENDPOINT", value = local.table_endpoint },
         { name = "ASTROMECH_TABLE_NAME", value = "astromech" },
         { name = "ASTROMECH_APPROVALS_TABLE", value = "astromechapprovals" },
-        { name = "ASTROMECH_AUDIT_STORE", value = "table" },
-        { name = "ASTROMECH_AUDIT_TABLE", value = "astromechaudit" },
-        # Astromech: sign in to the tables as the managed identity.
+        { name = "ASTROMECH_AUDIT_STORE", value = "blob" },
+        { name = "ASTROMECH_AUDIT_CONTAINER", value = "astromech-audit" },
+        # Astromech: sign in to storage as the managed identity.
         { name = "ASTROMECH_CREDENTIAL", value = "managed-identity" },
         { name = "ASTROMECH_CLIENT_ID", value = data.azapi_resource.identity.output.properties.clientId },
         # Plain progress lines: the pipeline prints this log, and Azure DevOps

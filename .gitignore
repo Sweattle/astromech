@@ -43,3 +43,6 @@ script-demo.json
 
 # The local SQLite store (--store sqlite): run inputs and audit trail
 .astromech/
+
+# The local audit trail (--audit-store file), under its default name
+astromech-audit.jsonl

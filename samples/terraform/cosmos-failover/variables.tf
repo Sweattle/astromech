@@ -28,7 +28,7 @@ variable "location" {
 # --- Storage: the bundle, the logs, and Astromech's tables -------------------
 
 variable "storage_account_name" {
-  description = "Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals, audit)."
+  description = "Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals) and write-once audit container."
   type        = string
 }
 
