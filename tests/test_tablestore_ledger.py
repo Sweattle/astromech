@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from astromech.ledger import LedgerRecord, OperationLedger
 from astromech.models import OperationState
+from astromech.sqlitestore import SqliteTableBackend
 from astromech.tablestore import AzureTableLedgerStore
 from tests.doubles import FakeClock, FakeTableBackend
 from tests.stages import APPLY, DRAIN
@@ -14,8 +16,14 @@ from tests.stages import APPLY, DRAIN
 _NOW = datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc)
 
 
-def _store() -> AzureTableLedgerStore:
-    return AzureTableLedgerStore(FakeTableBackend())
+@pytest.fixture(params=["fake", "sqlite"])
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> AzureTableLedgerStore:
+    """The store over each back end: the in-memory double and a SQLite file."""
+    if request.param == "fake":
+        return AzureTableLedgerStore(FakeTableBackend())
+    backend = SqliteTableBackend(tmp_path / "state.db", "astromech")
+    backend.create_table()
+    return AzureTableLedgerStore(backend)
 
 
 def _record(**over: object) -> LedgerRecord:
@@ -32,8 +40,9 @@ def _record(**over: object) -> LedgerRecord:
     return LedgerRecord(**base)  # type: ignore[arg-type]
 
 
-def test_put_if_absent_then_get_round_trips_full_record() -> None:
-    store = _store()
+def test_put_if_absent_then_get_round_trips_full_record(
+    store: AzureTableLedgerStore
+) -> None:
     rec = _record(
         observed_pre_state="secondary",
         expected_post_condition="primary",
@@ -46,19 +55,17 @@ def test_put_if_absent_then_get_round_trips_full_record() -> None:
     assert got == rec
 
 
-def test_put_if_absent_duplicate_returns_false() -> None:
-    store = _store()
+def test_put_if_absent_duplicate_returns_false(store: AzureTableLedgerStore) -> None:
     rec = _record()
     store.put_if_absent(rec)
     assert store.put_if_absent(rec) is False
 
 
-def test_get_absent_returns_none() -> None:
-    assert _store().get("sample|run1|apply|/x") is None
+def test_get_absent_returns_none(store: AzureTableLedgerStore) -> None:
+    assert store.get("sample|run1|apply|/x") is None
 
 
-def test_update_with_matching_version_succeeds() -> None:
-    store = _store()
+def test_update_with_matching_version_succeeds(store: AzureTableLedgerStore) -> None:
     rec = _record()
     store.put_if_absent(rec)
     moved = LedgerRecord(
@@ -77,8 +84,9 @@ def test_update_with_matching_version_succeeds() -> None:
     assert got.version == 1
 
 
-def test_update_with_wrong_version_returns_false_and_does_not_write() -> None:
-    store = _store()
+def test_update_with_wrong_version_returns_false_and_does_not_write(
+    store: AzureTableLedgerStore
+) -> None:
     rec = _record()
     store.put_if_absent(rec)
     moved = _record(state=OperationState.FAILED, version=1)
@@ -88,12 +96,11 @@ def test_update_with_wrong_version_returns_false_and_does_not_write() -> None:
     assert got.state is OperationState.INTENDED
 
 
-def test_update_absent_row_returns_false() -> None:
-    assert _store().update(_record(version=1), expected_version=0) is False
+def test_update_absent_row_returns_false(store: AzureTableLedgerStore) -> None:
+    assert store.update(_record(version=1), expected_version=0) is False
 
 
-def test_none_optionals_round_trip_as_none() -> None:
-    store = _store()
+def test_none_optionals_round_trip_as_none(store: AzureTableLedgerStore) -> None:
     rec = _record()  # all optionals default None
     store.put_if_absent(rec)
     got = store.get(rec.key)
@@ -103,23 +110,20 @@ def test_none_optionals_round_trip_as_none() -> None:
     assert got.created_at is None
 
 
-def test_put_if_absent_rejects_pipe_in_run_id() -> None:
+def test_put_if_absent_rejects_pipe_in_run_id(store: AzureTableLedgerStore) -> None:
     # The `|` separator is reserved; a run_id carrying it would mis-split on
     # get() and orphan the row. The store must enforce the canonical invariant
     # on the write path, not silently persist an unreachable record.
-    store = _store()
     with pytest.raises(ValueError):
         store.put_if_absent(_record(run_id="run|1"))
 
 
-def test_put_if_absent_rejects_pipe_in_resource_id() -> None:
-    store = _store()
+def test_put_if_absent_rejects_pipe_in_resource_id(store: AzureTableLedgerStore) -> None:
     with pytest.raises(ValueError):
         store.put_if_absent(_record(resource_id="/servers/a|b"))
 
 
-def test_update_rejects_pipe_in_key_component() -> None:
-    store = _store()
+def test_update_rejects_pipe_in_key_component(store: AzureTableLedgerStore) -> None:
     with pytest.raises(ValueError):
         store.update(_record(run_id="run|1", version=1), expected_version=0)
 
@@ -153,10 +157,10 @@ def test_get_rejects_bool_for_int_field() -> None:
         store.get(rec.key)
 
 
-def test_operationledger_lifecycle_over_table_store() -> None:
+def test_operationledger_lifecycle_over_table_store(store: AzureTableLedgerStore) -> None:
     # Faithful drop-in: a full intent -> begin -> complete lifecycle through the
     # real Table translation, with post-condition verification.
-    ledger = OperationLedger(_store(), FakeClock())
+    ledger = OperationLedger(store, FakeClock())
     rec = ledger.record_intent(
         runbook_id="sample", run_id="run1",
         stage=APPLY,
@@ -175,8 +179,10 @@ def test_operationledger_lifecycle_over_table_store() -> None:
     )
 
 
-def test_resume_over_table_store_rebinds_in_progress_record() -> None:
-    ledger = OperationLedger(_store(), FakeClock())
+def test_resume_over_table_store_rebinds_in_progress_record(
+    store: AzureTableLedgerStore
+) -> None:
+    ledger = OperationLedger(store, FakeClock())
     rec = ledger.record_intent(
         runbook_id="sample", run_id="run1",
         stage=DRAIN,
@@ -192,8 +198,7 @@ def test_resume_over_table_store_rebinds_in_progress_record() -> None:
     assert resumed.state is OperationState.IN_PROGRESS
 
 
-def test_lro_token_round_trips() -> None:
-    store = _store()
+def test_lro_token_round_trips(store: AzureTableLedgerStore) -> None:
     base = _record()
     rec = replace(base, state=OperationState.IN_PROGRESS, version=1, lro_token="ct-xyz")
     assert store.put_if_absent(rec) is True
@@ -202,8 +207,7 @@ def test_lro_token_round_trips() -> None:
     assert got.lro_token == "ct-xyz"
 
 
-def test_lro_token_absent_restores_as_none() -> None:
-    store = _store()
+def test_lro_token_absent_restores_as_none(store: AzureTableLedgerStore) -> None:
     rec = _record()  # no lro_token
     store.put_if_absent(rec)
     got = store.get(rec.key)
@@ -211,8 +215,7 @@ def test_lro_token_absent_restores_as_none() -> None:
     assert got.lro_token is None
 
 
-def test_round_trip_keeps_the_declared_stage_policy() -> None:
-    store = _store()
+def test_round_trip_keeps_the_declared_stage_policy(store: AzureTableLedgerStore) -> None:
     rec = _record()
     assert store.put_if_absent(rec)
     loaded = store.get(rec.key)
@@ -222,8 +225,7 @@ def test_round_trip_keeps_the_declared_stage_policy() -> None:
     assert loaded.stage.gated is rec.stage.gated
 
 
-def test_last_error_round_trips() -> None:
-    store = _store()
+def test_last_error_round_trips(store: AzureTableLedgerStore) -> None:
     rec = _record(state=OperationState.IN_PROGRESS, last_error="RuntimeError: boom")
     store.put_if_absent(rec)
     got = store.get(rec.key)

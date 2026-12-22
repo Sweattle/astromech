@@ -31,6 +31,10 @@ that wrote it. ``--audit-store table`` writes it to its own Azure Table
 (``--audit-table astromechaudit``) and ``--audit-store file`` to a local
 JSON-lines file; both can be edited, so ``run`` warns every time it uses one.
 
+``--store sqlite`` keeps state, approvals and (by default) the audit trail in one
+local SQLite file (``--sqlite-path``) instead of Azure Tables, for one person on
+one machine; ``blob`` is not available then.
+
 Exit codes (the same ones `RunOutcome.exit_code` defines):
 
 ====  ====================================================================
@@ -64,6 +68,7 @@ pipeline can set them once. See ``README.md`` for a sample pipeline.
 from __future__ import annotations
 
 import argparse
+import getpass
 import importlib
 import json
 import logging
@@ -293,6 +298,85 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
             (lambda: False) if conn is not None and is_local_emulator(conn)
             else (lambda: can_write_table(approvals_client))
         ),
+    )
+
+
+def sqlite_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Services:
+    """The same stores as `table_services`, over one local SQLite file: no
+    storage account, and no identity beyond the person at the machine."""
+    from .sqlitestore import SqliteTableBackend
+    from .tablestore import (
+        AzureTableApprovalStore,
+        AzureTableAuditSink,
+        AzureTableLedgerStore,
+        AzureTableLockStore,
+        AzureTableRunStore,
+    )
+
+    # Refused rather than ignored: the caller may think the state is in Azure.
+    for flag, variable, value in (
+        ("--table-endpoint", "ASTROMECH_TABLE_ENDPOINT", args.table_endpoint),
+        ("--table-connection-string", "ASTROMECH_TABLE_CONNECTION_STRING",
+         args.table_connection_string),
+    ):
+        if value:
+            raise UsageError(
+                f"--store sqlite cannot be used with {flag} (or {variable}): "
+                "say where the state lives only once")
+    if args.audit_store == "blob":
+        raise UsageError(
+            "--store sqlite cannot use --audit-store blob; use table (the "
+            "default, in the SQLite file) or file")
+    # argparse checks `choices` for the flag, not for the environment.
+    if args.audit_store not in ("table", "file"):
+        raise UsageError(
+            "with --store sqlite, ASTROMECH_AUDIT_STORE must be table or file, "
+            f"not {args.audit_store!r}")
+
+    names = [args.table_name.lower(), args.approvals_table.lower()]
+    if args.audit_store != "file":
+        names.append(args.audit_table.lower())
+    if len(set(names)) != len(names):
+        raise UsageError(
+            "state, approvals and audit each need a table of their own: "
+            "--table-name, --approvals-table and --audit-table must all differ"
+        )
+
+    def make_backend(name: str) -> SqliteTableBackend:
+        try:
+            return SqliteTableBackend(args.sqlite_path, name)
+        except ValueError as exc:
+            raise UsageError(str(exc)) from exc
+
+    backend = make_backend(args.table_name)
+    approvals_backend = make_backend(args.approvals_table)
+    tables = [backend]
+    sink: AzureTableAuditSink | JsonLinesAuditSink
+    if args.audit_store == "file":
+        sink = JsonLinesAuditSink(args.audit_file)
+    else:
+        audit_backend = make_backend(args.audit_table)
+        tables.append(audit_backend)
+        sink = AzureTableAuditSink(audit_backend)
+
+    def ensure_storage(*, approvals: bool = False) -> None:
+        for table in [*tables[1:], approvals_backend] if approvals else tables:
+            table.create_table()
+
+    clock = SystemClock()
+    return Services(
+        lock_store=AzureTableLockStore(backend),
+        ledger=OperationLedger(AzureTableLedgerStore(backend), clock),
+        runs=RunLog(AzureTableRunStore(backend), clock),
+        approvals=ApprovalLog(AzureTableApprovalStore(approvals_backend), clock),
+        audit=AuditEmitter(sink, clock),
+        clock=clock,
+        workload_identity=(
+            f"{args.workload_identity or getpass.getuser()} (local: not verified)"),
+        ensure_storage=ensure_storage,
+        audit_reader=sink,
+        # One machine, one identity: runner and approver cannot be kept apart.
+        runner_can_approve=lambda: False,
     )
 
 
@@ -850,14 +934,22 @@ def _warn_if_audit_editable(args: argparse.Namespace, out: Output) -> None:
     """Say so when the audit trail goes somewhere it can be edited."""
     if args.audit_store == "blob":
         return
-    where = "a local file" if args.audit_store == "file" else "an Azure Table"
+    advice = ""  # sqlite has no store that refuses changes
+    if args.store == "sqlite":
+        where = (f"a table in the SQLite file {args.sqlite_path}"
+                 if args.audit_store != "file" else
+                 f"the local file {args.audit_file}, separate from the SQLite "
+                 f"file {args.sqlite_path}")
+    else:
+        where = "a local file" if args.audit_store == "file" else "an Azure Table"
+        advice = (" For a trail nobody can change, use the default "
+                  "--audit-store blob with a retention policy on the container.")
     out.issue(
         "warning",
         f"the audit trail goes to {where} (--audit-store {args.audit_store}), "
         "where anyone who can write to it, this run's identity included, can "
         "edit it. The hash chain shows a careless edit, not one that recomputes "
-        "every hash. For a trail nobody can change, use the default "
-        "--audit-store blob with a retention policy on the container.",
+        f"every hash.{advice}",
     )
 
 
@@ -1264,6 +1356,17 @@ _COMMANDS = {
 # --------------------------------------------------------------------------- #
 
 
+class _DefaultValue(str):
+    """A default that can be told apart from the same value given by hand."""
+
+
+# What --audit-store is when nobody says: `main` turns it into `table` for
+# --store sqlite, which has no blobs.
+_AUDIT_STORE_DEFAULT = _DefaultValue("blob")
+
+_STORES = ("azure", "sqlite")
+
+
 def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     env = environ.get
     common = argparse.ArgumentParser(add_help=False)
@@ -1271,6 +1374,14 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                         help="package.module:name of the Runbook [ASTROMECH_RUNBOOK]")
     common.add_argument("--run-id", default=env("ASTROMECH_RUN_ID") or env("BUILD_BUILDID"),
                         help="the run to act on [ASTROMECH_RUN_ID, then BUILD_BUILDID]")
+    common.add_argument("--store", choices=_STORES,
+                        default=env("ASTROMECH_STORE", "azure"),
+                        help="keep state in Azure Tables (default) or in a local "
+                             "SQLite file [ASTROMECH_STORE]")
+    common.add_argument("--sqlite-path",
+                        default=env("ASTROMECH_SQLITE_PATH", ".astromech/state.db"),
+                        help="the SQLite file, with --store sqlite "
+                             "[ASTROMECH_SQLITE_PATH]")
     common.add_argument("--table-endpoint", default=env("ASTROMECH_TABLE_ENDPOINT"),
                         help="https://<account>.table.core.windows.net [ASTROMECH_TABLE_ENDPOINT]")
     common.add_argument("--table-name", default=env("ASTROMECH_TABLE_NAME", "astromech"),
@@ -1295,11 +1406,11 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                              "identity can be read-only on it "
                              "[ASTROMECH_APPROVALS_TABLE]")
     common.add_argument("--audit-store", choices=("table", "blob", "file"),
-                        default=env("ASTROMECH_AUDIT_STORE", "blob"),
+                        default=env("ASTROMECH_AUDIT_STORE", _AUDIT_STORE_DEFAULT),
                         help="where the audit trail goes: write-once append "
-                             "blobs (default), its own Azure Table, or a local "
-                             "file; table and file can be edited "
-                             "[ASTROMECH_AUDIT_STORE]")
+                             "blobs (default), its own table (default with "
+                             "--store sqlite), or a local file; table and file "
+                             "can be edited [ASTROMECH_AUDIT_STORE]")
     common.add_argument("--blob-endpoint", default=env("ASTROMECH_BLOB_ENDPOINT"),
                         help="https://<account>.blob.core.windows.net, with "
                              "--audit-store blob; defaults to the table endpoint's "
@@ -1416,6 +1527,8 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed why
         return 0 if exc.code == 0 else EXIT_USAGE
+    if args.store == "sqlite" and args.audit_store is _AUDIT_STORE_DEFAULT:
+        args.audit_store = "table"
 
     if args.log_format == "auto":
         ado = environ.get("TF_BUILD", "").lower() == "true"
@@ -1426,11 +1539,16 @@ def main(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr,
     )
-    factory = services_factory or table_services
+    factory = services_factory or (
+        sqlite_services if args.store == "sqlite" else table_services)
     cache: list[Services] = []
 
     def services() -> Services:
         if not cache:
+            # argparse checks `choices` for the flag, not for the environment.
+            if services_factory is None and args.store not in _STORES:
+                raise UsageError(f"ASTROMECH_STORE must be azure or sqlite, "
+                                 f"not {args.store!r}")
             cache.append(factory(args, environ))
         return cache[0]
 

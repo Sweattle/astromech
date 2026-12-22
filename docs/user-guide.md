@@ -487,14 +487,16 @@ once.
 | --- | --- | --- |
 | `--runbook` | `ASTROMECH_RUNBOOK` | none |
 | `--run-id` | `ASTROMECH_RUN_ID`, then `BUILD_BUILDID` | none |
+| `--store` | `ASTROMECH_STORE` | `azure` (or `sqlite`, see [The SQLite store](#the-sqlite-store)) |
+| `--sqlite-path` | `ASTROMECH_SQLITE_PATH` | `.astromech/state.db` (with `--store sqlite`) |
 | `--table-endpoint` | `ASTROMECH_TABLE_ENDPOINT` | none |
 | `--table-connection-string` | `ASTROMECH_TABLE_CONNECTION_STRING` | none (for a local emulator only; refused unless every endpoint is on this machine) |
 | `--table-name` | `ASTROMECH_TABLE_NAME` | `astromech` |
 | `--approvals-table` | `ASTROMECH_APPROVALS_TABLE` | `astromechapprovals` |
 | `--credential` | `ASTROMECH_CREDENTIAL` | `managed-identity` (or `azure-pipelines`, `github-actions`) |
 | `--client-id` | `ASTROMECH_CLIENT_ID` | none (user-assigned managed identity) |
-| `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | a label: the sign-in's client id, `managed-identity` or `connection-string`. The audit trail records the identity read from the token after it |
-| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`) |
+| `--workload-identity` | `ASTROMECH_WORKLOAD_IDENTITY` | a label: the sign-in's client id, `managed-identity` or `connection-string`. The audit trail records the identity read from the token after it. With `--store sqlite`, the default is your user name |
+| `--audit-store` | `ASTROMECH_AUDIT_STORE` | `blob` (or `table`, `file`); with `--store sqlite`, `table` (or `file`) |
 | `--audit-table` | `ASTROMECH_AUDIT_TABLE` | `astromechaudit` |
 | `--audit-container` | `ASTROMECH_AUDIT_CONTAINER` | `astromech-audit` |
 | `--blob-endpoint` | `ASTROMECH_BLOB_ENDPOINT` | the table endpoint's account |
@@ -521,6 +523,46 @@ workload identity federation, also with no secrets. That needs
 `AZURE_TENANT_ID` and `AZURE_CLIENT_ID` (the app whose federated credential
 trusts the repository), and `permissions: id-token: write` on the job. The
 [GitHub Actions samples](../samples/github-actions/README.md) show it.
+
+### The SQLite store
+
+`--store sqlite` keeps the runs, approvals and audit trail in one local file
+instead of Azure Tables. It needs no storage account, no emulator and no
+sign-in. To try it with the hello sample, from the repository folder:
+
+```bash
+export ASTROMECH_STORE=sqlite     # PowerShell: $env:ASTROMECH_STORE = "sqlite"
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by your-name
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech audit --runbook samples.cli.hello:runbook --run-id demo-1
+```
+
+The first `run` stops at the gate (exit 2); the second finishes. The file is
+`.astromech/state.db` under the folder you run from, so run from the same folder
+each time, or set `--sqlite-path`. A different folder (or `--sqlite-path`) is a
+different store: it shares no lease or history, so a run that finished in one can
+act again in the other.
+
+The file holds run inputs in clear text, and the audit trail can hold script
+output, so don't commit or share it.
+
+The audit trail goes to a table in the same file (`--audit-store table`, the
+default here) or to a JSON-lines file (`--audit-store file`). `blob` is not
+available, and `--table-endpoint` and `--table-connection-string` are refused.
+
+Its limits:
+
+- It is for **one person on one machine**.
+- Anyone who can write the file can change state, approvals and the audit trail.
+  Keeping approvals in their own table protects nothing here.
+- A gate is a **pause, not a second person's approval**: whoever runs a runbook
+  can also approve it, under any name.
+- The identity recorded in the audit trail is your user name or
+  `--workload-identity`, marked `(local: not verified)`.
+- Keep the file on a **local disk, not a network share**.
+- The Azure packages are still installed with Astromech for now, although this
+  store does not contact Azure. Your runbook's own stages may.
 
 ### Exit codes
 
