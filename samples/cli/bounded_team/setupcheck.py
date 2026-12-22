@@ -7,7 +7,6 @@ with what to do about it. Fix them and run the same command again.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -16,17 +15,18 @@ from pathlib import Path
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
+from .agent import clean_environment
 from .runlog import Level, RunLog, Speaker
 
 # Where this code is running from.
 _THIS_FILE = Path(__file__).resolve()
 
 
-def folder_input(inputs: Mapping[str, str], name: str) -> Path:
-    """The folder given as `--input name=...`."""
+def path_input(inputs: Mapping[str, str], name: str) -> Path:
+    """The file or folder given as `--input name=...`."""
     value = inputs.get(name, "").strip()
     if not value:
-        raise PreIssuanceFailure(f"start a new run with --input {name}=<folder>")
+        raise PreIssuanceFailure(f"start a new run with --input {name}=<path>")
     return Path(value).resolve()
 
 
@@ -35,7 +35,19 @@ def open_log(ctx: StageContext) -> RunLog:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", ctx.run_id):
         raise PreIssuanceFailure(
             "start a new run with only letters, digits, - and _ in its --run-id")
-    return RunLog(folder_input(ctx.inputs, "state") / f"{ctx.run_id}.log")
+    return RunLog(path_input(ctx.inputs, "state") / f"{ctx.run_id}.log")
+
+
+def read_job(inputs: Mapping[str, str]) -> str:
+    """The job, in the owner's own words, from the file given as `job`."""
+    path = path_input(inputs, "job")
+    try:
+        job = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise PreIssuanceFailure(f"cannot read the job file {path}: {error}") from error
+    if not job:
+        raise PreIssuanceFailure(f"the job file {path} is empty: describe the job in it")
+    return job
 
 
 class CheckSetup:
@@ -51,14 +63,15 @@ class CheckSetup:
         return None  # nothing is changed, so there is nothing to look for afterwards
 
     def act(self, ctx: StageContext) -> None:
-        work = folder_input(ctx.inputs, "work")
-        state = folder_input(ctx.inputs, "state")
+        work = path_input(ctx.inputs, "work")
+        state = path_input(ctx.inputs, "state")
         log = open_log(ctx)
         log.write(Speaker.ASTROMECH, "Checking the setup")
 
         problems = [
+            *_job_problems(ctx.inputs),
             *_folder_problems(work, state),
-            *_git_problems(work),
+            *git_problems(work),
             *self._claude_problems(),
         ]
         for problem in problems:
@@ -68,7 +81,7 @@ class CheckSetup:
             # can simply be run again.
             raise PreIssuanceFailure("setup is not ready: " + "; ".join(problems))
 
-        commit = _run(["git", "rev-parse", "HEAD"], work)
+        commit = head_commit(work)
         log.write(Speaker.ASTROMECH, f"Setup is ready. The work copy is at {commit[:7]}")
         ctx.record_output(StageOutput(text=f"work copy at {commit}"))
 
@@ -79,6 +92,14 @@ class CheckSetup:
         except (ValueError, TypeError, KeyError):
             return ["the claude command gave no answer: check that it is installed"]
         return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
+
+
+def _job_problems(inputs: Mapping[str, str]) -> list[str]:
+    try:
+        read_job(inputs)
+    except PreIssuanceFailure as error:
+        return [str(error)]
+    return []
 
 
 def _folder_problems(work: Path, state: Path) -> list[str]:
@@ -94,7 +115,13 @@ def _folder_problems(work: Path, state: Path) -> list[str]:
     return problems
 
 
-def _git_problems(work: Path) -> list[str]:
+def head_commit(work: Path) -> str:
+    """The commit the work copy is at, or nothing if Git can't say."""
+    return _run(["git", "rev-parse", "--verify", "HEAD"], work)
+
+
+def git_problems(work: Path) -> list[str]:
+    """What stops the work copy from being a clean copy of main."""
     if not (work / ".git").exists():
         return [f"{work} is not a Git copy: check the work input"]
 
@@ -102,7 +129,7 @@ def _git_problems(work: Path) -> list[str]:
     if _run(["git", "status", "--porcelain"], work):
         problems.append("the work copy has changes that aren't committed: "
                         "commit them or put them aside")
-    head = _run(["git", "rev-parse", "--verify", "HEAD"], work)
+    head = head_commit(work)
     main = _run(["git", "rev-parse", "--verify", "origin/main"], work)
     if not head or head != main:
         problems.append("the work copy is not at the latest main it has downloaded: "
@@ -116,15 +143,9 @@ def _git_problems(work: Path) -> list[str]:
 
 def _run(command: Sequence[str], folder: Path | None = None) -> str:
     """What the command printed, or nothing if it could not be run."""
-    # The Claude desktop app sets variables that change how `claude` signs in.
-    # Leave them out, so the answer is the same wherever this is run from.
-    environment = {
-        name: value for name, value in os.environ.items()
-        if not name.startswith(("CLAUDE", "ANTHROPIC"))
-    }
     try:
         done = subprocess.run(
-            command, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
+            command, cwd=folder, env=clean_environment(), stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
