@@ -1,5 +1,7 @@
 """The bounded development team, as Astromech runbooks. Still being built.
 
-So far this holds the live log (runlog.py) and what puts an agent's work into
-it (agentlog.py).
+    plan.py        the Plan runbook, which so far only checks the setup
+    setupcheck.py  the setup check
+    runlog.py      the live log
+    agentlog.py    puts what an agent does into the live log
 """
