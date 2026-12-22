@@ -40,3 +40,6 @@ Thumbs.db
 
 # Written by the sample runbooks when no path input is given
 script-demo.json
+
+# The local SQLite store (--store sqlite): run inputs and audit trail
+.astromech/
