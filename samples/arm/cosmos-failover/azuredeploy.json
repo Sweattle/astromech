@@ -96,16 +96,6 @@
       "defaultValue": "[format('astromech-cf-{0}', parameters('runId'))]",
       "metadata": { "description": "Name of the deploymentScript resource. One per run id, so reruns update the same resource." }
     },
-    "approver": {
-      "type": "string",
-      "defaultValue": "",
-      "metadata": { "description": "Who approved the failover in the Azure DevOps environment check. Empty on the first deployment, which stops at the approval gate." }
-    },
-    "approvalEvidence": {
-      "type": "string",
-      "defaultValue": "",
-      "metadata": { "description": "Link to the approval record (the pipeline passes the build URL). Optional." }
-    },
     "forceUpdateTag": {
       "type": "string",
       // utcNow() is only allowed in a parameter's default. It is new on every
@@ -174,10 +164,6 @@
           { "name": "DS_COSMOS_RESOURCE_GROUP", "value": "[parameters('cosmosResourceGroup')]" },
           { "name": "DS_COSMOS_ACCOUNT", "value": "[parameters('cosmosAccountName')]" },
           { "name": "DS_TARGET_REGION", "value": "[parameters('targetRegion')]" },
-          // The approval (empty until the ADO environment check is approved).
-          { "name": "DS_APPROVER", "value": "[parameters('approver')]" },
-          { "name": "DS_APPROVAL_EVIDENCE", "value": "[parameters('approvalEvidence')]" },
-          { "name": "DS_GATE_STAGE", "value": "failover" },
           // Names this rerun's log blob.
           { "name": "DS_FORCE_UPDATE_TAG", "value": "[parameters('forceUpdateTag')]" },
           // Astromech: which runbook, which run, and what it acts on.
@@ -188,7 +174,8 @@
           // outlive the script's container and a rerun resumes. The audit
           // trail goes to write-once blobs in the same storage account; the
           // container needs a retention policy (deployment-script/README.md,
-          // "Set it up once").
+          // "Set it up once"). This identity only reads approvals: the
+          // approver identity writes them.
           { "name": "ASTROMECH_TABLE_ENDPOINT", "value": "[variables('tableEndpoint')]" },
           { "name": "ASTROMECH_TABLE_NAME", "value": "astromech" },
           { "name": "ASTROMECH_APPROVALS_TABLE", "value": "astromechapprovals" },

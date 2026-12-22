@@ -96,18 +96,6 @@ variable "script_name" {
   default     = null
 }
 
-variable "approver" {
-  description = "Who approved the failover in the Azure DevOps environment check. Empty on the first apply, which stops at the approval gate."
-  type        = string
-  default     = ""
-}
-
-variable "approval_evidence" {
-  description = "Link to the approval record (the pipeline passes the build URL). Optional."
-  type        = string
-  default     = ""
-}
-
 variable "force_update_tag" {
   description = "Change this to make Azure run the script again. Leave null to use the time of the plan, which is new on every apply."
   type        = string

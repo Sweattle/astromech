@@ -118,10 +118,6 @@ resource "azapi_resource" "failover" {
         { name = "DS_COSMOS_RESOURCE_GROUP", value = var.cosmos_resource_group },
         { name = "DS_COSMOS_ACCOUNT", value = var.cosmos_account_name },
         { name = "DS_TARGET_REGION", value = var.target_region },
-        # The approval (empty until the ADO environment check is approved).
-        { name = "DS_APPROVER", value = var.approver },
-        { name = "DS_APPROVAL_EVIDENCE", value = var.approval_evidence },
-        { name = "DS_GATE_STAGE", value = "failover" },
         # Names this rerun's log blob.
         { name = "DS_FORCE_UPDATE_TAG", value = local.force_update_tag },
         # Astromech: which runbook, which run, and what it acts on.
@@ -132,7 +128,8 @@ resource "azapi_resource" "failover" {
         # outlive the script's container and a rerun resumes. The audit trail
         # goes to write-once blobs in the same storage account; the container
         # needs a retention policy (deployment-script/README.md, "Set it up
-        # once").
+        # once"). This identity only reads approvals: the approver identity
+        # writes them.
         { name = "ASTROMECH_TABLE_ENDPOINT", value = local.table_endpoint },
         { name = "ASTROMECH_TABLE_NAME", value = "astromech" },
         { name = "ASTROMECH_APPROVALS_TABLE", value = "astromechapprovals" },

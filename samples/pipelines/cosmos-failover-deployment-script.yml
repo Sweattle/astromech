@@ -7,28 +7,35 @@
 #                  the script's log live while it runs.
 #   Stage Approve  Only runs when Run stopped at the gate. Its deployment job
 #                  targets an environment with an Approvals check, so it waits
-#                  for a person. It looks up who approved, then deploys again
-#                  with that person as the template's `approver` parameter and
-#                  a new forceUpdateTag. The script records the approval and
-#                  carries on from the gate: the run id is the same, and the
-#                  ledger in Azure Table Storage says what is already done.
+#                  for a person. It looks up who approved, records that with
+#                  the approver service connection, then deploys again with a
+#                  new forceUpdateTag. The script carries on from the gate:
+#                  the run id is the same, and the ledger in Azure Table
+#                  Storage says what is already done.
 #
 # If Astromech reports "paused" (exit 6: Azure is still working on the
 # failover), deploy.sh deploys again with a new forceUpdateTag, up to
 # MAX_PAUSES times, so the script keeps waiting.
 #
-# One identity does the Azure work: the user-assigned managed identity the
-# script runs as. It both records the approval and runs the failover, because
-# a deploymentScript can only run as one identity. The approval itself is a
-# person's: it comes from the Azure DevOps Approvals check, and the pipeline,
-# not the script, decides who that was. The pipeline's own service connection
-# only deploys the template and reads the logs.
+# Three identities, so a run cannot approve its own gate:
+#   runner    (IDENTITY_NAME)              the user-assigned managed identity
+#                                          the script runs as. It can read
+#                                          approvals but cannot write them.
+#   approver  (approverServiceConnection)  records approvals, on the agent. Put
+#                                          an Approvals check on this service
+#                                          connection too, so no job can use it
+#                                          before a person approves.
+#   deployer  (serviceConnection)          only deploys the template and reads
+#                                          the logs.
 #
 # Before using it (samples/deployment-script/README.md has the full list):
 #   - Publish the bundle once:
 #       bash samples/deployment-script/publish.sh <tenant> <account> <container>
 #   - Make the managed identity and give it its roles (README, "What the
-#     identity needs").
+#     runner identity needs").
+#   - Make a second service connection for the approver, also with workload
+#     identity federation, named below as `approverServiceConnection`, and
+#     give it its roles (README, "What the approver identity needs").
 #   - Make an Azure Resource Manager service connection that uses workload
 #     identity federation, named below as `serviceConnection`. Give it
 #     Contributor on the deploymentScript's resource group, Managed Identity
@@ -36,6 +43,7 @@
 #     container (to print the uploaded log). For Terraform, also Storage Blob
 #     Data Contributor on the state container.
 #   - Make an environment named `astromech-approvals` with an Approvals check.
+#     Add the same check to the approver service connection.
 #   - Fill in the variables below. Nothing about your tenant or accounts is in
 #     this file: replace each <...>, or move them to a variable group.
 
@@ -56,7 +64,8 @@ parameters:
     default: ""
 
 variables:
-  serviceConnection: astromech-deploy-wif   # deploys the template
+  serviceConnection: astromech-deploy-wif            # deploys the template
+  approverServiceConnection: astromech-approver-wif  # records approvals
   # Where things are. Every value is yours to fill in.
   TENANT_ID: <tenant id>
   SUBSCRIPTION_ID: <subscription id>
@@ -161,15 +170,46 @@ stages:
                   displayName: Look up who approved
                   env:
                     SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: "3.12"
+                # Dependencies from the lockfile, each checked against its
+                # hash, then Astromech itself with nothing more pulled in.
+                - script: |
+                    python -m pip install --require-hashes -r requirements.txt
+                    python -m pip install --no-deps .
+                  displayName: Install Astromech
                 - task: AzureCLI@2
-                  displayName: Deploy again with the approver (runs the failover)
+                  displayName: Record who approved
+                  inputs:
+                    # The approver identity: the only one allowed to write approvals.
+                    azureSubscription: $(approverServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    # `failover` is the runbook's one gated stage. Recording it
+                    # twice is harmless, so this job can be rerun. RUN_ID and
+                    # APPROVER are read from the environment, never pasted in.
+                    inlineScript: >-
+                      astromech approve --run-id "$RUN_ID" --stage failover
+                      --by "$APPROVER" --evidence "$APPROVAL_EVIDENCE"
+                  env:
+                    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                    # The approval record, kept with the approval in the audit trail.
+                    APPROVAL_EVIDENCE: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
+                    # The same stores as the template's ASTROMECH_* settings.
+                    ASTROMECH_RUNBOOK: samples.cli.cosmos_failover_bash_az:runbook
+                    ASTROMECH_CREDENTIAL: azure-pipelines
+                    ASTROMECH_TABLE_ENDPOINT: https://$(STORAGE_ACCOUNT).table.core.windows.net
+                    ASTROMECH_TABLE_NAME: astromech
+                    ASTROMECH_APPROVALS_TABLE: astromechapprovals
+                    ASTROMECH_AUDIT_STORE: blob
+                    ASTROMECH_AUDIT_CONTAINER: astromech-audit
+                - task: AzureCLI@2
+                  displayName: Deploy again (runs the failover)
                   inputs:
                     azureSubscription: $(serviceConnection)
                     scriptType: bash
                     scriptLocation: scriptPath
                     scriptPath: samples/deployment-script/deploy.sh
                   env:
-                    APPROVER: $(APPROVER)
-                    # The approval record, kept with the approval in the audit trail.
-                    APPROVAL_EVIDENCE: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
                     TAG_PREFIX: b$(Build.BuildId)-approve-a$(System.JobAttempt)

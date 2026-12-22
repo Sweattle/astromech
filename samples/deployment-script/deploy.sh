@@ -23,7 +23,9 @@
 #   5. Reads the outcome from the deployment's outputs:
 #        succeeded             done; exit 0
 #        waiting-for-approval  set the `outcome` output variable; exit 0, so
-#                              the pipeline's Approve stage can run
+#                              the pipeline's Approve stage can record the
+#                              approval (as the approver identity, not here)
+#                              and deploy again
 #        paused                Azure is still working on the failover: deploy
 #                              again with a new forceUpdateTag, up to
 #                              MAX_PAUSES times
@@ -34,7 +36,7 @@
 #   deploymentScript goes), STORAGE_ACCOUNT, STORAGE_CONTAINER,
 #   COSMOS_RESOURCE_GROUP, COSMOS_ACCOUNT, TARGET_REGION, IDENTITY_NAME,
 #   IDENTITY_RESOURCE_GROUP, RUN_ID.
-#   Optional: APPROVER, APPROVAL_EVIDENCE, BUNDLE_BLOB, MAX_PAUSES (4),
+#   Optional: BUNDLE_BLOB, MAX_PAUSES (4),
 #   POLL_SECONDS (15), TAG_PREFIX (a label for forceUpdateTag).
 #   Terraform only: TF_STATE_RESOURCE_GROUP (the storage account's group) and
 #   TF_STATE_CONTAINER.
@@ -55,8 +57,6 @@ kind="${TEMPLATE_KIND:?set TEMPLATE_KIND to bicep, json or terraform}"
 : "${IDENTITY_NAME:?set IDENTITY_NAME}"
 : "${IDENTITY_RESOURCE_GROUP:?set IDENTITY_RESOURCE_GROUP}"
 : "${RUN_ID:?set RUN_ID}"
-approver="${APPROVER:-}"
-evidence="${APPROVAL_EVIDENCE:-}"
 bundle_blob="${BUNDLE_BLOB:-astromech/bundle.tar.gz}"
 max_pauses="${MAX_PAUSES:-4}"
 poll="${POLL_SECONDS:-15}"
@@ -167,7 +167,7 @@ deploy_once() {
         export TF_VAR_cosmos_resource_group="$COSMOS_RESOURCE_GROUP" TF_VAR_cosmos_account_name="$COSMOS_ACCOUNT"
         export TF_VAR_target_region="$TARGET_REGION"
         export TF_VAR_identity_name="$IDENTITY_NAME" TF_VAR_identity_resource_group="$IDENTITY_RESOURCE_GROUP"
-        export TF_VAR_run_id="$RUN_ID" TF_VAR_approver="$approver" TF_VAR_approval_evidence="$evidence"
+        export TF_VAR_run_id="$RUN_ID"
         export TF_VAR_force_update_tag="$tag"
         # apply waits until the script ends, so run it in the background and
         # read the log while it waits. Its own output goes to a file, printed
@@ -207,7 +207,7 @@ deploy_once() {
                 cosmosResourceGroup="$COSMOS_RESOURCE_GROUP" cosmosAccountName="$COSMOS_ACCOUNT" \
                 targetRegion="$TARGET_REGION" \
                 identityName="$IDENTITY_NAME" identityResourceGroup="$IDENTITY_RESOURCE_GROUP" \
-                runId="$RUN_ID" approver="$approver" approvalEvidence="$evidence" \
+                runId="$RUN_ID" \
                 forceUpdateTag="$tag"
         # Poll until the deployment reaches an end state.
         while :; do

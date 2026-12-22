@@ -80,12 +80,6 @@ param runId string
 @description('Name of the deploymentScript resource. One per run id, so reruns update the same resource.')
 param scriptName string = 'astromech-cf-${runId}'
 
-@description('Who approved the failover in the Azure DevOps environment check. Empty on the first deployment, which stops at the approval gate.')
-param approver string = ''
-
-@description('Link to the approval record (the pipeline passes the build URL). Optional.')
-param approvalEvidence string = ''
-
 @description('Change this to make Azure run the script again. The default, the current time, is new on every deployment.')
 param forceUpdateTag string = utcNow()
 
@@ -162,10 +156,6 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       { name: 'DS_COSMOS_RESOURCE_GROUP', value: cosmosResourceGroup }
       { name: 'DS_COSMOS_ACCOUNT', value: cosmosAccountName }
       { name: 'DS_TARGET_REGION', value: targetRegion }
-      // The approval (empty until the ADO environment check is approved).
-      { name: 'DS_APPROVER', value: approver }
-      { name: 'DS_APPROVAL_EVIDENCE', value: approvalEvidence }
-      { name: 'DS_GATE_STAGE', value: 'failover' }
       // Names this rerun's log blob.
       { name: 'DS_FORCE_UPDATE_TAG', value: forceUpdateTag }
       // Astromech: which runbook, which run, and what it acts on.
@@ -176,6 +166,7 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       // outlive the script's container and a rerun resumes. The audit trail
       // goes to write-once blobs in the same storage account; the container
       // needs a retention policy (deployment-script/README.md, "Set it up once").
+      // This identity only reads approvals: the approver identity writes them.
       { name: 'ASTROMECH_TABLE_ENDPOINT', value: tableEndpoint }
       { name: 'ASTROMECH_TABLE_NAME', value: 'astromech' }
       { name: 'ASTROMECH_APPROVALS_TABLE', value: 'astromechapprovals' }

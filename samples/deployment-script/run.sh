@@ -19,13 +19,16 @@
 #   2. Checks that az is in the tenant the template was given, and turns on
 #      Astromech's az guard for that tenant only.
 #   3. Installs Astromech from the wheel into a virtual environment.
-#   4. If the template was given an approver (from the Azure DevOps environment
-#      approval), records the approval for the gated stage.
-#   5. Runs the runbook with a fixed run id. The ledger lives in Azure Table
-#      Storage and the audit trail in blobs, so a rerun (a new forceUpdateTag) skips the
-#      finished stages and carries on from where the last one stopped.
-#   6. Writes the run's outcome to the deploymentScript outputs, so the
+#   4. Runs the runbook with a fixed run id. The ledger lives in Azure Table
+#      Storage and the audit trail in blobs, so a rerun (a new
+#      forceUpdateTag) skips the finished stages and carries on from where
+#      the last one stopped.
+#   5. Writes the run's outcome to the deploymentScript outputs, so the
 #      pipeline can tell "waiting for approval" and "paused" from "done".
+#
+# It never records an approval. This script's identity may only read them, so
+# a run can't approve its own gate; the approver identity records them from
+# the pipeline (cosmos-failover-deployment-script.yml).
 #
 # All settings arrive as environment variables set by the template
 # (environmentVariables in main.bicep, azuredeploy.json or the Terraform main.tf). DS_* ones are for
@@ -46,12 +49,6 @@ set -euo pipefail
 : "${DS_COSMOS_ACCOUNT:?the template must set DS_COSMOS_ACCOUNT}"
 : "${DS_TARGET_REGION:?the template must set DS_TARGET_REGION}"
 : "${ASTROMECH_RUN_ID:?the template must set ASTROMECH_RUN_ID}"
-# Optional: empty means "no approval to record on this run".
-approver="${DS_APPROVER:-}"
-evidence="${DS_APPROVAL_EVIDENCE:-}"
-# The stage whose approval gate the approver signs off. The Cosmos runbook has
-# one gate, on `failover`.
-gate_stage="${DS_GATE_STAGE:-failover}"
 # Names this rerun in the log blob's name, so each rerun keeps its own log.
 tag="${DS_FORCE_UPDATE_TAG:-none}"
 
@@ -154,19 +151,7 @@ fi
 # Put the venv first on PATH, so `astromech` is the one just installed.
 export PATH="$venv/bin:$PATH"
 
-# --- 4. Record the approval, if there is one ---------------------------------
-# The person who approved the Azure DevOps environment check is passed in by
-# the pipeline as the template's `approver` parameter. Recording it twice is
-# harmless (the second time says "already-approved"), so a rerun that still
-# carries the approver is fine.
-if [[ -n "$approver" ]]; then
-    echo "recording approval of stage $gate_stage by $approver"
-    approve_args=(--stage "$gate_stage" --by "$approver")
-    if [[ -n "$evidence" ]]; then approve_args+=(--evidence "$evidence"); fi
-    astromech approve "${approve_args[@]}"
-fi
-
-# --- 5. Run the runbook -------------------------------------------------------
+# --- 4. Run the runbook -------------------------------------------------------
 # The same inputs on every rerun: Astromech checks that a run keeps its inputs.
 # --result-file saves the outcome as JSON, read just below.
 result_file="$root/result.json"
@@ -179,7 +164,7 @@ astromech run \
 run_exit=$?
 set -e
 
-# --- 6. Report the outcome ---------------------------------------------------
+# --- 5. Report the outcome ---------------------------------------------------
 # Read outcome and stage from the result file with Python (always here, since
 # az runs on it), so this works without jq.
 if [[ -f "$result_file" ]]; then

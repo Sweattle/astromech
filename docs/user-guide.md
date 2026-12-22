@@ -696,7 +696,7 @@ results. These samples follow it:
 | --- | --- | --- |
 | Azure DevOps | [azure-pipelines.yml](../samples/pipelines/azure-pipelines.yml) (below) | `--credential azure-pipelines` |
 | GitHub Actions | [astromech-cli.yml](../samples/github-actions/astromech-cli.yml) ([guide](../samples/github-actions/README.md)) | `--credential github-actions` |
-| Azure deploymentScript (Bicep, ARM JSON or Terraform) | [Cosmos DB failover](../samples/deployment-script/README.md) | the script's user-assigned managed identity |
+| Azure deploymentScript (Bicep, ARM JSON or Terraform) | [Cosmos DB failover](../samples/deployment-script/README.md) | the script's user-assigned managed identity; the approver, `--credential azure-pipelines` |
 
 The GitHub Actions workflow works the same way as the Azure DevOps one below.
 Its approve job targets a GitHub environment with required reviewers, and the
