@@ -416,6 +416,39 @@ def test_audit_store_defaults_to_write_once_blobs() -> None:
     assert args.audit_store == "file"
 
 
+@pytest.mark.parametrize("value", ["blobs", "Blob", "TABLE", ""])
+def test_an_unknown_audit_store_in_the_environment_is_refused(value: str) -> None:
+    out = io.StringIO()
+    code = main(["status", "--runbook", RB, "--run-id", "1",
+                 "--table-connection-string", "UseDevelopmentStorage=true"],
+                environ={"ASTROMECH_AUDIT_STORE": value}, stdout=out)
+    assert code == EXIT_USAGE, out.getvalue()
+    assert "ASTROMECH_AUDIT_STORE must be blob, table or file" in out.getvalue()
+
+
+_ENDPOINT = "https://acct.table.core.windows.net"
+_EMULATOR = "UseDevelopmentStorage=true"
+
+
+@pytest.mark.parametrize(("flags", "environ"), [
+    (("--table-endpoint", _ENDPOINT, "--table-connection-string", _EMULATOR), {}),
+    (("--table-endpoint", _ENDPOINT),
+     {"ASTROMECH_TABLE_CONNECTION_STRING": _EMULATOR}),
+    (("--table-connection-string", _EMULATOR),
+     {"ASTROMECH_TABLE_ENDPOINT": _ENDPOINT}),
+    ((), {"ASTROMECH_TABLE_ENDPOINT": _ENDPOINT,
+          "ASTROMECH_TABLE_CONNECTION_STRING": _EMULATOR}),
+])
+def test_an_endpoint_and_a_connection_string_together_are_refused(
+    flags: tuple[str, ...], environ: dict[str, str]
+) -> None:
+    out = io.StringIO()
+    code = main(["status", "--runbook", RB, "--run-id", "1", *flags],
+                environ=environ, stdout=out)
+    assert code == EXIT_USAGE, out.getvalue()
+    assert "say where the state lives only once" in out.getvalue()
+
+
 def test_audit_table_must_differ_from_the_state_table() -> None:
     out = io.StringIO()
     code = main(["status", "--runbook", RB, "--run-id", "1",

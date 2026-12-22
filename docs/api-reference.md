@@ -73,10 +73,10 @@ Settings (flag, then environment variable): `--runbook` `ASTROMECH_RUNBOOK`;
 `--run-id` `ASTROMECH_RUN_ID`, then `BUILD_BUILDID`; `--resource`
 `ASTROMECH_RESOURCE`; `--table-endpoint` `ASTROMECH_TABLE_ENDPOINT`; `--table-name`
 `ASTROMECH_TABLE_NAME` (default `astromech`); `--table-connection-string`
-`ASTROMECH_TABLE_CONNECTION_STRING` (for Azurite only: `check_local_connection_string` exits 64 unless every endpoint it names is on this machine, it names `TableEndpoint`, and, with `--audit-store blob`, `BlobEndpoint`; `UseDevelopmentStorage=true` is allowed); `--credential`
+`ASTROMECH_TABLE_CONNECTION_STRING` (for Azurite only: `check_local_connection_string` exits 64 unless every endpoint it names is on this machine, it names `TableEndpoint`, and, with `--audit-store blob`, `BlobEndpoint`; `UseDevelopmentStorage=true` is allowed; giving it and `--table-endpoint` together also exits 64); `--credential`
 `ASTROMECH_CREDENTIAL` (`managed-identity` or `azure-pipelines`); `--client-id`
 `ASTROMECH_CLIENT_ID`; `--workload-identity` `ASTROMECH_WORKLOAD_IDENTITY` (a label: the audit trail records the identity read from the storage token after it, `label (oid ..., app ...)`, or `(not verified: ...)` if it can't be read, and `(account key: not verified)` with a connection string);
-`--audit-store` `ASTROMECH_AUDIT_STORE` (`blob`, the default, `table` or `file`; `run` warns that a `table` or `file` trail can be edited);
+`--audit-store` `ASTROMECH_AUDIT_STORE` (`blob`, the default, `table` or `file`; any other value, an empty one included, exits 64; `run` warns that a `table` or `file` trail can be edited);
 `--blob-endpoint` `ASTROMECH_BLOB_ENDPOINT` (with `blob`; defaults to the table
 endpoint's account, `.table.` swapped for `.blob.`; with a connection string its
 `BlobEndpoint` is used); `--audit-container` `ASTROMECH_AUDIT_CONTAINER` (default

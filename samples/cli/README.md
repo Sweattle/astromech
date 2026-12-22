@@ -294,7 +294,8 @@ Runs the `cosmos_failover_bash_az` runbook in an Azure deploymentScript, a
 container that Azure starts from a template, instead of on your machine or
 a pipeline agent. It comes in three standalone versions: Bicep, ARM JSON and
 Terraform (azapi). It has a sample Azure DevOps pipeline that shows the
-script's log live and passes in the approver from an environment approval.
+script's log live and records who approved, from an environment approval, as
+a separate approver identity.
 Reruns use `forceUpdateTag` and the same run id, so a run carries on from
 where it stopped. The templates are in [samples/bicep](../bicep/README.md),
 [samples/arm](../arm/README.md) and [samples/terraform](../terraform/README.md),

@@ -28,7 +28,7 @@ variable "location" {
 # --- Storage: the bundle, the logs, and Astromech's tables -------------------
 
 variable "storage_account_name" {
-  description = "Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals, audit)."
+  description = "Storage account holding the bundle, the uploaded logs, and the Astromech tables (state, approvals) and write-once audit container."
   type        = string
 }
 
@@ -94,18 +94,6 @@ variable "script_name" {
   description = "Name of the deploymentScript resource. Leave null for astromech-cf-<run id>: one per run id, so reruns update the same resource."
   type        = string
   default     = null
-}
-
-variable "approver" {
-  description = "Who approved the failover in the Azure DevOps environment check. Empty on the first apply, which stops at the approval gate."
-  type        = string
-  default     = ""
-}
-
-variable "approval_evidence" {
-  description = "Link to the approval record (the pipeline passes the build URL). Optional."
-  type        = string
-  default     = ""
 }
 
 variable "force_update_tag" {

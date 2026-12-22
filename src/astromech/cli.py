@@ -192,6 +192,20 @@ def table_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Serv
         can_write_table,
     )
 
+    # argparse checks `choices` for the flag, not for the environment. Refused
+    # rather than guessed: a typo must not pick a store that can be edited.
+    if args.audit_store not in _AUDIT_STORES:
+        raise UsageError(
+            "ASTROMECH_AUDIT_STORE must be blob, table or file, "
+            f"not {args.audit_store!r}")
+    # Refused rather than ranked: the caller may think the state is in Azure
+    # when a leftover connection string points at an emulator.
+    if args.table_connection_string and args.table_endpoint:
+        raise UsageError(
+            "--table-endpoint (or ASTROMECH_TABLE_ENDPOINT) cannot be used with "
+            "--table-connection-string (or ASTROMECH_TABLE_CONNECTION_STRING): "
+            "say where the state lives only once")
+
     make_client: Callable[[str], TableClient]
     credential: Any = None
     conn: str | None = None
@@ -1365,6 +1379,7 @@ class _DefaultValue(str):
 _AUDIT_STORE_DEFAULT = _DefaultValue("blob")
 
 _STORES = ("azure", "sqlite")
+_AUDIT_STORES = ("table", "blob", "file")
 
 
 def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
@@ -1405,7 +1420,7 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                         help="table holding approvals, kept apart so the runner's "
                              "identity can be read-only on it "
                              "[ASTROMECH_APPROVALS_TABLE]")
-    common.add_argument("--audit-store", choices=("table", "blob", "file"),
+    common.add_argument("--audit-store", choices=_AUDIT_STORES,
                         default=env("ASTROMECH_AUDIT_STORE", _AUDIT_STORE_DEFAULT),
                         help="where the audit trail goes: write-once append "
                              "blobs (default), its own table (default with "
