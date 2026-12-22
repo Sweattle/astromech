@@ -20,14 +20,9 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .agent import AgentStopped, BadAnswer, Role, ask
+from .roles import PLANNER, RETRIES, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import git_problems, head_commit, open_log, path_input, read_job
-
-PLANNER = Role(Speaker.PLANNER, "claude-opus-5-6", "high",
-               tools=("Read", "Grep", "Glob"), minutes=15, dollars=3)
-
-# How many times to ask again after an answer that can't be used.
-RETRIES = 2
 
 _TEXTS = {"type": "array", "items": {"type": "string"}}
 ANSWER_FORMAT: dict[str, Any] = {
@@ -107,16 +102,19 @@ class WriteContract:
             _stop_if([f"the Planner needs an answer: {question}"
                       for question in plan["questions"]], log)
 
-        contract = {"job": job, "commit": commit, "planner": _describe(PLANNER), **plan}
-        text = json.dumps(contract, indent=2, ensure_ascii=False) + "\n"
-        fingerprint = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        contract = {"job": job, "commit": commit, "planner": _describe(PLANNER),
+                    **plan, **terms(ctx.run_id)}
+        data = (json.dumps(contract, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        fingerprint = hashlib.sha256(data).hexdigest()
 
         ctx.ensure_lease()  # still our run? Then it is safe to write.
         state = path_input(ctx.inputs, "state")
         readable = state / f"{ctx.run_id}.contract.md"
-        _write(state / f"{ctx.run_id}.contract.json", text)
-        _write(readable, as_markdown(contract, fingerprint))
+        write_whole(state / f"{ctx.run_id}.contract.json", data)
+        write_whole(readable, as_markdown(contract, fingerprint).encode("utf-8"))
         log.write(Speaker.ASTROMECH, f"The contract is ready to read: {readable}")
+        log.write(Speaker.ASTROMECH, "If you agree with all of it, approve lock-contract. "
+                                     "If not, change the job file and start a new run")
         ctx.record_output(StageOutput(
             digests=(fingerprint,), text=f"contract {fingerprint[:12]} for {commit[:7]}"))
 
@@ -196,6 +194,19 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
               "", "## Must be left alone", "", *bullets(contract["not_in_scope"]),
               "", "## Ideas you did not ask for (not part of the job)", "",
               *bullets(contract["suggestions"]),
+              "", "## The team", "",
+              *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
+                f"{member['minutes']:g} minutes and ${member['dollars']:g} a call. "
+                f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
+              "", "## Limits", "",
+              f"- Attempts at the job: {contract['limits']['attempts']}",
+              f"- Unusable answers asked for again: {contract['limits']['retries']}",
+              f"- At the very most: {contract['limits']['most_minutes'] / 60:.1f} hours "
+              f"and ${contract['limits']['most_dollars']:g} at list price",
+              "", "## Pull request", "",
+              f"- From branch {contract['publish']['branch']} "
+              f"into {contract['publish']['into']}",
+              "- You approve again before anything is pushed. Merging is always yours",
               "", "## Facts", "",
               f"- Starting commit: {contract['commit']}",
               f"- Written by: {contract['planner']}",
@@ -207,10 +218,10 @@ def _describe(role: Role) -> str:
     return f"{role.speaker.value}, {role.model}, {role.effort} effort"
 
 
-def _write(path: Path, text: str) -> None:
+def write_whole(path: Path, data: bytes) -> None:
     """Write the whole file or none of it, never half."""
     unfinished = path.with_name(path.name + ".tmp")
-    unfinished.write_text(text, encoding="utf-8", newline="\n")
+    unfinished.write_bytes(data)
     unfinished.replace(path)
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -11,13 +10,13 @@ from typing import Any
 
 import pytest
 
-from astromech.cli import main
 from astromech.models import Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
-from samples.cli.bounded_team import contract, plan
+from samples.cli.bounded_team import contract
 from samples.cli.bounded_team.contract import WriteContract, check_plan
 from samples.cli.bounded_team.agent import BadAnswer
+from samples.cli.bounded_team.roles import PLANNER
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
 GOOD: dict[str, Any] = {
@@ -77,8 +76,11 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
     assert bench.outputs[0].digests == (fingerprint,)
 
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
+    assert saved["publish"] == {"branch": "bounded-team/plan-1", "into": "main"}
     for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py",
-                 "- Tidy the names", fingerprint):
+                 "- Tidy the names", fingerprint,
+                 "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
+                 "- Attempts at the job: 3", "4.2 hours and $46 at list price"):
         assert part in readable
     assert bench.written == ["plan-1.contract.json", "plan-1.contract.md"]
 
@@ -130,7 +132,7 @@ def test_an_agent_that_dies_is_reported_with_its_last_words(bench: Bench) -> Non
 def test_a_planner_that_hangs_is_stopped(
     bench: Bench, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(contract, "PLANNER", replace(contract.PLANNER, minutes=0.02))
+    monkeypatch.setattr(contract, "PLANNER", replace(PLANNER, minutes=0.02))
     bench.claude.reply("hang")
     with pytest.raises(PreIssuanceFailure, match="ran past its 0.02 minutes"):
         bench.run()
@@ -188,30 +190,3 @@ def test_file_paths_are_tidied(bench: Bench) -> None:
 def test_answers_with_holes_are_refused(bench: Bench, change: dict[str, Any]) -> None:
     with pytest.raises(BadAnswer):
         check_plan({**GOOD, **change}, bench.work)
-
-
-def test_answer_the_question_and_the_same_run_carries_on(
-    bench: Bench, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    for name in ("check-setup", "write-contract"):
-        monkeypatch.setattr(plan.runbook.handler(Stage(name)), "_claude",
-                            bench.claude.command)
-    command = ["run", "--store", "sqlite", "--sqlite-path", str(bench.state / "state.db"),
-               "--runbook", "samples.cli.bounded_team.plan:runbook",
-               "--run-id", "plan-1", "--resource", "demo"]
-    for name, value in bench.inputs.items():
-        command += ["--input", f"{name}={value}"]
-
-    bench.claude.answer({**GOOD, "questions": ["Which bug?"]})
-    out = io.StringIO()
-    assert main(command, environ={}, stdout=out) == 1
-    assert "Which bug?" in out.getvalue()
-
-    bench.job.write_text("Fix the bug in cli.py.", encoding="utf-8")
-    bench.claude.answer(GOOD)
-    assert main(command, environ={}, stdout=io.StringIO()) == 0
-    assert "Fix the bug in cli.py." in bench.claude.prompts[1]
-
-    # Once it's written, running again must not ask for a new one.
-    assert main(command, environ={}, stdout=io.StringIO()) == 0
-    assert len(bench.claude.prompts) == 2

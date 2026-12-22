@@ -1,0 +1,63 @@
+"""The team, the limits it works under, and what it may publish.
+
+These are the starting choices. They are copied into every contract, so the
+owner approves them with the job, and the later runbooks use the contract's
+copy. Changing this file never changes a contract that already exists.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .agent import Role
+from .runlog import Speaker
+
+_OPUS = "claude-opus-5-6"
+_SONNET = "claude-sonnet-5-6"
+_READ = ("Read", "Grep", "Glob")
+
+PLANNER = Role(Speaker.PLANNER, _OPUS, "high", _READ, minutes=15, dollars=3)
+# A different model from its reviewers, so they are less likely to share a blind spot.
+CODER = Role(Speaker.CODER, _SONNET, "medium", (*_READ, "Edit", "Write"),
+             minutes=30, dollars=5)
+ENFORCER = Role(Speaker.ENFORCER, _OPUS, "high", _READ, minutes=15, dollars=3)
+CODE_REVIEWER = Role(Speaker.CODE_REVIEWER, _OPUS, "high", _READ, minutes=15, dollars=3)
+RELEASE_MANAGER = Role(Speaker.RELEASE_MANAGER, _OPUS, "high", _READ,
+                       minutes=15, dollars=3)
+
+# Who works once the contract is approved.
+TEAM = (CODER, ENFORCER, CODE_REVIEWER, RELEASE_MANAGER)
+
+# How many times the job may be tried before the run gives up.
+ATTEMPTS = 3
+# How many times, over a whole run, to ask again after an answer that can't be used.
+RETRIES = 2
+
+
+def terms(run_id: str) -> dict[str, Any]:
+    """The part of a contract that is the same whatever the job is."""
+    minutes, dollars = _most_it_could_use()
+    return {
+        "team": [
+            {"role": role.speaker.value, "model": role.model, "effort": role.effort,
+             "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
+            for role in TEAM
+        ],
+        "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
+                   "most_minutes": minutes, "most_dollars": dollars},
+        "publish": {"branch": f"bounded-team/{run_id}", "into": "main"},
+    }
+
+
+def _most_it_could_use() -> tuple[float, float]:
+    """The longest (in minutes) and dearest (in dollars) the team could be.
+
+    Every attempt is used, and every retry goes to the slowest and dearest role.
+    """
+    def total(amounts: dict[Speaker, float]) -> float:
+        release = amounts[Speaker.RELEASE_MANAGER]
+        one_attempt = sum(amounts.values()) - release
+        return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + release
+
+    return (total({role.speaker: role.minutes for role in TEAM}),
+            total({role.speaker: role.dollars for role in TEAM}))
