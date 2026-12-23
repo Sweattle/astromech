@@ -1203,6 +1203,20 @@ def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
     ]
 
 
+@pytest.mark.parametrize("with_run", [False, True])
+def test_plan_says_none_when_a_runbook_declares_no_inputs(with_run: bool) -> None:
+    env = Env()
+    extra: list[str] = []
+    if with_run:
+        _on(env, "declares_none")
+        extra = ["--run-id", "7"]
+    code, text = env.cli("plan", "--runbook", _BOOK + "declares_none", *extra)
+    assert code == 0
+    assert "\nInputs: none\n" in text
+    code, text = env.cli("plan", "--runbook", _BOOK + "declares_none", "--json", *extra)
+    assert json.loads(text)["inputs"] == []
+
+
 def test_plan_of_a_runbook_without_inputs_is_unchanged() -> None:
     env = Env()
     version = cli_runbook.deploy.version

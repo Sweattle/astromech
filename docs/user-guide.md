@@ -288,7 +288,8 @@ apply.
 **`plan`** lists each declared input with its description, whether it is
 required, and its default. `plan --json` has a top-level `inputs` list in
 declared order; each item has `name`, `description`, `required` (true or false)
-and `default` (text, or null when there is none).
+and `default` (text, or null when there is none). With `inputs=[]` it says
+`Inputs: none`, and the JSON list is empty.
 
 A runbook that declares no inputs accepts any name, needs exactly the same
 inputs on a re-run, and lets a later `--input` win.

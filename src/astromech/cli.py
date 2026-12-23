@@ -902,13 +902,13 @@ def cmd_plan(
     gated = [r["id"] for r in rows if r["gated"]]
     if gated and run is None:
         out.line(f"A run stops before {', '.join(gated)} until it is approved.")
-    if runbook.inputs:
+    if runbook.declares_inputs:
         payload["inputs"] = [
             {"name": d.name, "description": d.description,
              "required": bool(d.required), "default": d.default}
             for d in runbook.inputs
         ]
-        out.line("Inputs:")
+        out.line("Inputs:" if runbook.inputs else "Inputs: none")
         for d in runbook.inputs:
             notes = "required" if d.required else "optional"
             if d.default is not None:

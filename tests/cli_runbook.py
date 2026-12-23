@@ -85,6 +85,7 @@ adds_defaulted = _declaring(
     [_REGION, _OWNER, _SIZE, _COLOUR, _NOTE,
      Input("tier", "Which tier.", required=True, default="basic"),
      Input("zone", "Which zone.", default="1")], "7")
+declares_none = _declaring([], "8")
 
 
 def make_deploy() -> Runbook:
