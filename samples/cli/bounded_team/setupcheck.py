@@ -141,6 +141,20 @@ def git_problems(work: Path) -> list[str]:
     return problems
 
 
+def git_ignores(work: Path, path: str) -> bool:
+    """Whether Git ignores this file, so `git status` would never mention it."""
+    try:
+        done = subprocess.run(
+            ["git", "check-ignore", "--quiet", "--", path], cwd=work,
+            env=clean_environment(), stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PreIssuanceFailure(f"could not ask Git about {path}: {error}") from error
+    if done.returncode not in (0, 1):  # 0 is yes, 1 is no
+        raise PreIssuanceFailure(f"Git could not say whether it ignores {path}")
+    return done.returncode == 0
+
+
 def _run(command: Sequence[str], folder: Path | None = None) -> str:
     """What the command printed, or nothing if it could not be run."""
     try:

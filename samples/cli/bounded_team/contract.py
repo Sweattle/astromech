@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -22,7 +23,9 @@ from astromech.runner import StageContext, StageOutput
 from .agent import AgentStopped, BadAnswer, Role, ask
 from .roles import PLANNER, RETRIES, terms
 from .runlog import Level, RunLog, Speaker
-from .setupcheck import git_problems, head_commit, open_log, path_input, read_job
+from .setupcheck import (
+    git_ignores, git_problems, head_commit, open_log, path_input, read_job,
+)
 
 _TEXTS = {"type": "array", "items": {"type": "string"}}
 ANSWER_FORMAT: dict[str, Any] = {
@@ -42,6 +45,20 @@ ANSWER_FORMAT: dict[str, Any] = {
         "questions": _TEXTS,
     },
 }
+
+# Files that decide how the work is tested or what the agents are told. The Coder
+# may need to change one, but the owner should notice when it is on the list.
+_CONTROLS_CHECKS = {
+    "agents.md", "claude.md", "conftest.py", ".gitattributes", ".gitignore",
+    "mypy.ini", "pyproject.toml", "pytest.ini", "setup.cfg", "setup.py",
+    "sitecustomize.py", "tox.ini",
+}
+
+# Characters Python calls printable that show as nothing, or as a gap.
+_LOOKS_EMPTY = re.compile("[\u115f\u1160\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+# Characters that can make a Markdown viewer hide or strike out text.
+_MARKDOWN = re.compile(r"[\\`<\[&%~$^]")
 
 _PROMPT = """\
 You are the Planner. Turn the owner's job into a contract that a coder can work
@@ -142,11 +159,11 @@ def check_plan(answer: Mapping[str, Any], work: Path) -> dict[str, Any]:
     try:
         requirements = [
             {"id": number, "must": _tidy(item["must"]), "proof": _tidy(item["proof"])}
-            for number, item in enumerate(answer["requirements"], start=1)
+            for number, item in enumerate(_list(answer, "requirements"), start=1)
         ]
-        lists = {name: [_tidy(text) for text in answer[name]]
+        lists = {name: [_tidy(text) for text in _list(answer, name)]
                  for name in ("not_in_scope", "suggestions", "questions")}
-        files = sorted({_check_file(path, work) for path in answer["files"]})
+        paths = sorted({_check_file(path, work) for path in _list(answer, "files")})
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
 
@@ -154,43 +171,81 @@ def check_plan(answer: Mapping[str, Any], work: Path) -> dict[str, Any]:
     if not lists["questions"]:
         if not requirements:
             raise BadAnswer("it has no requirements")
-        if not files:
+        if not paths:
             raise BadAnswer("it names no files to change")
+    files = [{"path": path, "new": not (work / path).exists(),
+              "controls_checks": _controls_checks(path)} for path in paths]
     return {"requirements": requirements, "files": files, **lists}
 
 
+def _list(answer: Mapping[str, Any], name: str) -> list[Any]:
+    """That part of the answer. Python would happily read "abc" as a, b, c."""
+    value = answer[name]
+    if not isinstance(value, list):
+        raise BadAnswer(f"{name} is not a list")
+    return value
+
+
 def _tidy(text: str) -> str:
-    """The text on one line. Blank text is refused."""
+    """The text on one line. Blank text is refused, and so is text you can't see."""
     tidy = " ".join(text.split())
     if not tidy:
         raise BadAnswer("it has a blank entry")
+    if not tidy.isprintable() or _LOOKS_EMPTY.search(tidy):
+        raise BadAnswer(f"it has invisible characters: {ascii(tidy)}")
     return tidy
 
 
 def _check_file(path: str, work: Path) -> str:
-    """A file inside the work copy, as a path from its top folder."""
+    """A file inside the work copy, as a path from its top folder.
+
+    One file can have several names. Windows opens `.git/config` for
+    `.git./config` and `GIT~1/config` too. So this checks where the path really
+    leads, and returns that.
+    """
     tidy = PurePosixPath(_tidy(path).replace("\\", "/"))
-    inside = (work / tidy).resolve().is_relative_to(work.resolve())
-    if tidy.is_absolute() or ":" in str(tidy) or ".." in tidy.parts or not inside:
+    top = work.resolve()
+    real = (work / tidy).resolve()
+    if (tidy.is_absolute() or ":" in str(tidy) or ".." in tidy.parts
+            or not real.is_relative_to(top)):
         raise BadAnswer(f"{path} is outside the repository")
-    if ".git" in (part.lower() for part in tidy.parts):
+    parts = real.relative_to(top).parts
+    if any(part.lower() == ".git" or part.lower().startswith("git~")
+           for part in (*tidy.parts, *parts)):
         raise BadAnswer(f"{path} belongs to Git")
-    if (work / tidy).is_dir():
-        raise BadAnswer(f"{path} is a folder: name the files in it")
-    return str(tidy)
+    if any(part.endswith((".", " ")) for part in tidy.parts):
+        raise BadAnswer(f"{path} has a name that ends in a dot or a space")
+    if real.exists() and not real.is_file():
+        raise BadAnswer(f"{path} is not a file: name the files themselves")
+    name = "/".join(parts)
+    if git_ignores(work, name):
+        raise BadAnswer(f"{path} is ignored by Git, so a change to it would not be seen")
+    return name
+
+
+def _controls_checks(path: str) -> bool:
+    """Whether changing this file could change how the work is judged."""
+    *folders, name = path.lower().split("/")
+    return (name in _CONTROLS_CHECKS or name.startswith("requirements")
+            or folders[:1] == [".github"] or ".claude" in folders)
 
 
 def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
-    """The contract, laid out for a person to read."""
+    """The contract, laid out for a person to read.
+
+    The Planner's words are shown exactly as written, so a Markdown viewer
+    can't hide part of what the owner is approving.
+    """
     def bullets(items: Sequence[str]) -> list[str]:
-        return [f"- {item}" for item in items] or ["- None"]
+        return [f"- {_literal(item)}" for item in items] or ["- None"]
 
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]
     for item in contract["requirements"]:
-        lines += [f"{item['id']}. {item['must']}", f"   - Proof: {item['proof']}"]
-    lines += ["", "## Files the Coder may change", "", *bullets(contract["files"]),
+        lines += [f"{item['id']}. {_literal(item['must'])}",
+                  f"   - Proof: {_literal(item['proof'])}"]
+    lines += ["", "## Files the Coder may change", "", *map(_file_line, contract["files"]),
               "", "## Must be left alone", "", *bullets(contract["not_in_scope"]),
               "", "## Ideas you did not ask for (not part of the job)", "",
               *bullets(contract["suggestions"]),
@@ -212,6 +267,17 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
               f"- Written by: {contract['planner']}",
               f"- Fingerprint: {fingerprint}", ""]
     return "\n".join(lines)
+
+
+def _literal(text: str) -> str:
+    """The text with Markdown's hiding marks switched off."""
+    return _MARKDOWN.sub(lambda mark: "\\" + mark.group(), text)
+
+
+def _file_line(file: Mapping[str, Any]) -> str:
+    kind = "new file" if file["new"] else "change"
+    warning = ". **Controls the checks**" if file["controls_checks"] else ""
+    return f"- {_literal(file['path'])} ({kind}){warning}"
 
 
 def _describe(role: Role) -> str:

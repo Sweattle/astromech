@@ -74,7 +74,7 @@ def ask(
         # every run gets the same agent.
         "--safe-mode", "--restricted", "--no-session-persistence",
     ]
-    result = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log)
+    result, model_named = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log)
 
     if result.get("is_error"):
         # Claude Code gives up by itself after several badly shaped answers.
@@ -82,6 +82,8 @@ def ask(
             raise BadAnswer("the answer was not in the format asked for")
         reason = result.get("result") or result.get("errors") or result.get("subtype")
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")
+    if not model_named:
+        raise AgentStopped(f"nothing shows which model answered for the {role.speaker.value}")
     answer = result.get("structured_output")
     if not isinstance(answer, dict):
         raise BadAnswer("there was no answer in the format asked for")
@@ -95,11 +97,15 @@ def ask(
 
 def _run(
     command: Sequence[str], prompt: str, role: Role, folder: Path, log: RunLog,
-) -> dict[str, Any]:
-    """Run the command to its end and return the last thing it reports."""
+) -> tuple[dict[str, Any], bool]:
+    """Run the command to its end.
+
+    Returns the last thing it reports, and whether it named the model we asked for.
+    """
     name = role.speaker.value
     agent_log = AgentLog(log, role.speaker, folder)
     result: dict[str, Any] | None = None
+    model_named = False
     out_of_time = threading.Event()
 
     with tempfile.TemporaryFile() as errors:
@@ -127,7 +133,7 @@ def _run(
             for line in process.stdout:
                 agent_log.add(line)
                 event = _read(line)
-                _check_model(event, role)
+                model_named = _check_model(event, role) or model_named
                 if event.get("type") == "result":
                     result = event
             process.wait()
@@ -144,7 +150,7 @@ def _run(
             said = errors.read().decode("utf-8", "replace").strip().splitlines()
             raise AgentStopped(f"the {name} ended without reporting back: "
                                f"{said[-1] if said else 'it gave no reason'}")
-    return result
+    return result, model_named
 
 
 def _read(line: str) -> dict[str, Any]:
@@ -156,14 +162,15 @@ def _read(line: str) -> dict[str, Any]:
     return event if isinstance(event, dict) else {}
 
 
-def _check_model(event: Mapping[str, Any], role: Role) -> None:
-    """Stop if a different model answers than the one that was asked for."""
+def _check_model(event: Mapping[str, Any], role: Role) -> bool:
+    """Whether this names the model that was asked for. Stop if it names another."""
     message = event.get("message")
     if event.get("type") != "assistant" or not isinstance(message, dict):
-        return
+        return False
     model = message.get("model")
     if model not in (role.model, _NOT_A_MODEL):
         raise AgentStopped(f"asked for {role.model} but {model} answered")
+    return bool(model == role.model)
 
 
 def clean_environment() -> dict[str, str]:

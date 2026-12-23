@@ -76,9 +76,11 @@ class PretendClaude:
         path.write_text(text, encoding="utf-8")
         self._lined_up += 1
 
-    def answer(self, answer: Any, *, first: str = "") -> None:
-        """Line up a normal, finished call that gives this answer."""
-        self.reply(first + json.dumps({
+    def answer(self, answer: Any, *, first: str = "",
+               model: str = "claude-opus-5-6") -> None:
+        """Line up a normal, finished call in which `model` gives this answer."""
+        says = json.dumps({"type": "assistant", "message": {"model": model, "content": []}})
+        self.reply(first + says + "\n" + json.dumps({
             "type": "result", "subtype": "success", "is_error": False,
             "duration_ms": 2000, "total_cost_usd": 0.05, "structured_output": answer}))
 

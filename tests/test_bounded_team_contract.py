@@ -72,12 +72,16 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
     assert saved["planner"] == "Planner, claude-opus-5-6, high effort"
     assert saved["requirements"] == [
         {"id": 1, "must": "The bug is gone", "proof": "A test for it"}]
+    assert saved["files"] == [
+        {"path": "src/cli.py", "new": False, "controls_checks": False},
+        {"path": "tests/test_new.py", "new": True, "controls_checks": False}]
     fingerprint = hashlib.sha256(data).hexdigest()
     assert bench.outputs[0].digests == (fingerprint,)
 
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
     assert saved["publish"] == {"branch": "bounded-team/plan-1", "into": "main"}
-    for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py",
+    for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py (change)\n",
+                 "- tests/test_new.py (new file)\n",
                  "- Tidy the names", fingerprint,
                  "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
                  "- Attempts at the job: 3", "4.2 hours and $46 at list price"):
@@ -146,6 +150,16 @@ def test_a_different_model_is_refused(bench: Bench) -> None:
         bench.run()
 
 
+def test_an_answer_that_names_no_model_is_refused(bench: Bench) -> None:
+    # Claude Code signs its own notices this way. It isn't a model.
+    bench.claude.answer(GOOD, model="<synthetic>")
+    bench.claude.answer(GOOD)
+    with pytest.raises(PreIssuanceFailure, match="nothing shows which model answered"):
+        bench.run()
+    assert len(bench.claude.prompts) == 1
+    assert bench.written == []
+
+
 def test_questions_stop_the_run_and_nothing_is_written(bench: Bench) -> None:
     bench.claude.answer({**GOOD, "requirements": [], "files": [],
                          "questions": ["Which bug?"]})
@@ -172,6 +186,9 @@ def test_the_work_copy_is_checked_again_first(bench: Bench) -> None:
 @pytest.mark.parametrize("path", [
     "/etc/passwd", "C:/Windows/x.txt", "..\\x", "a/../../x", ".git/config",
     "sub/.GIT/hooks/x", "src", ".", " ",
+    # Other names for Git's own files on Windows.
+    ".git./config", ".git /config", "GIT~1/config", ".git\u200c/config",
+    "src/new.py.",
 ])
 def test_paths_the_coder_must_not_have_are_refused(bench: Bench, path: str) -> None:
     with pytest.raises(BadAnswer):
@@ -180,12 +197,58 @@ def test_paths_the_coder_must_not_have_are_refused(bench: Bench, path: str) -> N
 
 def test_file_paths_are_tidied(bench: Bench) -> None:
     plan_ = check_plan({**GOOD, "files": ["src\\cli.py", "./src/cli.py"]}, bench.work)
-    assert plan_["files"] == ["src/cli.py"]
+    assert [file["path"] for file in plan_["files"]] == ["src/cli.py"]
+
+
+def test_a_file_git_ignores_is_refused(bench: Bench) -> None:
+    (bench.work / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    with pytest.raises(BadAnswer, match="ignored by Git"):
+        check_plan({**GOOD, "files": [".venv/Lib/site-packages/pytest.py"]}, bench.work)
+
+
+def test_if_git_cannot_say_the_run_stops(bench: Bench) -> None:
+    (bench.work / ".git").rename(bench.work / "not-git")
+    with pytest.raises(PreIssuanceFailure, match="Git could not say"):
+        check_plan(GOOD, bench.work)
+
+
+@pytest.mark.parametrize(("path", "marked"), [
+    (".github/workflows/ci.yml", True), ("pyproject.toml", True),
+    ("tests/conftest.py", True), ("requirements-dev.txt", True), ("CLAUDE.md", True),
+    ("src/cli.py", False), ("tests/test_new.py", False),
+])
+def test_files_that_control_the_checks_are_pointed_out(
+    bench: Bench, path: str, marked: bool,
+) -> None:
+    bench.claude.answer({**GOOD, "files": [path]})
+    bench.run()
+    readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
+    assert ("**Controls the checks**" in readable) is marked
+
+
+@pytest.mark.parametrize("hidden", ["a\u200bb", "a\u202eb", "a\ufe0fb", "a\u3164b", "a\x1bb"])
+def test_invisible_characters_are_refused(bench: Bench, hidden: str) -> None:
+    with pytest.raises(BadAnswer, match="invisible characters"):
+        check_plan({**GOOD, "suggestions": [hidden]}, bench.work)
+
+
+def test_markdown_cannot_hide_the_planners_words(bench: Bench) -> None:
+    bench.claude.answer({
+        **GOOD, "requirements": [{"must": "Fix <!-- a -->", "proof": "%% b %%"}],
+        "not_in_scope": ["[c]: d"], "suggestions": ["```e"]})
+    bench.run()
+    readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
+    for shown in (r"Fix \<!-- a -->", r"\%\% b \%\%", r"- \[c]: d", r"- \`\`\`e"):
+        assert shown in readable
+    # The Coder's copy keeps the words as they were.
+    saved = json.loads((bench.state / "plan-1.contract.json").read_bytes())
+    assert saved["requirements"][0]["must"] == "Fix <!-- a -->"
 
 
 @pytest.mark.parametrize("change", [
     {"requirements": [{"must": "x"}]}, {"requirements": [{"must": " ", "proof": "y"}]},
     {"requirements": None}, {"files": [3]}, {"files": []}, {"suggestions": [None]},
+    {"files": "abc"}, {"suggestions": "abc"}, {"requirements": {}},
 ])
 def test_answers_with_holes_are_refused(bench: Bench, change: dict[str, Any]) -> None:
     with pytest.raises(BadAnswer):
