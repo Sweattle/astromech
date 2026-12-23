@@ -14,6 +14,8 @@ Commands:
   the new code.
 - ``astromech audit``    print a run's audit trail and check its hash chain
   (exit 0 intact, 1 broken or incomplete).
+- ``astromech ui``       run one runbook from a page in the browser: fill in its
+  inputs, run it, approve it and watch its log. ``--store sqlite`` only.
 - ``astromech scomp``    Scomp Trace: watch a live log in the browser. Read only,
   and it needs no runbook or store.
 
@@ -72,9 +74,12 @@ from __future__ import annotations
 import argparse
 import getpass
 import importlib
+import io
 import json
 import logging
 import os
+import shlex
+import subprocess
 import sys
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
@@ -1399,6 +1404,86 @@ def _audit(
     )
 
 
+def cmd_ui(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    """The panel. It runs this same command line for `run` and `approve`."""
+    from .panel import Driver, Field, serve  # only this command needs a web server
+    from .panel.driver import Commands
+
+    if args.store != "sqlite":
+        raise UsageError("the panel only works with --store sqlite for now")
+    given = _parse_inputs(args, strict=True)
+    if args.run_id and given:
+        raise UsageError("a run keeps the inputs it began with: leave --input off "
+                         "to open a run with --run-id")
+    if runbook.declares_inputs:
+        unknown = [n for n in given if n not in {d.name for d in runbook.inputs}]
+        if unknown:
+            raise UsageError(f"unknown input(s): {', '.join(unknown)}")
+        fields = [Field(d.name, d.description, bool(d.required), d.default,
+                        given.get(d.name, d.default or "")) for d in runbook.inputs]
+    else:
+        fields = [Field(name, value=value) for name, value in given.items()]
+    if args.log_folder is not None and not args.log_folder.is_dir():
+        raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
+    svc = services()
+    if args.run_id:
+        _require_run(svc, runbook, args.run_id)
+
+    def read_status(run_id: str) -> dict[str, Any] | None:
+        if svc.runs.get(runbook.runbook_id, run_id) is None:
+            return None
+        asked = argparse.Namespace(**{**vars(args), "run_id": run_id})
+        quiet = Output(io.StringIO(), azure_devops=False, quiet=True)
+        return cmd_status(asked, runbook, lambda: svc, quiet).payload
+
+    # The same settings this command was given, so a run the panel starts and
+    # one started by hand use the same store.
+    database = os.path.abspath(args.sqlite_path)
+    settings = {
+        "--runbook": args.runbook, "--store": "sqlite", "--sqlite-path": database,
+        "--table-name": args.table_name, "--approvals-table": args.approvals_table,
+        "--audit-store": args.audit_store, "--audit-table": args.audit_table,
+        "--audit-file": args.audit_file, "--lease-ttl": str(args.lease_ttl),
+    }
+    if args.workload_identity:
+        settings["--workload-identity"] = args.workload_identity
+    environ = dict(os.environ)
+    environ.setdefault("PYTHONIOENCODING", "utf-8")
+    environ.pop("ASTROMECH_RESULT_FILE", None)  # that is for this command, not its runs
+
+    def shown(command: str, run_id: str, *extra: str) -> str:
+        usual = vars(build_parser({}).parse_args(["status"]))
+        parts = [f"{flag}={value}" for flag, value in settings.items()
+                 if value != str(usual[flag[2:].replace("-", "_")])]
+        if command == "repin":
+            extra = ("--by=<your name>", "--reason=<why>")
+        line = ["astromech", command, f"--run-id={run_id}", *parts, *extra]
+        return subprocess.list2cmdline(line) if os.name == "nt" else shlex.join(line)
+
+    user = getpass.getuser()
+    driver = Driver(
+        runbook_id=runbook.runbook_id, version=runbook.version.fingerprint,
+        stages=_stage_rows(runbook, None, None), fields=fields,
+        lists_inputs=runbook.declares_inputs, resource=args.resource or "", user=user,
+        folder=Path(database).parent / "panel",
+        commands=Commands(
+            program=[sys.executable, "-m", "astromech"],
+            flags=[*(f"{flag}={value}" for flag, value in settings.items()),
+                   "--log-format=plain"],
+            environ=environ, shown=shown),
+        read_status=read_status, run_id=args.run_id, log_folder=args.log_folder,
+    )
+    try:
+        serve(driver, args.port, not args.no_browser, out.line)
+    except (OSError, OverflowError) as exc:  # the port is taken
+        raise UsageError(f"the panel could not start: {exc}") from exc
+    return _Result(0, {"command": "ui", "runbook_id": runbook.runbook_id,
+                       "outcome": "closed"})
+
+
 _COMMANDS = {
     "plan": cmd_plan,
     "run": cmd_run,
@@ -1407,6 +1492,7 @@ _COMMANDS = {
     "reopen": cmd_reopen,
     "repin": cmd_repin,
     "audit": cmd_audit,
+    "ui": cmd_ui,
 }
 
 
@@ -1422,6 +1508,8 @@ class _DefaultValue(str):
 # What --audit-store is when nobody says: `main` turns it into `table` for
 # --store sqlite, which has no blobs.
 _AUDIT_STORE_DEFAULT = _DefaultValue("blob")
+# What --store is when nobody says: `main` turns it into `sqlite` for `ui`.
+_STORE_DEFAULT = _DefaultValue("azure")
 
 _STORES = ("azure", "sqlite")
 _AUDIT_STORES = ("table", "blob", "file")
@@ -1435,7 +1523,7 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     common.add_argument("--run-id", default=env("ASTROMECH_RUN_ID") or env("BUILD_BUILDID"),
                         help="the run to act on [ASTROMECH_RUN_ID, then BUILD_BUILDID]")
     common.add_argument("--store", choices=_STORES,
-                        default=env("ASTROMECH_STORE", "azure"),
+                        default=env("ASTROMECH_STORE", _STORE_DEFAULT),
                         help="keep state in Azure Tables (default) or in a local "
                              "SQLite file [ASTROMECH_STORE]")
     common.add_argument("--sqlite-path",
@@ -1570,6 +1658,23 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     reopen.add_argument("--confirm-irreversible", action="store_true",
                         help="required to reopen an irreversible stage")
 
+    ui = sub.add_parser("ui", parents=[common],
+                        help="run one runbook from a page in the browser (this "
+                             "computer only, --store sqlite)")
+    ui.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
+                    help="what the run acts on; you can change it on the page "
+                         "[ASTROMECH_RESOURCE]")
+    ui.add_argument("--input", action="append", metavar="KEY=VALUE",
+                    help="fill in a box; repeat for more. Nothing starts by itself")
+    ui.add_argument("--inputs-file", help="JSON object of string inputs to fill in")
+    ui.add_argument("--log-folder", type=Path, metavar="FOLDER",
+                    help="where the runbook writes a log of its own, named "
+                         "<run id>.log, to show who said what")
+    ui.add_argument("--port", type=int, default=0,
+                    help="the port to use (default: any free one)")
+    ui.add_argument("--no-browser", action="store_true",
+                    help="print the address but don't open it")
+
     # No `common` options: it only reads a log, so it needs no runbook or store.
     scomp = sub.add_parser("scomp", help="Scomp Trace: watch a live log in the "
                                          "browser (read only, this computer only)")
@@ -1614,6 +1719,8 @@ def main(
         return 0 if exc.code == 0 else EXIT_USAGE
     if args.command == "scomp":
         return cmd_scomp(args, stream)
+    if args.command == "ui" and args.store is _STORE_DEFAULT:
+        args.store = "sqlite"
     if args.store == "sqlite" and args.audit_store is _AUDIT_STORE_DEFAULT:
         args.audit_store = "table"
 

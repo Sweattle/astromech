@@ -526,6 +526,7 @@ ran with; a further edit needs another. Approvals already given stay in force.
 | `reopen` | Puts a failed or in-progress stage back to "not started" | `--run-id`, `--stage`, `--reason`, `--by` |
 | `repin` | Accepts that the runbook's code changed since a run began | `--run-id`, `--by`, `--reason` |
 | `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
+| `ui` | Runs one runbook from a page in the browser. See [The panel](#the-panel) | `--runbook` |
 | `scomp` | Shows a live log in the browser. See [Scomp Trace](#scomp-trace) | A log file or folder |
 
 Command-specific options:
@@ -630,6 +631,49 @@ Its limits:
 - Keep the file on a **local disk, not a network share**.
 - The Azure packages are still installed with Astromech for now, although this
   store does not contact Azure. Your runbook's own stages may.
+
+### The panel
+
+`astromech ui` opens a page in your browser that runs one runbook. To try it with
+the hello sample, from the repository folder:
+
+```bash
+astromech ui --runbook samples.cli.hello:runbook
+```
+
+Fill in the boxes and choose **Run**. The stages and the log follow the run. At a
+gate it stops, shows what you would be approving, and waits for **Approve**.
+
+You can fill the boxes in from the command line. That never starts a run:
+
+```bash
+astromech ui --runbook samples.cli.hello:runbook --resource demo --input value=off
+```
+
+The panel runs the same `run` and `approve` commands you would type. Each run is a
+program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
+it with `--run-id`; the id is at the top of the page.
+
+- **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
+  which it uses without being asked. `--store azure` is refused.
+- **The address it prints holds a key.** Anyone with it who can use this computer
+  can start and approve runs, so keep it to yourself. It changes every time.
+- **Approve records your user name.** As with `astromech approve`, that is a pause,
+  not proof of who you are.
+- **If a run needs a look** (its outcome is unknown) or its runbook changed, the
+  panel shows the command to use instead of a button. Check first, then run it.
+- **A runbook that doesn't declare its [inputs](#inputs)** gets no boxes, except
+  for those you give with `--input`.
+- **Each run's log** is in a `panel` folder beside the SQLite file. It holds
+  whatever the runbook prints, so don't share it without looking.
+
+| Option | Meaning |
+| --- | --- |
+| `--resource`, `--input`, `--inputs-file` | Fill in the boxes |
+| `--run-id` | Open a run that has already started |
+| `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker |
+| `--port` | The port to use. Default: any free one |
+| `--no-browser` | Print the address without opening it |
 
 ### Scomp Trace
 
