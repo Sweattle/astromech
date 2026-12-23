@@ -68,13 +68,14 @@ def _most_it_could_use() -> tuple[float, float]:
     """The longest (in minutes) and dearest (in dollars) the team could be.
 
     Every attempt is used, and every retry goes to the slowest and dearest role.
-    The checks run once before the first attempt and once in each.
+    The Release Manager is asked twice: for its checklist, then for its verdict.
+    The checks run before the first attempt, in each attempt, and before release.
     """
     def total(amounts: dict[Speaker, float]) -> float:
         release = amounts[Speaker.RELEASE_MANAGER]
         one_attempt = sum(amounts.values()) - release
-        return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + release
+        return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + 2 * release
 
-    checks = (1 + ATTEMPTS) * CHECK_MINUTES
+    checks = (1 + ATTEMPTS + 1) * CHECK_MINUTES
     return (total({role.speaker: role.minutes for role in TEAM}) + checks,
             total({role.speaker: role.dollars for role in TEAM}))

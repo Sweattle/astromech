@@ -10,6 +10,7 @@ staging area of their own, so the work copy's is left alone.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -55,6 +56,27 @@ def line_count(work: Path, tree: str, path: str) -> int | None:
     if path not in _names(_git(work, "ls-tree", "-r", "-z", "--name-only", tree)):
         return None
     return len(_git(work, "cat-file", "blob", f"{tree}:{path}").splitlines())
+
+
+def git_settings(work: Path) -> str:
+    """A fingerprint of the files that decide what Git runs and where it pushes."""
+    seen = hashlib.sha256()
+    top = work / ".git"
+    for path in sorted([top / "config", *top.glob("hooks/**/*"), *top.glob("info/**/*")]):
+        if path.is_file():
+            seen.update(f"{path.relative_to(top).as_posix()}\0".encode())
+            seen.update(hashlib.sha256(path.read_bytes()).digest())
+    return seen.hexdigest()
+
+
+def make_commit(work: Path, tree: str, parent: str, message: str) -> str:
+    """Make a commit holding exactly this code. No branch or file is touched."""
+    return _text(_git(work, "commit-tree", tree, "-p", parent, "-m", message))
+
+
+def push(work: Path, commit: str, branch: str) -> None:
+    """Send the commit to a new branch. Never forced, so it can't replace anything."""
+    _git(work, "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}")
 
 
 def put_back(work: Path, paths: Iterable[str], tree: str) -> None:

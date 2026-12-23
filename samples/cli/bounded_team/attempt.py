@@ -15,35 +15,27 @@ is accepted, the later ones have nothing to do either.
 
 from __future__ import annotations
 
-import json
-import os
-from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
-from typing import Any, TypeVar
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import AgentStopped, BadAnswer, ask
+from .agent import BadAnswer
 from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
-    changed_files, difference, ignored_files, put_back, tree_id, tree_of,
+    difference, ignored_files, put_back, tree_id, tree_of,
 )
-from .checks import run_checks
-from .lock import load_locked
+from .job import Job, JobStage
 from .record import Attempt, Record, Verdict, load_record
-from .roles import ATTEMPTS, approved_role
+from .roles import ATTEMPTS
 from .runlog import Level, Speaker
 from .setupcheck import (
-    claude_problems, folder_problems, git_problems, head_commit, main_on_server, open_log,
-    path_input,
+    claude_problems, folder_problems, git_problems, head_commit, on_server,
 )
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
     enforcer_prompt, reviewer_prompt,
 )
-
-T = TypeVar("T")
 
 _CODER_FORMAT: dict[str, Any] = {
     "type": "object",
@@ -65,43 +57,17 @@ Fill in:
 """
 
 
-class Build:
-    """What every stage needs. The contract is checked again each time it is made."""
+class Build(Job):
+    """What every stage needs."""
+
+    record: Record
 
     def __init__(self, ctx: StageContext) -> None:
-        self._ctx = ctx
-        self.log = open_log(ctx)
-        self.work = path_input(ctx.inputs, "work")
-        # Not resolved: in a virtual environment that could lead to the Python
-        # it was made from, which doesn't have the test tools.
-        path_input(ctx.inputs, "python")
-        self.python = Path(os.path.abspath(ctx.inputs["python"].strip()))
-        self.contract_path = path_input(ctx.inputs, "contract")
-        self.fingerprint = ctx.inputs.get("fingerprint", "").strip().lower()
-        self.contract = load_locked(self.contract_path, self.fingerprint)
-        self.path = path_input(ctx.inputs, "state") / f"{ctx.run_id}.build.json"
+        super().__init__(ctx)
+        self.path = self.state / f"{ctx.run_id}.build.json"
         self.record = (load_record(self.path) if self.path.exists()
                        else Record(self.fingerprint))
-        if self.record.contract != self.fingerprint:
-            self.give_up("this run began with a different contract")
-
-    def save(self) -> None:
-        self._ctx.ensure_lease()  # still our run? Then it is safe to write.
-        self.record.save(self.path)
-
-    def say(self, message: str, level: Level = Level.INFO,
-            by: Speaker = Speaker.ASTROMECH) -> None:
-        self.log.write(by, message, level)
-
-    def stop(self, problem: str) -> None:
-        """Stop for now. Put it right and the same run carries on."""
-        self.say(problem, Level.ERROR)
-        raise PreIssuanceFailure(problem)
-
-    def give_up(self, problem: str) -> None:
-        """Stop for good. It takes a new run, and perhaps a new contract."""
-        self.say(problem, Level.ERROR)
-        raise ProviderTerminalFailure(problem)
+        self.same_contract()
 
     def attempt(self, number: int) -> Attempt | None:
         """This attempt, if it has begun and is still waiting for verdicts."""
@@ -110,14 +76,18 @@ class Build:
         attempt = self.record.attempts[number - 1]
         return None if attempt.rejection or attempt.accepted else attempt
 
-    def judge(self, attempt: Attempt, by: Speaker, findings: Sequence[str] = ()) -> None:
+    def judge(self, attempt: Attempt, by: Speaker, findings: Sequence[str] = (),
+              notes: Sequence[str] = ()) -> None:
         """Write down a verdict: a pass if there are no findings."""
-        attempt.verdicts.append(Verdict(by.value, not findings, attempt.tree, tuple(findings)))
+        attempt.verdicts.append(Verdict(
+            by.value, not findings, attempt.tree, tuple(findings), tuple(notes)))
         self.save()
         self.say("REJECT" if findings else "PASS",
                  Level.ERROR if findings else Level.INFO, by)
         for finding in findings:
             self.say(finding, Level.ERROR, by)
+        for note in notes:
+            self.say(f"NOTE: {note}", by=by)
 
     def same_code(self, attempt: Attempt) -> None:
         """Stop unless the code is exactly what this attempt handed in."""
@@ -130,68 +100,7 @@ class Build:
         """Files that were changed but aren't on the contract's list."""
         return sorted({*self.leftovers(base)} - {f["path"] for f in self.contract["files"]})
 
-    def leftovers(self, tree: str) -> list[str]:
-        """Files that differ from `tree`, and files Git would never mention."""
-        return sorted({*changed_files(self.work, tree, tree_id(self.work)),
-                       *ignored_files(self.work)})
-
-    def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
-            check: Callable[[dict[str, Any]], T], claude: Sequence[str]) -> T:
-        """Ask until the answer can be used, or this run has no retries left."""
-        role = approved_role(self.contract, speaker)
-        note = ""
-        while True:
-            self.say(f"Asking the {speaker.value}")
-            try:
-                return check(ask(role, prompt + note, answer_format,
-                                 folder=self.work, log=self.log, claude=claude))
-            except AgentStopped as error:
-                self.stop(str(error))
-            except BadAnswer as error:
-                problem = f"the {speaker.value}'s answer can't be used: {error}"
-                note = f"\n\nAn earlier answer could not be used: {error}\n"
-            if self.record.retries_used >= self.contract["limits"]["retries"]:
-                self.give_up(f"{problem}. There are no retries left")
-            self.record.retries_used += 1
-            self.save()
-            self.say(problem, Level.WARNING)
-
-    def for_agents(self) -> str:
-        """The part of the contract the team works from.
-
-        The Planner's own ideas are left out: you didn't ask for them.
-        """
-        return json.dumps({
-            "job": self.contract["job"],
-            "requirements": self.contract["requirements"],
-            "files": [file["path"] for file in self.contract["files"]],
-            "not_in_scope": self.contract["not_in_scope"],
-        }, indent=2, ensure_ascii=False)
-
-    def run_checks(self) -> str:
-        """Run the tests, then make sure they didn't touch the contract or the record."""
-        before = self.path.read_bytes()
-        problem = run_checks(self.contract["checks"], self.python, self.work,
-                             self.contract["limits"]["check_minutes"])
-        load_locked(self.contract_path, self.fingerprint)
-        if not self.path.exists() or self.path.read_bytes() != before:
-            self.give_up("the run's record changed while the tests ran, so it can't be trusted")
-        if head_commit(self.work) != self.contract["commit"]:
-            self.give_up("the work copy moved to another commit while the tests ran")
-        return problem
-
-
-class _Stage:
-    """The parts that are the same for every stage here."""
-
-    def observe(self, ctx: StageContext) -> str:
-        return "not done by this run"
-
-    def desired(self, ctx: StageContext) -> str | None:
-        return None  # what happened is in the record, not somewhere to look
-
-
-class Start(_Stage):
+class Start(JobStage):
     """Is everything ready, and do the checks pass before anyone changes anything?"""
 
     def __init__(self, claude: Sequence[str] = ("claude",)) -> None:
@@ -199,10 +108,10 @@ class Start(_Stage):
 
     def act(self, ctx: StageContext) -> None:
         build = Build(ctx)
-        problems = [*folder_problems(build.work, build.path.parent),
+        problems = [*folder_problems(build.work, build.state),
                     *git_problems(build.work), *claude_problems(self._claude)]
         commit = build.contract["commit"]
-        if head_commit(build.work) != commit or main_on_server(build.work) != commit:
+        if head_commit(build.work) != commit or on_server(build.work, "main") != commit:
             problems.append("main has moved since the contract was written: plan it again")
         if build.contract["limits"]["attempts"] != ATTEMPTS:
             problems.append(f"the contract does not allow exactly {ATTEMPTS} attempts")
@@ -230,7 +139,7 @@ class Start(_Stage):
         build.say("Ready. The checks pass")
 
 
-class Code(_Stage):
+class Code(JobStage):
     """A Coder does the work, or puts right what was rejected."""
 
     def __init__(self, number: int, claude: Sequence[str] = ("claude",)) -> None:
@@ -279,7 +188,7 @@ class Code(_Stage):
             build.save()
 
 
-class Checks(_Stage):
+class Checks(JobStage):
     """Only the agreed files changed, and the tests pass."""
 
     def __init__(self, number: int) -> None:
@@ -309,7 +218,7 @@ class Checks(_Stage):
         build.judge(attempt, Speaker.ASTROMECH, [problem] if problem else [])
 
 
-class Review(_Stage):
+class Review(JobStage):
     """The Enforcer or the Code Reviewer reads the change and gives a verdict."""
 
     def __init__(self, number: int, judge: Speaker, claude: Sequence[str] = ("claude",)) -> None:
@@ -338,16 +247,14 @@ class Review(_Stage):
                 check_review, self._claude)
 
         build.same_code(attempt)  # a verdict on code that has since changed is worth nothing
-        for note in notes:
-            build.say(f"NOTE: {note}", by=self._judge)
         if verdict == CONFLICT:
             build.give_up(f"the {self._judge.value} says the contract can't be met: "
                           + "; ".join(findings))
         assert bool(findings) != (verdict == PASS)  # verdict.py has made sure
-        build.judge(attempt, self._judge, findings)
+        build.judge(attempt, self._judge, findings, notes)
 
 
-class Accept(_Stage):
+class Accept(JobStage):
     """The end: was an attempt accepted, and is that still the code that is there?"""
 
     def act(self, ctx: StageContext) -> None:

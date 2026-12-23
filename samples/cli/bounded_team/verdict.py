@@ -20,18 +20,18 @@ PASS, REJECT, CONFLICT = "PASS", "REJECT", "SPECIFICATION_CONFLICT"
 _TEXT = {"type": "string"}
 
 
-def _object(**parts: Any) -> dict[str, Any]:
+def an_object(**parts: Any) -> dict[str, Any]:
     return {"type": "object", "additionalProperties": False,
             "required": list(parts), "properties": parts}
 
 
 _REVIEW: dict[str, Any] = {
     "verdict": {"type": "string", "enum": [PASS, REJECT, CONFLICT]},
-    "findings": {"type": "array", "items": _object(where=_TEXT, problem=_TEXT)},
+    "findings": {"type": "array", "items": an_object(where=_TEXT, problem=_TEXT)},
     "notes": {"type": "array", "items": _TEXT},
 }
-REVIEW_FORMAT = _object(**_REVIEW)
-ENFORCER_FORMAT = _object(**_REVIEW, requirements={"type": "array", "items": _object(
+REVIEW_FORMAT = an_object(**_REVIEW)
+ENFORCER_FORMAT = an_object(**_REVIEW, requirements={"type": "array", "items": an_object(
     id={"type": "integer"}, met={"type": "boolean"},
     file=_TEXT, line={"type": "integer"}, why=_TEXT)})
 
@@ -120,16 +120,16 @@ def check_enforcer(
 
     for item in items:
         if item["met"]:
-            _check_evidence(item, work, tree)
+            check_evidence(item, work, tree)
         elif verdict == PASS:
             raise BadAnswer(f"it says PASS but requirement {item['id']} is not met")
     return verdict, findings, notes
 
 
-def _check_evidence(item: Mapping[str, Any], work: Path, tree: str) -> None:
+def check_evidence(item: Mapping[str, Any], work: Path, tree: str) -> None:
     """The place it points to must exist. Whether it proves anything is its opinion."""
     file, line = item["file"], item["line"]
     lines = line_count(work, tree, file.replace("\\", "/")) if isinstance(file, str) else None
     if lines is None or type(line) is not int or not 1 <= line <= lines:
-        raise BadAnswer(f"requirement {item['id']} points to {file!r} line {line!r}, "
+        raise BadAnswer(f"entry {item['id']} points to {file!r} line {line!r}, "
                         "which does not exist")

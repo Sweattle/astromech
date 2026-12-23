@@ -121,9 +121,9 @@ def head_commit(work: Path) -> str:
     return _run(["git", "rev-parse", "--verify", "HEAD"], work)
 
 
-def main_on_server(work: Path) -> str:
-    """The commit main is at on the server right now, or nothing if we can't ask."""
-    return _run(["git", "ls-remote", "origin", "refs/heads/main"], work).split("\t")[0]
+def on_server(work: Path, branch: str) -> str:
+    """The commit a branch is at on the server right now, or nothing if we can't ask."""
+    return _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], work).split("\t")[0]
 
 
 def git_problems(work: Path) -> list[str]:

@@ -297,6 +297,14 @@ def test_accepted_code_that_changes_before_the_end_is_not_accepted(
     assert "not what the Coder handed in" in run.printed
 
 
+def test_tests_that_change_gits_settings_stop_the_run(run: BuildRun) -> None:
+    run.code({FILE: "open('.git/hooks/pre-push', 'w').close()\n"})
+    run.enforcer()
+    assert run.run() == FAILED
+    assert "Git settings changed while the tests ran" in run.printed
+    assert len(run.claude.prompts) == 1
+
+
 @pytest.mark.parametrize("name", ["plan-1.locked.json", "build-1.build.json"])
 def test_tests_that_touch_the_contract_or_the_record_stop_the_run(
     run: BuildRun, name: str,
