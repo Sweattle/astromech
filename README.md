@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/maker-plate.png" alt="Astromech maker's plate: a red triangle logo, with the name in English and in Aurebesh" width="704">
+</p>
+
+<p align="center">
   <img src="assets/banner.svg" alt="Astromech: a helper robot with two products, the Astromech CLI for Python and Astromech.Automation for Azure Automation, sharing lease, ledger, gate and audit" width="100%">
 </p>
 
