@@ -526,6 +526,7 @@ ran with; a further edit needs another. Approvals already given stay in force.
 | `reopen` | Puts a failed or in-progress stage back to "not started" | `--run-id`, `--stage`, `--reason`, `--by` |
 | `repin` | Accepts that the runbook's code changed since a run began | `--run-id`, `--by`, `--reason` |
 | `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
+| `scomp` | Shows a live log in the browser. See [Scomp Trace](#scomp-trace) | A log file or folder |
 
 Command-specific options:
 
@@ -629,6 +630,37 @@ Its limits:
 - Keep the file on a **local disk, not a network share**.
 - The Azure packages are still installed with Astromech for now, although this
   store does not contact Azure. Your runbook's own stages may.
+
+### Scomp Trace
+
+`astromech scomp` shows a log in your browser as it is written:
+
+```bash
+astromech scomp state/build-1.log    # one log
+astromech scomp state                # the newest .log in a folder
+```
+
+Every line names its speaker, so you can read them all together or open one
+speaker's stream. Warnings and errors are coloured. Scroll up to pause, and
+choose **Jump to live** to catch up. Ctrl+C stops Scomp Trace, not the run.
+
+It reads logs in the layout CMTrace uses. Astromech does not write one by
+itself: a runbook's own code has to, one line per entry:
+
+```text
+<![LOG[Checking the region]LOG]!><time="10:15:32.007+480" date="12-22-2026" component="Checker" context="" type="1" thread="1" file="">
+```
+
+`component` is the speaker. `type` is 1 for information, 2 for a warning and 3
+for an error. A line in any other layout is still shown, under "Unknown".
+
+It only reads, and other computers can't reach it. Other people signed in to
+this computer could, while it is running.
+
+| Option | Meaning |
+| --- | --- |
+| `--port` | The port to use. Default: any free one |
+| `--no-browser` | Print the address without opening it |
 
 ### Exit codes
 

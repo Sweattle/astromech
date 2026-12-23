@@ -49,6 +49,7 @@ returns one; the current directory is searched first).
 | `repin` | Approver escape: accept that the runbook's code changed since the run began, with `--by` and `--reason` (both required). Writes a `Repin` to the approvals table and a `runbook-repin-recorded` audit record; the next `run` moves the pin. Insert-only (outcome `already-repinned`); `not-needed` if nothing changed. 64 for a finished run or a run with no pin. | 0 |
 | `audit` | Print the run's audit trail and `verify_chain` it. Sets output variable `auditHeadHash`. | 0 intact, 1 broken, missing or empty |
 | `reopen` | Operator escape: take the resource's lease and `OperationLedger.reopen` a stuck or failed `--stage`, with `--reason` and `--by`. An irreversible stage also needs `--confirm-irreversible`. Marks the run "needs a look" until it is run again. | 0, or 4 if busy |
+| `scomp` | Scomp Trace: serve a live log as a web page on `127.0.0.1` until Ctrl+C. Takes a log file, or a folder (its newest `.log`). Needs no runbook or store, and only reads. `--port`, `--no-browser`. | 0, or 64 for no such log or a port in use |
 
 `run`, `approve` and `reopen` do nothing and exit 5 (outcome `runbook-changed`)
 when the runbook's fingerprint is not the one the run is pinned to and no repin
