@@ -1091,6 +1091,8 @@ def cmd_approve(
     if not args.approved_by or not args.approved_by.strip():
         raise UsageError("say who approved: --by")
     svc = services()
+    if args.store == "sqlite":
+        _require_run(svc, runbook, args.run_id)  # ensure_storage would create the file
     svc.ensure_storage(approvals=True)
     run = _require_run(svc, runbook, args.run_id)
     if args.require_distinct_approver:
@@ -1146,6 +1148,8 @@ def cmd_reopen(
     if not args.by:
         raise UsageError("say who is reopening it: --by")
     svc = services()
+    if args.store == "sqlite":
+        _require_run(svc, runbook, args.run_id)  # ensure_storage would create the file
     svc.ensure_storage()
     run = _require_run(svc, runbook, args.run_id)
     pin = _pin(svc, run, runbook)
@@ -1222,6 +1226,8 @@ def cmd_repin(
     if not args.reason or not args.reason.strip():
         raise UsageError("say why: --reason (it goes in the audit trail)")
     svc = services()
+    if args.store == "sqlite":
+        _require_run(svc, runbook, args.run_id)  # ensure_storage would create the file
     svc.ensure_storage(approvals=True)
     run = _require_run(svc, runbook, args.run_id)
     current = runbook.version

@@ -433,6 +433,20 @@ def test_reading_a_wrong_path_creates_nothing(
     assert not (folder / "wrong").exists()
 
 
+@pytest.mark.parametrize("argv", [
+    ("approve", "--stage", "apply", "--by", "alice"),
+    ("repin", "--by", "alice", "--reason", "reviewed"),
+    ("reopen", "--stage", "apply", "--by", "alice", "--reason", "checked"),
+], ids=["approve", "repin", "reopen"])
+def test_changing_a_run_at_a_wrong_path_creates_nothing(
+    folder: Path, argv: tuple[str, ...]
+) -> None:
+    code, text = _on_sqlite(*argv, "--sqlite-path", "wrong/x.db")
+    assert code == EXIT_USAGE, text
+    assert "no run 'demo-1' of runbook 'hello'" in text
+    assert not (folder / "wrong").exists()
+
+
 def test_a_file_audit_trail_works_and_is_warned_about(folder: Path) -> None:
     code, text = _cli("run", "--runbook", RB, "--run-id", "1", "--resource", "r",
                       "--store", "sqlite", "--audit-store", "file",
