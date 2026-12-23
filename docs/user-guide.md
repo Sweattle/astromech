@@ -642,7 +642,8 @@ astromech ui --runbook samples.cli.hello:runbook
 ```
 
 Fill in the boxes and choose **Run**. The stages and the log follow the run. At a
-gate it stops, shows what you would be approving, and waits for **Approve**.
+gate it stops, shows what you would be approving, and waits for **Approve**. Click
+the monitor to read the whole log. The panel sizes itself to fit the window.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -652,7 +653,7 @@ astromech ui --runbook samples.cli.hello:runbook --resource demo --input value=o
 
 The panel runs the same `run` and `approve` commands you would type. Each run is a
 program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
-it with `--run-id`; the id is at the top of the page.
+it with `--run-id`; the id is on the left, under what the run is doing.
 
 - **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
   which it uses without being asked. `--store azure` is refused.

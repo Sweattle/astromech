@@ -53,7 +53,7 @@ class LocalPageHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         # The page may only use its own files, so text in a log can't load anything.
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src data:; frame-ancestors 'none'")
+                         "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
