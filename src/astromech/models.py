@@ -83,6 +83,25 @@ def reversibility_of(stage: Stage) -> Reversibility:
 
 
 @dataclass(frozen=True)
+class Input:
+    """One input a runbook declares. Names, values and defaults are all text;
+    a `default` of None means there is none (an empty string is a default)."""
+
+    name: str
+    description: str
+    required: bool = False
+    default: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError(f"an input needs a name, got {self.name!r}")
+        if not isinstance(self.description, str):
+            raise ValueError(f"input {self.name!r}: the description must be text")
+        if self.default is not None and not isinstance(self.default, str):
+            raise ValueError(f"input {self.name!r}: the default must be text")
+
+
+@dataclass(frozen=True)
 class RunbookDefinition:
     """The frozen view of a runbook's declared stages: an id plus its ordered
     `Stage`s, without the handlers.

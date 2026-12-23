@@ -11,6 +11,8 @@ The file stands in for a real system so the example runs anywhere:
 
 `apply` is irreversible and gated, so the first run stops there (exit 2) until
 `astromech approve --stage apply` records an approval.
+
+Both inputs are optional: leave them off and the defaults above are used.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from astromech.models import Reversibility, Stage
+from astromech.models import Input, Reversibility, Stage
 from astromech.operations import LongRunningOperation
 from astromech.runner import Runbook, StageContext
 
@@ -66,4 +68,7 @@ runbook = Runbook("hello", [
     (Stage("prepare"), SetKey("prepared")),
     (Stage("apply", Reversibility.IRREVERSIBLE, gated=True), SetKey("setting", "value", "on")),
     (Stage("verify"), SetKey("verified")),
+], inputs=[
+    Input("path", "The JSON file to write the setting into.", default="hello-world.json"),
+    Input("value", "The value to give the setting.", default="on"),
 ])
