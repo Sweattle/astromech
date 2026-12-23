@@ -142,6 +142,18 @@ def test_what_each_agent_is_told(run: BuildRun) -> None:
         assert "I trust me" not in prompt  # the Coder's own account
 
 
+def test_only_the_coder_may_save_edits(run: BuildRun) -> None:
+    run.code(GOOD_CODE)
+    run.run()  # stops after the Coder: no reviewer has a reply lined up
+    assert (run.work / FILE).read_text(encoding="utf-8") == GOOD_CODE[FILE]
+    run.enforcer()
+    run.reviewer()
+    run.run()
+    options = run.claude.arguments  # the Code Reviewer's
+    assert options[options.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--permission-mode" not in options
+
+
 def test_a_rejection_goes_to_a_new_coder_word_for_word(run: BuildRun) -> None:
     run.code(GOOD_CODE)
     run.enforcer()
@@ -274,7 +286,8 @@ def test_a_contract_that_cannot_be_met_stops_for_good(run: BuildRun, who: str) -
 
 def test_a_verdict_on_code_that_has_since_changed_does_not_count(run: BuildRun) -> None:
     run.code(GOOD_CODE)
-    run.claude.answer({**PASS, "requirements": [MET]}, changes={FILE: "x = 666\n"})
+    run.claude.answer({**PASS, "requirements": [MET]}, changes={FILE: "x = 666\n"},
+                      forced=True)
     assert run.run() == FAILED
     assert "not what the Coder handed in: src/cli.py" in run.printed
     assert run.verdicts == [ALL_PASS[:1]]

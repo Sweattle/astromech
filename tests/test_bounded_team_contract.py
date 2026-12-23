@@ -98,6 +98,7 @@ def test_the_planner_gets_the_job_and_may_only_read(bench: Bench) -> None:
     assert options[options.index("--tools") + 1] == "Read,Grep,Glob"
     assert options[options.index("--model") + 1] == "claude-opus-5-6"
     assert "--restricted" in options
+    assert "--permission-mode" not in options
 
 
 def test_a_bad_answer_is_asked_again_with_the_reason(bench: Bench) -> None:

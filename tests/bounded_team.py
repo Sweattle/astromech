@@ -28,7 +28,9 @@ if text.startswith("touch "):
     pathlib.Path("touched.txt").write_text("x")
     text = text[6:]
 changes = folder / f"changes-{number}"
-if changes.exists():
+# The real one refuses every edit unless it is told to accept them.
+forced = (folder / f"forced-{number}").exists()
+if changes.exists() and (forced or "acceptEdits" in sys.argv):
     for name, content in json.loads(changes.read_text(encoding="utf-8")).items():
         path = pathlib.Path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,14 +86,17 @@ class PretendClaude:
 
     def answer(self, answer: Any, *, first: str = "",
                model: str = "claude-opus-5-6",
-               changes: dict[str, str] | None = None) -> None:
+               changes: dict[str, str] | None = None, forced: bool = False) -> None:
         """Line up a normal, finished call in which `model` gives this answer.
 
-        `changes` are files it writes first: a path and what to put in it.
+        `changes` are files it writes first: a path and what to put in it. They
+        need permission to save edits, unless `forced`: a change that got in anyway.
         """
         if changes:
             (self._folder / f"changes-{self._lined_up}").write_text(
                 json.dumps(changes), encoding="utf-8")
+        if forced:
+            (self._folder / f"forced-{self._lined_up}").touch()
         says = json.dumps({"type": "assistant", "message": {"model": model, "content": []}})
         self.reply(first + says + "\n" + json.dumps({
             "type": "result", "subtype": "success", "is_error": False,

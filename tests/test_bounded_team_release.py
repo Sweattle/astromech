@@ -354,7 +354,7 @@ def test_failing_checks_stop_before_the_release_manager(run: ReleaseRun) -> None
 
 def test_a_verdict_on_code_that_has_since_changed_does_not_count(run: ReleaseRun) -> None:
     run.claude.answer({"items": CHECKLIST})
-    run.claude.answer(READY, changes={FILE: "x = 666\n"})
+    run.claude.answer(READY, changes={FILE: "x = 666\n"}, forced=True)
     assert run.run() == FAILED
     assert "not what Build accepted: src/cli.py" in run.printed
     saved = json.loads((run.state / "release-1.release.json").read_bytes())

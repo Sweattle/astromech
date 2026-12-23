@@ -74,6 +74,10 @@ def ask(
         # every run gets the same agent.
         "--safe-mode", "--restricted", "--no-session-persistence",
     ]
+    if "Edit" in role.tools:
+        # Nobody is there to say yes to each edit. This says yes to edits in
+        # `folder` only: anywhere else, and Git's own files, are still refused.
+        command += ["--permission-mode", "acceptEdits"]
     result, model_named = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log)
 
     if result.get("is_error"):
