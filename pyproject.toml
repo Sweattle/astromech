@@ -22,6 +22,9 @@ astromech = "astromech.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"astromech.scomp" = ["page.html", "page.css", "page.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
