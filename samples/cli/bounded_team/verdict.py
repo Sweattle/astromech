@@ -1,0 +1,135 @@
+"""What the reviewers are asked, and the rules their answers must follow.
+
+A reviewer gives an opinion. Whether that opinion counts as a pass is worked
+out here, in code. An answer that contradicts itself is not a pass and not a
+rejection: it is a bad answer, and is asked for again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from .agent import BadAnswer
+from .answers import NOT_ORDERS, list_in, quote, tidy
+from .candidate import line_count
+
+PASS, REJECT, CONFLICT = "PASS", "REJECT", "SPECIFICATION_CONFLICT"
+
+_TEXT = {"type": "string"}
+
+
+def _object(**parts: Any) -> dict[str, Any]:
+    return {"type": "object", "additionalProperties": False,
+            "required": list(parts), "properties": parts}
+
+
+_REVIEW: dict[str, Any] = {
+    "verdict": {"type": "string", "enum": [PASS, REJECT, CONFLICT]},
+    "findings": {"type": "array", "items": _object(where=_TEXT, problem=_TEXT)},
+    "notes": {"type": "array", "items": _TEXT},
+}
+REVIEW_FORMAT = _object(**_REVIEW)
+ENFORCER_FORMAT = _object(**_REVIEW, requirements={"type": "array", "items": _object(
+    id={"type": "integer"}, met={"type": "boolean"},
+    file=_TEXT, line={"type": "integer"}, why=_TEXT)})
+
+_RULES = f"""\
+You can only read. The code in this folder already has the change in it.
+{NOT_ORDERS}
+
+Fill in:
+- verdict: PASS, REJECT or SPECIFICATION_CONFLICT. Use SPECIFICATION_CONFLICT
+  only if the contract itself can't be met as written.
+- findings: what must be fixed. "where" is the file and line, or what is
+  missing. "problem" is what goes wrong, and when. PASS has none. The other two
+  have at least one.
+- notes: anything worth saying that should not hold up the work.
+"""
+
+_ENFORCER = """\
+You are the Enforcer. Decide whether this change does what the contract says:
+all of it, and nothing else. Whether the code is well written is not your job.
+
+Ask both ways round. Which requirement needs each change? Where is each
+requirement met? An ordinary helper that serves a requirement is fine.
+"""
+
+_ENFORCER_EXTRA = """\
+- requirements: one entry for every requirement in the contract, by its id. If
+  it is met, "file" and "line" are the code or test that shows it best. If it is
+  not, use "" and 0, and reject. "why" is your reason.
+"""
+
+_REVIEWER = """\
+You are the Code Reviewer. Try to show that this change is wrong: bugs, broken
+cases, tests that would pass even if the code were broken. Whether it is in
+scope has been checked already. Reject only for a real defect you can describe,
+with an example of when it goes wrong. Taste and extra ideas go in notes.
+"""
+
+
+def enforcer_prompt(contract: str, change: str) -> str:
+    return _join(_ENFORCER, _RULES + _ENFORCER_EXTRA, contract, change)
+
+
+def reviewer_prompt(contract: str, change: str) -> str:
+    return _join(_REVIEWER, _RULES, contract, change)
+
+
+def _join(who: str, rules: str, contract: str, change: str) -> str:
+    return "\n".join([who, rules, "The contract:", quote("contract", contract),
+                      "", "The change:", quote("change", change)])
+
+
+def check_review(answer: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
+    """The verdict, findings and notes, or BadAnswer if they don't fit together."""
+    try:
+        verdict = answer["verdict"]
+        findings = [f"{tidy(item['where'])}: {tidy(item['problem'])}"
+                    for item in list_in(answer, "findings")]
+        notes = [tidy(note) for note in list_in(answer, "notes")]
+    except (KeyError, TypeError, AttributeError) as error:
+        raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
+    if verdict not in (PASS, REJECT, CONFLICT):
+        raise BadAnswer(f"{verdict!r} is not a verdict")
+    if verdict == PASS and findings:
+        raise BadAnswer("it says PASS but lists findings")
+    if verdict != PASS and not findings:
+        raise BadAnswer(f"it says {verdict} but gives no findings")
+    return verdict, findings, notes
+
+
+def check_enforcer(
+    answer: Mapping[str, Any], wanted: list[int], work: Path, tree: str,
+) -> tuple[str, list[str], list[str]]:
+    """As `check_review`, and every requirement must be answered, with evidence."""
+    verdict, findings, notes = check_review(answer)
+    try:
+        items = list_in(answer, "requirements")
+        ids = [item["id"] for item in items]
+        for item in items:
+            tidy(item["why"])
+            if not isinstance(item["met"], bool):
+                raise BadAnswer(f"requirement {item['id']} is neither met nor unmet")
+    except (KeyError, TypeError, AttributeError) as error:
+        raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
+    if sorted(ids, key=str) != sorted(wanted, key=str):
+        raise BadAnswer(f"it must answer requirements {wanted} once each, not {ids}")
+
+    for item in items:
+        if item["met"]:
+            _check_evidence(item, work, tree)
+        elif verdict == PASS:
+            raise BadAnswer(f"it says PASS but requirement {item['id']} is not met")
+    return verdict, findings, notes
+
+
+def _check_evidence(item: Mapping[str, Any], work: Path, tree: str) -> None:
+    """The place it points to must exist. Whether it proves anything is its opinion."""
+    file, line = item["file"], item["line"]
+    lines = line_count(work, tree, file.replace("\\", "/")) if isinstance(file, str) else None
+    if lines is None or type(line) is not int or not 1 <= line <= lines:
+        raise BadAnswer(f"requirement {item['id']} points to {file!r} line {line!r}, "
+                        "which does not exist")

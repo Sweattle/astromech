@@ -10,7 +10,7 @@ from typing import Any
 
 # Prints the next reply in its folder and keeps the prompt it was given.
 _PRETEND_CLAUDE = """
-import pathlib, sys, time
+import json, pathlib, sys, time
 folder = pathlib.Path(sys.argv[1])
 if "auth" in sys.argv:
     print('{"loggedIn": true}')
@@ -27,6 +27,12 @@ if text == "hang":
 if text.startswith("touch "):
     pathlib.Path("touched.txt").write_text("x")
     text = text[6:]
+changes = folder / f"changes-{number}"
+if changes.exists():
+    for name, content in json.loads(changes.read_text(encoding="utf-8")).items():
+        path = pathlib.Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
 print(text)
 """
 
@@ -77,8 +83,15 @@ class PretendClaude:
         self._lined_up += 1
 
     def answer(self, answer: Any, *, first: str = "",
-               model: str = "claude-opus-5-6") -> None:
-        """Line up a normal, finished call in which `model` gives this answer."""
+               model: str = "claude-opus-5-6",
+               changes: dict[str, str] | None = None) -> None:
+        """Line up a normal, finished call in which `model` gives this answer.
+
+        `changes` are files it writes first: a path and what to put in it.
+        """
+        if changes:
+            (self._folder / f"changes-{self._lined_up}").write_text(
+                json.dumps(changes), encoding="utf-8")
         says = json.dumps({"type": "assistant", "message": {"model": model, "content": []}})
         self.reply(first + says + "\n" + json.dumps({
             "type": "result", "subtype": "success", "is_error": False,

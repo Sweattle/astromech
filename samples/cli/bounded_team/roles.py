@@ -7,6 +7,7 @@ copy. Changing this file never changes a contract that already exists.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from .agent import Role
@@ -33,6 +34,11 @@ ATTEMPTS = 3
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
 
+# How the work is tested: what to give Python, once for each check.
+CHECKS = (("-m", "pytest", "-q"), ("-m", "mypy"))
+# How long all the checks together may take, each time they are run.
+CHECK_MINUTES = 15.0
+
 
 def terms(run_id: str) -> dict[str, Any]:
     """The part of a contract that is the same whatever the job is."""
@@ -43,21 +49,32 @@ def terms(run_id: str) -> dict[str, Any]:
              "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
             for role in TEAM
         ],
+        "checks": [list(check) for check in CHECKS],
         "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
+                   "check_minutes": CHECK_MINUTES,
                    "most_minutes": minutes, "most_dollars": dollars},
         "publish": {"branch": f"bounded-team/{run_id}", "into": "main"},
     }
+
+
+def approved_role(contract: Mapping[str, Any], speaker: Speaker) -> Role:
+    """This team member, with the model and limits the owner approved."""
+    member = next(m for m in contract["team"] if m["role"] == speaker.value)
+    return Role(speaker, member["model"], member["effort"], tuple(member["tools"]),
+                member["minutes"], member["dollars"])
 
 
 def _most_it_could_use() -> tuple[float, float]:
     """The longest (in minutes) and dearest (in dollars) the team could be.
 
     Every attempt is used, and every retry goes to the slowest and dearest role.
+    The checks run once before the first attempt and once in each.
     """
     def total(amounts: dict[Speaker, float]) -> float:
         release = amounts[Speaker.RELEASE_MANAGER]
         one_attempt = sum(amounts.values()) - release
         return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + release
 
-    return (total({role.speaker: role.minutes for role in TEAM}),
+    checks = (1 + ATTEMPTS) * CHECK_MINUTES
+    return (total({role.speaker: role.minutes for role in TEAM}) + checks,
             total({role.speaker: role.dollars for role in TEAM}))

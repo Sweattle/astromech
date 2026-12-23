@@ -21,6 +21,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .agent import AgentStopped, BadAnswer, Role, ask
+from .answers import list_in, tidy
 from .roles import PLANNER, RETRIES, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
@@ -53,9 +54,6 @@ _CONTROLS_CHECKS = {
     "mypy.ini", "pyproject.toml", "pytest.ini", "setup.cfg", "setup.py",
     "sitecustomize.py", "tox.ini",
 }
-
-# Characters Python calls printable that show as nothing, or as a gap.
-_LOOKS_EMPTY = re.compile("[\u115f\u1160\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 
 # Characters that can make a Markdown viewer hide or strike out text.
 _MARKDOWN = re.compile(r"[\\`<\[&%~$^]")
@@ -158,12 +156,12 @@ def check_plan(answer: Mapping[str, Any], work: Path) -> dict[str, Any]:
     """Check the Planner's answer and return a tidy copy, or raise BadAnswer."""
     try:
         requirements = [
-            {"id": number, "must": _tidy(item["must"]), "proof": _tidy(item["proof"])}
-            for number, item in enumerate(_list(answer, "requirements"), start=1)
+            {"id": number, "must": tidy(item["must"]), "proof": tidy(item["proof"])}
+            for number, item in enumerate(list_in(answer, "requirements"), start=1)
         ]
-        lists = {name: [_tidy(text) for text in _list(answer, name)]
+        lists = {name: [tidy(text) for text in list_in(answer, name)]
                  for name in ("not_in_scope", "suggestions", "questions")}
-        paths = sorted({_check_file(path, work) for path in _list(answer, "files")})
+        paths = sorted({_check_file(path, work) for path in list_in(answer, "files")})
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
 
@@ -178,24 +176,6 @@ def check_plan(answer: Mapping[str, Any], work: Path) -> dict[str, Any]:
     return {"requirements": requirements, "files": files, **lists}
 
 
-def _list(answer: Mapping[str, Any], name: str) -> list[Any]:
-    """That part of the answer. Python would happily read "abc" as a, b, c."""
-    value = answer[name]
-    if not isinstance(value, list):
-        raise BadAnswer(f"{name} is not a list")
-    return value
-
-
-def _tidy(text: str) -> str:
-    """The text on one line. Blank text is refused, and so is text you can't see."""
-    tidy = " ".join(text.split())
-    if not tidy:
-        raise BadAnswer("it has a blank entry")
-    if not tidy.isprintable() or _LOOKS_EMPTY.search(tidy):
-        raise BadAnswer(f"it has invisible characters: {ascii(tidy)}")
-    return tidy
-
-
 def _check_file(path: str, work: Path) -> str:
     """A file inside the work copy, as a path from its top folder.
 
@@ -203,17 +183,17 @@ def _check_file(path: str, work: Path) -> str:
     `.git./config` and `GIT~1/config` too. So this checks where the path really
     leads, and returns that.
     """
-    tidy = PurePosixPath(_tidy(path).replace("\\", "/"))
+    given = PurePosixPath(tidy(path).replace("\\", "/"))
     top = work.resolve()
-    real = (work / tidy).resolve()
-    if (tidy.is_absolute() or ":" in str(tidy) or ".." in tidy.parts
+    real = (work / given).resolve()
+    if (given.is_absolute() or ":" in str(given) or ".." in given.parts
             or not real.is_relative_to(top)):
         raise BadAnswer(f"{path} is outside the repository")
     parts = real.relative_to(top).parts
     if any(part.lower() == ".git" or part.lower().startswith("git~")
-           for part in (*tidy.parts, *parts)):
+           for part in (*given.parts, *parts)):
         raise BadAnswer(f"{path} belongs to Git")
-    if any(part.endswith((".", " ")) for part in tidy.parts):
+    if any(part.endswith((".", " ")) for part in given.parts):
         raise BadAnswer(f"{path} has a name that ends in a dot or a space")
     if real.exists() and not real.is_file():
         raise BadAnswer(f"{path} is not a file: name the files themselves")
@@ -253,9 +233,12 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
               *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
                 f"{member['minutes']:g} minutes and ${member['dollars']:g} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
+              "", "## Checks", "",
+              *(f"- python {_literal(' '.join(check))}" for check in contract["checks"]),
               "", "## Limits", "",
               f"- Attempts at the job: {contract['limits']['attempts']}",
               f"- Unusable answers asked for again: {contract['limits']['retries']}",
+              f"- Minutes for the checks, each time: {contract['limits']['check_minutes']:g}",
               f"- At the very most: {contract['limits']['most_minutes'] / 60:.1f} hours "
               f"and ${contract['limits']['most_dollars']:g} at list price",
               "", "## Pull request", "",

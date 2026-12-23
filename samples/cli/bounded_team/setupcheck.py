@@ -70,9 +70,9 @@ class CheckSetup:
 
         problems = [
             *_job_problems(ctx.inputs),
-            *_folder_problems(work, state),
+            *folder_problems(work, state),
             *git_problems(work),
-            *self._claude_problems(),
+            *claude_problems(self._claude),
         ]
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
@@ -85,13 +85,14 @@ class CheckSetup:
         log.write(Speaker.ASTROMECH, f"Setup is ready. The work copy is at {commit[:7]}")
         ctx.record_output(StageOutput(text=f"work copy at {commit}"))
 
-    def _claude_problems(self) -> list[str]:
-        answer = _run([*self._claude, "auth", "status"])
-        try:
-            signed_in = json.loads(answer)["loggedIn"] is True
-        except (ValueError, TypeError, KeyError):
-            return ["the claude command gave no answer: check that it is installed"]
-        return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
+
+def claude_problems(claude: Sequence[str]) -> list[str]:
+    answer = _run([*claude, "auth", "status"])
+    try:
+        signed_in = json.loads(answer)["loggedIn"] is True
+    except (ValueError, TypeError, KeyError):
+        return ["the claude command gave no answer: check that it is installed"]
+    return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
 
 
 def _job_problems(inputs: Mapping[str, str]) -> list[str]:
@@ -102,7 +103,7 @@ def _job_problems(inputs: Mapping[str, str]) -> list[str]:
     return []
 
 
-def _folder_problems(work: Path, state: Path) -> list[str]:
+def folder_problems(work: Path, state: Path) -> list[str]:
     problems = []
     if _THIS_FILE.is_relative_to(work):
         problems.append(
@@ -118,6 +119,11 @@ def _folder_problems(work: Path, state: Path) -> list[str]:
 def head_commit(work: Path) -> str:
     """The commit the work copy is at, or nothing if Git can't say."""
     return _run(["git", "rev-parse", "--verify", "HEAD"], work)
+
+
+def main_on_server(work: Path) -> str:
+    """The commit main is at on the server right now, or nothing if we can't ask."""
+    return _run(["git", "ls-remote", "origin", "refs/heads/main"], work).split("\t")[0]
 
 
 def git_problems(work: Path) -> list[str]:

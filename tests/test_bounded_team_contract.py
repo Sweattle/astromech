@@ -84,7 +84,8 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
                  "- tests/test_new.py (new file)\n",
                  "- Tidy the names", fingerprint,
                  "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
-                 "- Attempts at the job: 3", "4.2 hours and $46 at list price"):
+                 "- Attempts at the job: 3", "- python -m pytest -q",
+                 "5.2 hours and $46 at list price"):
         assert part in readable
     assert bench.written == ["plan-1.contract.json", "plan-1.contract.md"]
 
