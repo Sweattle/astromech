@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Astromech</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<header>
+  <h1 id="runbook">Astromech</h1>
+  <span id="run-id"></span>
+  <span id="state" role="status">Connecting</span>
+</header>
+<p id="trouble" role="alert" hidden></p>
+<ol id="stages" aria-label="Stages"></ol>
+<main>
+  <div id="side">
+    <section id="needs-you" aria-labelledby="needs-you-title" hidden>
+      <h2 id="needs-you-title">This needs your OK</h2>
+      <p id="asks"></p>
+      <dl id="what"></dl>
+      <button id="approve" type="button" class="main">Approve</button>
+    </section>
+    <section id="outcome" aria-labelledby="outcome-title" hidden>
+      <h2 id="outcome-title"></h2>
+      <p id="why"></p>
+      <code id="command"></code>
+    </section>
+    <form id="form">
+      <h2>Inputs</h2>
+      <p id="no-list" class="quiet" hidden>This runbook doesn't say what its inputs are. To add one,
+        open the panel with <code>--input name=value</code>.</p>
+      <div id="fields"></div>
+      <button id="start" type="submit" class="main">Run</button>
+    </form>
+    <div id="after">
+      <button id="carry-on" type="button" class="main" hidden>Carry on</button>
+      <button id="new" type="button" hidden>New run</button>
+    </div>
+  </div>
+  <section id="log-side" aria-labelledby="log-title">
+    <h2 id="log-title">Log</h2>
+    <div id="streams" role="group" aria-label="Whose lines to show" hidden></div>
+    <div id="log" tabindex="0" aria-labelledby="log-title"></div>
+  </section>
+</main>
+</body>
+</html>
