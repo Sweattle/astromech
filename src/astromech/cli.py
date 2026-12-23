@@ -14,6 +14,8 @@ Commands:
   the new code.
 - ``astromech audit``    print a run's audit trail and check its hash chain
   (exit 0 intact, 1 broken or incomplete).
+- ``astromech scomp``    Scomp Trace: watch a live log in the browser. Read only,
+  and it needs no runbook or store.
 
 A run is pinned to the fingerprint of its runbook's code when it starts. If the
 code has changed since, ``run``, ``approve`` and ``reopen`` do nothing and exit
@@ -78,6 +80,7 @@ import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from . import __version__
@@ -1566,7 +1569,32 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                         or env("USER"))
     reopen.add_argument("--confirm-irreversible", action="store_true",
                         help="required to reopen an irreversible stage")
+
+    # No `common` options: it only reads a log, so it needs no runbook or store.
+    scomp = sub.add_parser("scomp", help="Scomp Trace: watch a live log in the "
+                                         "browser (read only, this computer only)")
+    scomp.add_argument("log", type=Path,
+                       help="the log file, or a folder to watch the newest .log in it")
+    scomp.add_argument("--port", type=int, default=0,
+                       help="the port to use (default: any free one)")
+    scomp.add_argument("--no-browser", action="store_true",
+                       help="print the address but don't open it")
     return parser
+
+
+def cmd_scomp(args: argparse.Namespace, stream: IO[str]) -> int:
+    from .scomp import find_log, watch  # only this command needs a web server
+
+    try:
+        log = find_log(args.log)
+        if not log.parent.is_dir():
+            raise FileNotFoundError(f"there is no folder {log.parent}")
+        watch(log.resolve(), args.port, not args.no_browser,
+              lambda text: print(text, file=stream, flush=True))
+    except (OSError, OverflowError) as exc:  # no such log, or the port is taken
+        print(f"error: {exc}", file=stream)
+        return EXIT_USAGE
+    return 0
 
 
 def main(
@@ -1584,6 +1612,8 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed why
         return 0 if exc.code == 0 else EXIT_USAGE
+    if args.command == "scomp":
+        return cmd_scomp(args, stream)
     if args.store == "sqlite" and args.audit_store is _AUDIT_STORE_DEFAULT:
         args.audit_store = "table"
 

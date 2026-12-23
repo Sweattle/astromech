@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scomp Trace</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Scomp Trace</h1>
+  <span id="log-name"></span>
+  <span id="state" role="status">Connecting</span>
+  <input id="search" type="search" placeholder="Search this log" aria-label="Search this log">
+</header>
+<nav id="streams" aria-label="Streams"></nav>
+<main id="river" tabindex="0" aria-label="Log lines"></main>
+<p id="empty">Waiting for the first line</p>
+<button id="live" type="button" hidden>Jump to live</button>
+</body>
+</html>
