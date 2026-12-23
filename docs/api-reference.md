@@ -20,7 +20,7 @@ precise reference that sits on top of it.
 - [`approvals`](#module-approvals) — approvals and repins, in a store of their own
 - [`versioning`](#module-versioning) — the runbook fingerprint a run is pinned to
 - [`leasekeeper`](#module-leasekeeper) — lease heartbeat and "still mine?" check
-- [`models`](#module-models) — stages, states, gate policy
+- [`models`](#module-models) — stages, inputs, states, gate policy
 - [`clock`](#module-clock) — time seam
 - [`locking`](#module-locking) — fenced lease lock
 - [`ledger`](#module-ledger) — idempotent operation ledger
@@ -42,7 +42,7 @@ returns one; the current directory is searched first).
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `plan` | List the stages, their reversibility and gates. With `--run-id`, also each stage's state and the next stage. Needs no store without `--run-id`. | 0 |
+| `plan` | List the stages, their reversibility and gates, and the [inputs](#declared-inputs) the runbook declares (`Inputs: none` if it declares an empty list, no line if it declares nothing). With `--run-id`, also each stage's state and the next stage. Needs no store without `--run-id`. | 0 |
 | `run` | `Runner.run` for `--run-id` on `--resource` with `--input key=value` / `--inputs-file`. Safe to repeat. `--wait-ok` turns 2 into 0. Refuses (64) before doing anything if its identity can write to the approvals table, unless `--allow-self-approval`; never checked against a local emulator. | the outcome's |
 | `status` | Report a run from its run record and ledger. A run marked running with no live lease reports 3 (the worker stopped part way); with a live lease, 4. | the run's |
 | `approve` | Record that `--by` (required: the caller says who) approved `--stage`, with `--evidence` (alias `--reference`) pointing at the caller's record. Insert-only: if the stage is already approved, that approval stands (outcome `already-approved`). Does not run anything. `--require-distinct-approver` refuses (64) when every approver named is the run's `started_by`. | 0 |
@@ -61,7 +61,7 @@ Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look, 4 busy,
 5 runbook changed since the run began, 6 paused (Azure is still working on a
 step; run the same run id again to keep waiting), 64
 bad request (unknown runbook, run or stage; missing settings; a reused run id with
-other inputs). An unexpected error (sign-in, network) reports 3 with the reason, not
+other inputs; inputs that do not fit what the runbook declares). An unexpected error (sign-in, network) reports 3 with the reason, not
 a traceback.
 
 Output: plain text on stdout. With `TF_BUILD=True` (or `--log-format azure-devops`)
@@ -154,7 +154,7 @@ A handler with a `pinned_sources() -> Sequence[str | Path | ModuleType]` method
 
 ### `Runbook`
 
-`Runbook(runbook_id: str, steps: Sequence[tuple[Stage, StageHandler]], *, version: str | None = None, sources: Sequence[str | Path | ModuleType] = ())` — **the
+`Runbook(runbook_id: str, steps: Sequence[tuple[Stage, StageHandler]], *, version: str | None = None, sources: Sequence[str | Path | ModuleType] = (), inputs: Sequence[Input] | None = None)` — **the
 one way to declare a runbook**: each declared stage bound to its handler.
 `version` is an optional label of the author's; `sources` names extra files,
 folders or modules to pin. The `version` property is the `RunbookVersion`
@@ -165,6 +165,37 @@ worked out.
 `definition` is the frozen `RunbookDefinition` view (ids, reversibility, gates)
 that the ledger, approvals and CLI read; `handler(stage)` returns the bound
 handler. Duplicate stage ids raise `ValueError`.
+
+#### Declared inputs
+
+`inputs` lists what a run needs, as [`Input`](#input-frozen-dataclass)s. Two with
+the same name raise `ValueError`. The `inputs` property returns them in order as a
+tuple, and `declares_inputs` says whether the runbook declared any list at all:
+
+| `inputs=` | `declares_inputs` | What a run accepts |
+| --- | --- | --- |
+| left out, or `None` | `False` | Any names; nothing is filled in. A re-run must give exactly the same inputs, or `Runner.run` raises `RunMismatchError`. |
+| `[]` | `True` | No inputs. |
+| `[Input(...), ...]` | `True` | The declared names only. |
+
+`check_inputs(runbook, run_id, given, *, runs, approvals) -> dict[str, str]` returns
+the inputs to open the run with. It only reads the stores. `Runner.run` calls it
+first; the CLI also calls it before it creates any storage. It **raises**
+`InputError`, with one message naming every problem input:
+
+- **New run:** a required input with no default is missing, or a name is not
+  declared. Defaults are filled in for what was left off, and saved with the run.
+- **Existing run:** a value differs from the one the run began with, or a name is
+  neither declared nor saved. Inputs may be left off; the saved values are used.
+- **Existing run, unfinished, on a changed runbook:** the runbook now requires an
+  input the run has no value for (and that has no default), or no longer declares
+  one it has a value for. A change no `Repin` accepts is not checked for this: it
+  is left to the version check (`RUNBOOK_CHANGED`).
+
+An input with a default that was declared after the run began reaches the stages in
+`StageContext.inputs`, but is not added to the saved inputs. The declared inputs are
+not hashed as part of the declaration; they are pinned through the source file that
+builds the runbook.
 
 ### `Runner`
 
@@ -179,8 +210,9 @@ stops the run, but nothing is caught up.
 `run(runbook, *, run_id, resource_id, started_by, inputs=None) -> RunResult`
 
 1. Opens the run record (or reloads it; **raises** `RunMismatchError` if the
-   `run_id` exists with a different resource or inputs). A new run is pinned to
-   `runbook.version`.
+   `run_id` exists with a different resource or inputs, and `InputError` first if
+   the inputs do not fit what the runbook [declares](#declared-inputs)). A new run
+   is pinned to `runbook.version`.
 2. An already `SUCCEEDED` run returns at once (and is never version-checked).
 3. Acquires the lease on `resource_id` (`BUSY` if another worker holds it) and
    starts the heartbeat.
@@ -339,7 +371,7 @@ Entering starts a daemon thread that renews every `renew_every` (default
 
 ## Module `models`
 
-Runbook-declared stages, operation states and reversibility. There is no built-in
+Runbook-declared stages and inputs, operation states and reversibility. There is no built-in
 stage list.
 
 ### `Stage` (frozen dataclass)
@@ -350,6 +382,15 @@ stage list.
 never appear in a ledger key); anything else raises `ValueError`. `gated` means the
 stage needs upstream approval. `irreversible` (property) is true for
 `IRREVERSIBLE` and `POINT_OF_NO_RETURN`.
+
+### `Input` (frozen dataclass)
+
+`Input(name: str, description: str, required: bool = False, default: str | None = None)`
+
+One input a runbook declares (see [declared inputs](#declared-inputs)). Names, values
+and defaults are all text. `default=None` means there is no default; `""` is a
+default. A required input with a default may be left off. An empty name, or a
+description or default that is not text, raises `ValueError`.
 
 ### `OperationState` (Enum)
 
