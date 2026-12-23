@@ -228,6 +228,71 @@ runbook = Runbook("deploy", [
   and `fencing_token`. Call `ctx.ensure_lease()` between side effects in a long
   `act`.
 
+### Inputs
+
+A runbook can say what inputs it needs. Each `Input` has a name, a plain
+description, whether it is required, and optionally a default. Names, values and
+defaults are all text.
+
+```python
+from astromech.models import Input, Stage
+from astromech.runner import Runbook, StageContext
+
+
+class Greet:
+    def observe(self, ctx: StageContext) -> str:
+        return "not greeted"
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return None
+
+    def act(self, ctx: StageContext) -> None:
+        print(ctx.inputs["greeting"], ctx.inputs["name"])
+
+
+runbook = Runbook("greet", [(Stage("greet"), Greet())], inputs=[
+    Input("name", "Who to greet.", required=True),
+    Input("greeting", "What to say.", default="hello"),
+    Input("note", "Anything else to record."),
+])
+```
+
+**What `run` refuses.** For a new run, `run` exits 64 (`bad-request`) if a
+required input with no default is missing, or if you give a name the runbook
+does not declare. One message names them all. Giving one input two different
+values in one command (two `--input` flags, or `--inputs-file` against
+`--input`) is refused too. A refused new run leaves nothing behind.
+
+**Defaults.** A new run fills in the default of each input you leave off, even a
+required one, and saves it with the run. An optional input with no default that
+you leave off is absent from `ctx.inputs`. An empty value (`--input greeting=`)
+is a value: it is not replaced by the default.
+
+**Re-runs.** Run the same run id again to carry on. You may leave inputs off:
+the run keeps the values it saved, even if the runbook's default has since
+changed or gone. A value you give must be the same as the one the run began
+with. A different value, or a value for an input the run began without, is
+refused (exit 64), even after `repin` and even if the run is finished.
+
+**Changing the inputs of a half-finished run.** A half-finished run cannot carry
+on with a version that gains a required input (unless that input has a default),
+or that removes or renames one the run has a value for, even after `repin`.
+`run` exits 64 and names the input: use a new run id, or put the old code back.
+If a new version adds an input with a default, the run carries on and its stages
+see the default; the saved inputs are not changed.
+
+To remove a runbook's last input, write `inputs=[]`. If you delete the `inputs`
+argument altogether, the runbook declares nothing, so none of these checks
+apply.
+
+**`plan`** lists each declared input with its description, whether it is
+required, and its default. `plan --json` has a top-level `inputs` list in
+declared order; each item has `name`, `description`, `required` (true or false)
+and `default` (text, or null when there is none).
+
+A runbook that declares no inputs accepts any name, needs exactly the same
+inputs on a re-run, and lets a later `--input` win.
+
 ### Slow Azure changes: surviving a restart
 
 Some Azure changes (a Cosmos DB failover) answer "202 Accepted" at once and
@@ -453,7 +518,7 @@ ran with; a further edit needs another. Approvals already given stay in force.
 
 | Command | What it does | Needs |
 | --- | --- | --- |
-| `plan` | Lists the stages. With `--run-id`, shows where that run is | `--runbook` |
+| `plan` | Lists the stages and any declared [inputs](#inputs). With `--run-id`, shows where that run is | `--runbook` |
 | `run` | Runs or resumes a run. Safe to repeat with the same run id | `--run-id`, `--resource` |
 | `status` | One line per stage for a run | `--run-id` |
 | `approve` | Records who approved a gated stage | `--run-id`, `--stage`, `--by` |

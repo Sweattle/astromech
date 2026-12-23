@@ -95,11 +95,13 @@ from .ledger import LedgerError, OperationLedger
 from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
 from .runner import (
+    InputError,
     RunOutcome,
     Runbook,
     Runner,
     StageEvent,
     StageEventKind,
+    check_inputs,
     format_duration,
 )
 from .runs import (
@@ -831,12 +833,24 @@ def _require_run(services: Services, runbook: Runbook, run_id: str) -> RunRecord
     return run
 
 
-def _parse_inputs(args: argparse.Namespace) -> dict[str, str]:
+def _parse_inputs(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
+    """The inputs given. Later ones win, unless `strict`: then two different
+    values for one name are refused."""
     inputs: dict[str, str] = {}
+    clashes: dict[str, None] = {}  # an ordered set
+
+    def merge(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in found and found[key] != value:
+                clashes[key] = None
+            found[key] = value
+        return found
+
     if args.inputs_file:
         try:
             with open(args.inputs_file, encoding="utf-8") as handle:
-                raw = json.load(handle)
+                raw = json.load(handle, object_pairs_hook=merge)
         except (OSError, ValueError) as exc:
             raise UsageError(f"cannot read --inputs-file: {exc}") from exc
         if not isinstance(raw, dict) or not all(
@@ -848,7 +862,13 @@ def _parse_inputs(args: argparse.Namespace) -> dict[str, str]:
         key, sep, value = item.partition("=")
         if not sep or not key:
             raise UsageError(f"--input must look like key=value, got {item!r}")
+        if key in inputs and inputs[key] != value:
+            clashes[key] = None
         inputs[key] = value
+    if strict and clashes:
+        raise UsageError(
+            f"input(s) {', '.join(clashes)} given two different values; "
+            "give each one once")
     return inputs
 
 
@@ -882,6 +902,18 @@ def cmd_plan(
     gated = [r["id"] for r in rows if r["gated"]]
     if gated and run is None:
         out.line(f"A run stops before {', '.join(gated)} until it is approved.")
+    if runbook.inputs:
+        payload["inputs"] = [
+            {"name": d.name, "description": d.description,
+             "required": bool(d.required), "default": d.default}
+            for d in runbook.inputs
+        ]
+        out.line("Inputs:")
+        for d in runbook.inputs:
+            notes = "required" if d.required else "optional"
+            if d.default is not None:
+                notes += f', default "{d.default}"'
+            out.line(f"  {d.name} ({notes}): {d.description}")
     if run is not None and svc is not None:
         pin = _pin(svc, run, runbook)
         payload["runbook_version"] = pin.payload
@@ -901,8 +933,12 @@ def cmd_run(
         raise UsageError("say which run: --run-id (defaults to BUILD_BUILDID in a pipeline)")
     if not args.resource:
         raise UsageError("say what the run acts on: --resource (or ASTROMECH_RESOURCE)")
-    inputs = _parse_inputs(args)
+    inputs = _parse_inputs(args, strict=runbook.declares_inputs)
     svc = services()
+    try:  # before anything is created or written
+        check_inputs(runbook, args.run_id, inputs, runs=svc.runs, approvals=svc.approvals)
+    except InputError as exc:
+        raise UsageError(str(exc)) from exc
     svc.ensure_storage()
     _check_runner_cannot_approve(args, svc, out)
     _warn_if_audit_editable(args, out)
@@ -918,7 +954,7 @@ def cmd_run(
             runbook, run_id=args.run_id, resource_id=args.resource,
             started_by=args.started_by, inputs=inputs,
         )
-    except RunMismatchError as exc:
+    except (InputError, RunMismatchError) as exc:
         raise UsageError(str(exc)) from exc
 
     payload: dict[str, Any] = {

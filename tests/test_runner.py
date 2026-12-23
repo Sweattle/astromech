@@ -15,7 +15,7 @@ from astromech.approvals import ApprovalLog
 from astromech.audit import AuditEmitter
 from astromech.ledger import OperationLedger
 from astromech.locking import FencedLock
-from astromech.models import OperationState, Reversibility, Stage
+from astromech.models import Input, OperationState, Reversibility, Stage
 from astromech.operations import (
     ARM_OPERATION,
     LongRunningOperation,
@@ -24,7 +24,9 @@ from astromech.operations import (
     Progress,
     saved_operation_url,
 )
+from astromech.versioning import runbook_version
 from astromech.runner import (
+    InputError,
     RunOutcome,
     Runbook,
     Runner,
@@ -122,6 +124,46 @@ class Env:
 
     def actions(self) -> list[str]:
         return [r.action for r in self.sink.records]
+
+
+def test_a_runbook_keeps_its_declared_inputs_in_order() -> None:
+    declared = [
+        Input("name", "Who.", required=True),
+        Input("greeting", "What.", default=""),
+        Input("note", "Else."),
+    ]
+    rb = Runbook("greet", [(PREP, SetState(World(), "prep"))], inputs=declared)
+    assert [(i.name, i.description, i.required, i.default) for i in rb.inputs] == [
+        ("name", "Who.", True, None),
+        ("greeting", "What.", False, ""),
+        ("note", "Else.", False, None),
+    ]
+
+
+def test_a_runbook_refuses_an_input_declared_twice() -> None:
+    with pytest.raises(ValueError, match="twice"):
+        Runbook("greet", [(PREP, SetState(World(), "prep"))],
+                inputs=[Input("a", "A."), Input("a", "B.")])
+
+
+def test_the_runner_refuses_inputs_before_opening_a_run() -> None:
+    env = Env()
+    rb = Runbook("greet", [(PREP, SetState(World(), "prep"))],
+                 inputs=[Input("name", "Who.", required=True)])
+    with pytest.raises(InputError, match="name"):
+        env.runner().run(rb, run_id="1", resource_id=RESOURCE, started_by="p")
+    assert env.runs.get("greet", "1") is None
+    assert env.actions() == []
+
+
+def test_a_runbook_without_inputs_has_the_same_fingerprint_as_before() -> None:
+    rb = Runbook("deploy", [(PREP, SetState(World(), "prep"))])
+    before = runbook_version(
+        runbook_id="deploy", label=None,
+        declaration=[("prep", "reversible", False, f"{__name__}.SetState")],
+        modules=[__name__],
+    )
+    assert rb.version.fingerprint == before.fingerprint
 
 
 def _runbook(world: World, *, apply_gated: bool = True) -> tuple[Runbook, dict[str, SetState]]:

@@ -66,7 +66,13 @@ from .clock import Clock
 from .leasekeeper import LeaseKeeper, LeaseLostError
 from .ledger import FenceError, LedgerRecord, OperationLedger
 from .locking import FencedLock, LockConflictError
-from .models import OperationState, RunbookDefinition, Stage, UnknownStageError
+from .models import (
+    Input,
+    OperationState,
+    RunbookDefinition,
+    Stage,
+    UnknownStageError,
+)
 from .operations import (
     ARM_OPERATION,
     LongRunningOperation,
@@ -313,6 +319,8 @@ class Runbook:
     `version` is an optional label of the author's own ("1.4.0", a commit id).
     `sources` names extra files, folders or modules a handler depends on (a
     script, a template) so they are pinned along with the code. See `version`.
+    `inputs` declares what a run needs (see `check_inputs`). Leaving it out
+    accepts any input; an empty list declares that there are none.
     """
 
     def __init__(
@@ -322,7 +330,13 @@ class Runbook:
         *,
         version: str | None = None,
         sources: Sequence[Source] = (),
+        inputs: Sequence[Input] | None = None,
     ) -> None:
+        self._declares_inputs = inputs is not None
+        self._inputs = tuple(inputs or ())
+        names = [declared.name for declared in self._inputs]
+        if len(set(names)) != len(names):
+            raise ValueError(f"runbook {runbook_id!r} declares an input twice")
         self._definition = RunbookDefinition(
             runbook_id, tuple(stage for stage, _ in steps)
         )
@@ -380,9 +394,103 @@ class Runbook:
         """The declared stages (ids, reversibility, gates)."""
         return self._definition
 
+    @property
+    def inputs(self) -> tuple[Input, ...]:
+        """The declared inputs, in order."""
+        return self._inputs
+
+    @property
+    def declares_inputs(self) -> bool:
+        """True if the runbook said what its inputs are (even "none")."""
+        return self._declares_inputs
+
     def handler(self, stage: Stage) -> StageHandler:
         """The handler bound to `stage`."""
         return self._handlers[self._definition.stage(stage.value).value]
+
+
+# --------------------------------------------------------------------------- #
+# Declared inputs
+# --------------------------------------------------------------------------- #
+
+
+class InputError(Exception):
+    """The inputs given do not fit what the runbook declares; nothing was done."""
+
+
+def check_inputs(
+    runbook: Runbook,
+    run_id: str,
+    given: Mapping[str, str],
+    *,
+    runs: RunLog,
+    approvals: ApprovalLog,
+) -> dict[str, str]:
+    """Return the inputs to open run `run_id` with. Only reads the stores.
+
+    A runbook that declares no inputs gets `given` back. Otherwise a new run
+    gets `given` plus the defaults of what was left off, and an existing run
+    keeps what it saved: a re-run may leave inputs off but not change them.
+
+    Raises:
+        InputError: Naming every input that is missing, unknown or different.
+    """
+    if not runbook.declares_inputs:
+        return dict(given)
+    run = runs.get(runbook.runbook_id, run_id)
+    names = {declared.name for declared in runbook.inputs}
+    problems: list[str] = []
+    if run is None:
+        saved = {d.name: d.default for d in runbook.inputs if d.default is not None}
+        saved.update(given)
+        missing = [d.name for d in runbook.inputs if d.required and d.name not in saved]
+        unknown = [name for name in given if name not in names]
+        if missing:
+            problems.append(f"missing required input(s): {', '.join(missing)}")
+        if unknown:
+            problems.append(f"unknown input(s): {', '.join(unknown)}")
+        if problems:
+            raise InputError(f"run {run_id} was not started: {'; '.join(problems)}")
+        return saved
+
+    saved = dict(run.inputs)
+    unknown = [n for n in given if n not in names and n not in saved]
+    differs = [n for n, value in given.items()
+               if n not in unknown and saved.get(n) != value]
+    if unknown:
+        problems.append(f"unknown input(s): {', '.join(unknown)}")
+    if differs:
+        problems.append(
+            f"input(s) {', '.join(differs)} differ from what the run began with; "
+            "leave them off, or use a new run id")
+    # A change nobody has accepted is left to the version pin (exit 5).
+    pinned, current = run.runbook_version, runbook.version.fingerprint
+    unaccepted = pinned not in (None, current) and approvals.find_repin(
+        run.runbook_id, run.run_id, str(pinned), current) is None
+    if run.state is not RunState.SUCCEEDED and not unaccepted:
+        missing = [d.name for d in runbook.inputs
+                   if d.required and d.default is None and d.name not in saved]
+        removed = [n for n in saved if n not in names]
+        if missing:
+            problems.append(
+                f"the runbook now requires input(s) {', '.join(missing)}, which "
+                "the run has no value for")
+        if removed:
+            problems.append(
+                f"the runbook no longer declares input(s) {', '.join(removed)}, "
+                "which the run has a value for")
+        if missing or removed:
+            problems.append("use a new run id or put the old code back")
+    if problems:
+        raise InputError(f"run {run_id} cannot carry on: {'; '.join(problems)}")
+    return saved
+
+
+def _stage_inputs(runbook: Runbook, saved: Mapping[str, str]) -> Mapping[str, str]:
+    """The saved inputs, plus defaults for inputs declared since the run began."""
+    added = {d.name: d.default for d in runbook.inputs
+             if d.default is not None and d.name not in saved}
+    return MappingProxyType({**added, **saved}) if added else saved
 
 
 # --------------------------------------------------------------------------- #
@@ -681,22 +789,26 @@ class Runner:
             run_id: Names this piece of work (for example the pipeline run id).
             resource_id: What the run acts on. The lease is held per resource.
             started_by: Who or what asked for the run (recorded and audited).
-            inputs: Run parameters, fixed for the life of the run_id.
+            inputs: Run parameters, fixed for the life of the run_id. If the
+                runbook declares its inputs, a re-run may leave them off.
 
         Gated stages are approved separately (`ApprovalLog.record`, or
         ``astromech approve``), by an identity that is allowed to approve.
 
         Raises:
             RunMismatchError: If `run_id` exists with another resource or inputs.
+            InputError: If the inputs do not fit what the runbook declares.
         """
         definition = runbook.definition
         rb = definition.runbook_id
         version = runbook.version
+        opening = check_inputs(runbook, run_id, inputs or {},
+                               runs=self._runs, approvals=self._approvals)
         record = self._runs.open(
             runbook_id=rb,
             run_id=run_id,
             resource_id=resource_id,
-            inputs=dict(inputs or {}),
+            inputs=opening,
             started_by=started_by,
             runbook_version=version.fingerprint,
             runbook_label=version.label,
@@ -1072,7 +1184,8 @@ class Runner:
 
         ctx = StageContext(
             runbook_id=run.runbook_id, run_id=run.run_id,
-            resource_id=run.resource_id, stage=stage, inputs=run.inputs,
+            resource_id=run.resource_id, stage=stage,
+            inputs=_stage_inputs(runbook, run.inputs),
             fencing_token=token, _guard=keeper.ensure_held,
             _record=reported.append, _save=save, _saved=saved,
         )
@@ -1336,6 +1449,7 @@ def _policy(stage: Stage) -> str:
 
 
 __all__ = [
+    "InputError",
     "PinsSources",
     "ProgressCallback",
     "ResumableStage",
@@ -1348,5 +1462,6 @@ __all__ = [
     "StageEventKind",
     "StageHandler",
     "StageOutput",
+    "check_inputs",
     "format_duration",
 ]

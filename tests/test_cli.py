@@ -959,3 +959,310 @@ def test_run_with_the_default_blob_store_gives_no_audit_warning() -> None:
     code, text = _run(env)
     assert code == 2
     assert "the audit trail goes to" not in text
+
+
+# --------------------------------------------------------------------------- #
+# Declared inputs
+# --------------------------------------------------------------------------- #
+
+_BOOK = "tests.cli_runbook:"
+_GIVEN = ("--input", "region=eu", "--input", "owner=pat")
+_SAVED = {"region": "eu", "owner": "pat", "size": "small", "colour": ""}
+
+
+def _on(env: Env, book: str, *extra: str) -> tuple[int, str]:
+    return env.cli("run", "--runbook", _BOOK + book, "--run-id", "7",
+                   "--resource", "/res/db", *extra)
+
+
+def _approve_declared(env: Env) -> None:
+    code, text = env.cli("approve", "--runbook", _BOOK + "declared", "--run-id", "7",
+                         "--stage", "apply", "--by", "a")
+    assert code == 0, text
+
+
+def _accept(env: Env, book: str) -> None:
+    code, text = env.cli("repin", "--runbook", _BOOK + book, "--run-id", "7",
+                         "--by", "a", "--reason", "reviewed")
+    assert code == 0, text
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_a_refusal_names_every_missing_and_unknown_input_at_once(
+    tmp_path: Path, as_json: bool, from_file: bool
+) -> None:
+    env = Env()
+    if from_file:
+        path = tmp_path / "inputs.json"
+        path.write_text(json.dumps({"wrong": "1"}))
+        argv = ["--inputs-file", str(path), "--input", "other=2"]
+    else:
+        argv = ["--input", "wrong=1", "--input", "other=2"]
+    if as_json:
+        argv.append("--json")
+    code, text = _on(env, "declared", *argv)
+    assert code == EXIT_USAGE
+    if as_json:
+        payload = json.loads(text)
+        assert payload["outcome"] == "bad-request"
+        text = payload["message"]
+    assert "missing required input(s): region, owner" in text
+    assert "unknown input(s): wrong, other" in text
+
+
+def test_refused_inputs_leave_nothing_behind(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class Watching(Env):
+        def factory(
+            self, args: argparse.Namespace, environ: Mapping[str, str]
+        ) -> Services:
+            svc = super().factory(args, environ)
+            svc.ensure_storage = lambda **_: calls.append("ensure_storage")
+
+            def probe() -> bool:
+                calls.append("runner_can_approve")
+                return False
+
+            svc.runner_can_approve = probe
+            return svc
+
+    env = Watching()
+    result = tmp_path / "result.json"
+    code, _ = _on(env, "declared", "--result-file", str(result))
+    assert code == EXIT_USAGE
+    assert json.loads(result.read_text())["outcome"] == "bad-request"
+    assert calls == []
+    assert env.runs.get("deploy", "7") is None
+    assert env.sink.records == []
+    assert cli_runbook.ACTS == {}
+
+
+def test_defaults_are_filled_in_seen_by_stages_and_saved() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    run = env.runs.get("deploy", "7")
+    assert run is not None and dict(run.inputs) == _SAVED
+    assert cli_runbook.SEEN == _SAVED
+
+
+def test_an_empty_value_on_a_new_run_is_not_replaced_by_the_default() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN, "--input", "size=")[0] == 2
+    assert cli_runbook.SEEN["size"] == ""
+
+
+def test_the_same_command_carries_on_and_a_finished_run_does_nothing() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    assert _on(env, "declared", *_GIVEN)[0] == 0
+    assert _on(env, "declared", *_GIVEN)[0] == 0
+    assert _on(env, "declared")[0] == 0
+    assert cli_runbook.ACTS == {"prep": 1, "apply": 1, "cleanup": 1}
+
+
+@pytest.mark.parametrize("book", ["declared", "new_default", "no_default"])
+def test_inputs_left_off_on_a_rerun_keep_the_saved_value(book: str) -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    if book != "declared":
+        _accept(env, book)
+    code, text = _on(env, book)
+    assert code == 0, text
+    assert cli_runbook.SEEN == _SAVED
+    assert cli_runbook.ACTS == {"prep": 1, "apply": 1, "cleanup": 1}
+
+
+@pytest.mark.parametrize("case", ["same code", "accepted change", "finished"])
+@pytest.mark.parametrize(("given", "name"), [
+    ("region=us", "region"), ("size=large", "size"), ("note=x", "note"), ("size=", "size"),
+])
+def test_a_different_value_on_a_rerun_is_refused(
+    case: str, given: str, name: str
+) -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    book = "declared"
+    if case == "accepted change":
+        book = "new_default"  # its default for size is "large"
+        _accept(env, book)
+    if case == "finished":
+        assert _on(env, book)[0] == 0
+    before = env.runs.get("deploy", "7")
+    acts = dict(cli_runbook.ACTS)
+    code, text = _on(env, book, "--input", given)
+    assert code == EXIT_USAGE, text
+    assert f"input(s) {name} differ" in text
+    assert env.runs.get("deploy", "7") == before
+    assert cli_runbook.ACTS == acts
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_an_unknown_input_on_a_rerun_is_refused(finished: bool) -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    if finished:
+        assert _on(env, "declared")[0] == 0
+    before = env.runs.get("deploy", "7")
+    acts = dict(cli_runbook.ACTS)
+    code, text = _on(env, "declared", "--input", "wrong=1")
+    assert code == EXIT_USAGE, text
+    assert "unknown input(s): wrong" in text
+    assert env.runs.get("deploy", "7") == before
+    assert cli_runbook.ACTS == acts
+
+
+@pytest.mark.parametrize("source", ["flags", "file", "within the file"])
+def test_two_values_for_one_input_are_refused(tmp_path: Path, source: str) -> None:
+    env = Env()
+    path = tmp_path / "inputs.json"
+    if source == "flags":
+        argv = [*_GIVEN, "--input", "region=us"]
+    elif source == "file":
+        path.write_text(json.dumps({"region": "us"}))
+        argv = ["--inputs-file", str(path), *_GIVEN]
+    else:
+        path.write_text('{"region": "us", "region": "eu", "owner": "pat"}')
+        argv = ["--inputs-file", str(path)]
+    code, text = _on(env, "declared", *argv)
+    assert code == EXIT_USAGE
+    assert "input(s) region given two different values" in text
+    assert env.runs.get("deploy", "7") is None
+
+
+@pytest.mark.parametrize(("book", "name"), [
+    ("adds_required", "team"), ("removes_one", "owner"), ("renames_one", "owner"),
+])
+def test_a_half_finished_run_cannot_take_on_changed_inputs(book: str, name: str) -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    assert _on(env, book)[0] == 5  # the pin comes first
+    _accept(env, book)
+    before = env.runs.get("deploy", "7")
+    code, text = _on(env, book)
+    assert code == EXIT_USAGE, text
+    assert f"input(s) {name}" in text
+    assert "use a new run id or put the old code back" in text
+    if book == "adds_required":
+        assert _on(env, book, "--input", "team=a")[0] == EXIT_USAGE
+    assert env.runs.get("deploy", "7") == before
+    assert cli_runbook.ACTS == {"prep": 1}
+
+
+def test_an_added_default_is_seen_by_stages_but_not_saved() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN)[0] == 2
+    _approve_declared(env)
+    _accept(env, "adds_defaulted")
+    code, text = _on(env, "adds_defaulted")
+    assert code == 0, text
+    assert cli_runbook.SEEN == {**_SAVED, "tier": "basic", "zone": "1"}
+    run = env.runs.get("deploy", "7")
+    assert run is not None and dict(run.inputs) == _SAVED
+
+
+@pytest.mark.parametrize("with_run", [False, True])
+def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
+    env = Env()
+    extra: list[str] = []
+    if with_run:
+        _on(env, "declared", *_GIVEN)
+        extra = ["--run-id", "7"]
+    calls = env.factory_calls
+    code, text = env.cli("plan", "--runbook", _BOOK + "declared", *extra)
+    assert code == 0
+    assert (
+        "Inputs:\n"
+        "  region (required): Where to deploy.\n"
+        "  owner (required): Who owns it.\n"
+        '  size (required, default "small"): How big.\n'
+        '  colour (optional, default ""): What colour.\n'
+        "  note (optional): Anything else.\n"
+    ) in text
+    if not with_run:
+        assert env.factory_calls == calls == 0
+
+    code, text = env.cli("plan", "--runbook", _BOOK + "declared", "--json", *extra)
+    assert json.loads(text)["inputs"] == [
+        {"name": "region", "description": "Where to deploy.", "required": True,
+         "default": None},
+        {"name": "owner", "description": "Who owns it.", "required": True,
+         "default": None},
+        {"name": "size", "description": "How big.", "required": True,
+         "default": "small"},
+        {"name": "colour", "description": "What colour.", "required": False,
+         "default": ""},
+        {"name": "note", "description": "Anything else.", "required": False,
+         "default": None},
+    ]
+
+
+def test_plan_of_a_runbook_without_inputs_is_unchanged() -> None:
+    env = Env()
+    version = cli_runbook.deploy.version
+    code, text = env.cli("plan", "--runbook", RB)
+    assert code == 0
+    assert text == (
+        "Runbook deploy: 3 stage(s), in order:\n"
+        "  1. prep (reversible)\n"
+        "  2. apply (irreversible, needs approval)\n"
+        "  3. cleanup (reversible)\n"
+        "A run stops before apply until it is approved.\n"
+        f"Runbook version: {version.short}\n"
+    )
+    stages = [
+        {"id": "prep", "reversibility": "reversible", "gated": False},
+        {"id": "apply", "reversibility": "irreversible", "gated": True},
+        {"id": "cleanup", "reversibility": "reversible", "gated": False},
+    ]
+    code, text = env.cli("plan", "--runbook", RB, "--json")
+    assert text == json.dumps({
+        "command": "plan", "runbook_id": "deploy", "outcome": "plan", "exit_code": 0,
+        "stages": stages,
+        "runbook_version": {"current": version.fingerprint, "current_label": None},
+    }, indent=2, sort_keys=True) + "\n"
+
+
+def test_plan_of_a_run_without_inputs_is_unchanged() -> None:
+    env = Env()
+    version = cli_runbook.deploy.version
+    _run(env)
+    code, text = env.cli("plan", "--runbook", RB, "--run-id", "7")
+    assert code == 0
+    assert text == (
+        "Runbook deploy, run 7 on /res/db:\n"
+        "  1. prep (reversible): done\n"
+        "  2. apply (irreversible, needs approval): not started\n"
+        "  3. cleanup (reversible): not started\n"
+    )
+    blank = {"last_error": None, "approved_by": None, "approval_reference": None}
+    code, text = env.cli("plan", "--runbook", RB, "--run-id", "7", "--json")
+    assert text == json.dumps({
+        "command": "plan", "runbook_id": "deploy", "outcome": "plan", "exit_code": 0,
+        "run_id": "7", "stage": "apply",
+        "run": {
+            "runbook_id": "deploy", "run_id": "7", "resource_id": "/res/db",
+            "started_by": "astromech-cli", "state": "waiting-for-approval",
+            "current_stage": "apply", "last_error": None, "inputs": {},
+            "runbook_version": version.fingerprint, "runbook_label": None,
+            "approvals": {}, "updated_at": "2026-07-21T12:00:00+00:00",
+        },
+        "stages": [
+            {"id": "prep", "reversibility": "reversible", "gated": False,
+             "state": "completed", "post_condition": "done", **blank},
+            {"id": "apply", "reversibility": "irreversible", "gated": True,
+             "state": "not-started", "post_condition": None, **blank},
+            {"id": "cleanup", "reversibility": "reversible", "gated": False,
+             "state": "not-started", "post_condition": None, **blank},
+        ],
+        "runbook_version": {
+            "state": "ok", "pinned": version.fingerprint, "pinned_label": None,
+            "current": version.fingerprint, "current_label": None,
+        },
+    }, indent=2, sort_keys=True) + "\n"

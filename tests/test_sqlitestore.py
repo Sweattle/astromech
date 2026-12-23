@@ -414,6 +414,33 @@ def test_hello_runs_to_its_gate_is_approved_finishes_and_audits(folder: Path) ->
     assert json.loads(text)["records"] == trail["records"]
 
 
+def test_refused_inputs_create_no_sqlite_file_or_folder(folder: Path) -> None:
+    code, text = _cli("run", "--runbook", "tests.cli_runbook:declared", "--run-id", "1",
+                      "--resource", "r", "--store", "sqlite")
+    assert code == EXIT_USAGE, text
+    assert "missing required input(s): region, owner" in text
+    assert list(folder.iterdir()) == []
+
+
+def test_hello_runs_to_the_end_on_its_defaults(folder: Path) -> None:
+    run = ("run", "--resource", "demo")
+    assert _on_sqlite(*run)[0] == 2
+    assert _on_sqlite("approve", "--stage", "apply", "--by", "alice")[0] == 0
+    code, text = _on_sqlite(*run)
+    assert code == 0, text
+    target = folder / "hello-world.json"
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "prepared": "yes", "setting": "on", "verified": "yes"}
+
+
+def test_hello_declares_its_two_inputs(folder: Path) -> None:
+    code, text = _cli("plan", "--runbook", HELLO, "--json")
+    assert code == 0, text
+    assert [(i["name"], i["required"], i["default"])
+            for i in json.loads(text)["inputs"]] == [
+        ("path", False, "hello-world.json"), ("value", False, "on")]
+
+
 def test_the_store_and_path_can_come_from_the_environment(folder: Path) -> None:
     environ = {"ASTROMECH_STORE": "sqlite", "ASTROMECH_SQLITE_PATH": "mine/x.db"}
     code, text = _cli("run", "--runbook", RB, "--run-id", "1", "--resource", "r",
