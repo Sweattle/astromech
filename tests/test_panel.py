@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -347,6 +348,12 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
     for path in ("/", "/page.css", "/page.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
+    css = _ask(server, "GET", "/page.css")[1].decode()
+    pictures = set(re.findall(r"url\((parts/[^)]+)\)", css))
+    assert len(pictures) > 20
+    for picture in pictures:
+        status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
+        assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
         for path in ("/about", "/now"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403

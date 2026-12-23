@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-screen="green">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,43 +9,80 @@
 <script src="page.js" defer></script>
 </head>
 <body>
-<header>
-  <h1 id="runbook">Astromech</h1>
-  <span id="run-id"></span>
-  <span id="state" role="status">Connecting</span>
-</header>
-<p id="trouble" role="alert" hidden></p>
-<ol id="stages" aria-label="Stages"></ol>
-<main>
-  <div id="side">
-    <section id="needs-you" aria-labelledby="needs-you-title" hidden>
-      <h2 id="needs-you-title">This needs your OK</h2>
-      <p id="asks"></p>
-      <dl id="what"></dl>
-      <button id="approve" type="button" class="main">Approve</button>
-    </section>
-    <section id="outcome" aria-labelledby="outcome-title" hidden>
-      <h2 id="outcome-title"></h2>
-      <p id="why"></p>
-      <code id="command"></code>
-    </section>
-    <form id="form">
-      <h2>Inputs</h2>
-      <p id="no-list" class="quiet" hidden>This runbook doesn't say what its inputs are. To add one,
-        open the panel with <code>--input name=value</code>.</p>
-      <div id="fields"></div>
-      <button id="start" type="submit" class="main">Run</button>
-    </form>
-    <div id="after">
-      <button id="carry-on" type="button" class="main" hidden>Carry on</button>
-      <button id="new" type="button" hidden>New run</button>
+<div class="wall-light left" aria-hidden="true"></div><div class="wall-light right" aria-hidden="true"></div>
+<div id="console">
+  <header class="plate">
+    <div id="top">
+      <h1 id="runbook">Astromech</h1>
+      <div id="maker" role="img" aria-label="Astromech"></div>
+      <div id="count"><small>Stage</small><span id="count-now">--/--</span></div>
+    </div>
+    <p id="trouble" role="alert" hidden></p>
+    <ol id="stages" aria-label="Stages"></ol>
+  </header>
+
+  <div id="controls" class="plate">
+    <div id="where"><span id="state" role="status">Connecting</span><small id="run-id"></small></div>
+    <button id="new" type="button" class="plain" hidden>New run</button>
+    <div id="port">
+      <div id="windows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <button id="start" type="submit" form="form" class="dial" disabled>Run</button>
+      <button id="carry-on" type="button" class="dial" hidden>Carry on</button>
     </div>
   </div>
-  <section id="log-side" aria-labelledby="log-title">
-    <h2 id="log-title">Log</h2>
-    <div id="streams" role="group" aria-label="Whose lines to show" hidden></div>
-    <div id="log" tabindex="0" aria-labelledby="log-title"></div>
-  </section>
-</main>
+
+  <main class="plate">
+    <div id="circuit">
+      <section id="needs-you" aria-labelledby="needs-you-title" hidden>
+        <h2 id="needs-you-title">This needs your OK</h2>
+        <p id="asks"></p>
+        <dl id="what"></dl>
+      </section>
+      <section id="outcome" aria-labelledby="outcome-title" hidden>
+        <h2 id="outcome-title"></h2>
+        <p id="why"></p>
+        <code id="command"></code>
+      </section>
+      <form id="form">
+        <h2>Inputs</h2>
+        <p id="no-list" class="quiet" hidden>This runbook doesn't say what its inputs are. To add one,
+          open the panel with <code>--input name=value</code>.</p>
+        <div id="fields"></div>
+      </form>
+    </div>
+  </main>
+
+  <div id="side">
+    <div id="monitor">
+      <button id="open-log" type="button" aria-label="Open Scomp Trace full size">
+        <span id="tube"><canvas id="snow" width="150" height="100"></canvas><span id="last-lines" aria-hidden="true"></span></span>
+      </button>
+      <div id="monitor-foot">
+        <span>Scomp Trace</span>
+        <span id="lamps" role="group" aria-label="Screen colour">
+          <button type="button" class="lamp red" data-colour="red" aria-label="Red screen"></button>
+          <button type="button" class="lamp green" data-colour="green" aria-label="Green screen"></button>
+          <button type="button" class="lamp blue" data-colour="blue" aria-label="Blue screen"></button>
+        </span>
+        <span>Click to enlarge</span>
+      </div>
+    </div>
+    <section class="plate" aria-label="Lights">
+      <div id="lights">
+        <div id="red-light" class="hex red"></div>
+        <div id="blue-light" class="hex blue"></div>
+        <button id="approve" type="button" aria-label="Approve" disabled></button>
+        <span>Failed</span><span>Needs you</span><span aria-hidden="true">Approve</span>
+      </div>
+      <p id="lights-say"></p>
+    </section>
+  </div>
+</div>
+
+<dialog id="log-side" aria-labelledby="log-title">
+  <header><h2 id="log-title">Scomp Trace</h2><button id="close-log" type="button" class="plain">Back to the panel</button></header>
+  <div id="streams" role="group" aria-label="Whose lines to show" hidden></div>
+  <div id="log" tabindex="0" role="region" aria-labelledby="log-title"></div>
+</dialog>
 </body>
 </html>
