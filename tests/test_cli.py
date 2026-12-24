@@ -105,6 +105,33 @@ def test_run_stops_at_the_gate_then_approve_and_run_finish_it() -> None:
     assert "apply (irreversible, needs approval): done, approved by alice" in text
 
 
+def test_only_a_run_that_is_going_can_be_paused() -> None:
+    env = Env()
+    pause = ("pause", "--runbook", RB, "--run-id", "7", "--by", "ann")
+    assert env.cli(*pause)[0] == EXIT_USAGE  # no such run
+    _run(env)
+    code, text = env.cli(*pause)
+    assert code == EXIT_USAGE and "nothing to pause" in text
+
+    rb = cli_runbook.deploy.runbook_id
+    env.runs.set_state(rb, "7", fencing_token=9, state=RunState.RUNNING,
+                       current_stage="prep", last_error=None)
+    FencedLock(env.lock_store, env.clock).acquire("/res/db", timedelta(minutes=5))
+    code, text = env.cli(*pause)
+    run = env.runs.get(rb, "7")
+    assert code == 0 and "will pause before its next stage" in text
+    assert run is not None and run.pause_asked_by == "ann"
+    assert env.cli(*pause, "--cancel")[0] == 0
+    run = env.runs.get(rb, "7")
+    assert run is not None and run.pause_asked_by is None
+
+    env.runs.ask_pause(rb, "7", "ann")
+    env.runs.set_state(rb, "7", fencing_token=9, state=RunState.PAUSED,
+                       current_stage="prep", last_error=None)
+    code, text = env.cli("status", "--runbook", RB, "--run-id", "7")
+    assert code == 6 and "ann asked for a pause; run it again to carry on" in text
+
+
 def test_wait_ok_exits_zero_but_still_says_waiting() -> None:
     env = Env()
     code, text = _run(env, "--wait-ok", "--log-format", "azure-devops")
@@ -1265,7 +1292,8 @@ def test_plan_of_a_run_without_inputs_is_unchanged() -> None:
             "started_by": "astromech-cli", "state": "waiting-for-approval",
             "current_stage": "apply", "last_error": None, "inputs": {},
             "runbook_version": version.fingerprint, "runbook_label": None,
-            "approvals": {}, "updated_at": "2026-07-21T12:00:00+00:00",
+            "approvals": {}, "pause_asked_by": None,
+            "updated_at": "2026-07-21T12:00:00+00:00",
         },
         "stages": [
             {"id": "prep", "reversibility": "reversible", "gated": False,

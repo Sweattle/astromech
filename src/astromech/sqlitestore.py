@@ -103,13 +103,15 @@ class SqliteTableBackend:
         self._table = f'"{table}"'
 
     def _connect(self, mode: str) -> sqlite3.Connection:
+        # Look first. After a failed open is too late: another run may have just
+        # made the file, and then a missing file would look like a broken one.
+        if mode == "rw" and not self._path.exists():
+            raise ResourceNotFoundError(f"no SQLite file at {self._path}")
         # The URI form is what lets an open refuse to create the file.
         uri = f"{self._path.as_uri()}?mode={mode}"
         try:
             return sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS)
         except sqlite3.OperationalError as exc:
-            if mode == "rw" and not self._path.exists():
-                raise ResourceNotFoundError(f"no SQLite file at {self._path}") from exc
             raise self._naming_path(exc) from exc
 
     def _naming_path(self, exc: sqlite3.OperationalError) -> sqlite3.OperationalError:
@@ -179,6 +181,21 @@ class SqliteTableBackend:
                 f"SELECT row_key, properties FROM {self._table} "
                 "WHERE partition_key = ?", (partition_key,)).fetchall()
         return [_decode(partition_key, row_key, text) for row_key, text in rows]
+
+    def newest_partitions(self, prefix: str, most: int) -> list[str]:
+        """Up to `most` partition keys that begin with `prefix`, the one written
+        to last first. Only for rows that are never deleted. Empty if there is
+        no such table yet."""
+        try:
+            with self._transaction() as connection:
+                rows = connection.execute(
+                    f"SELECT partition_key FROM {self._table} "
+                    "WHERE substr(partition_key, 1, ?) = ? "
+                    "GROUP BY partition_key ORDER BY MAX(rowid) DESC LIMIT ?",
+                    (len(prefix), prefix, most)).fetchall()
+        except ResourceNotFoundError:
+            return []
+        return [str(row[0]) for row in rows]
 
     def replace_entity(self, entity: dict[str, object], *, etag: str) -> None:
         partition_key, row_key = str(entity["PartitionKey"]), str(entity["RowKey"])

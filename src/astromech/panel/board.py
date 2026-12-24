@@ -1,0 +1,338 @@
+"""What is loaded in the panel: one runbook, or a set of them used in order."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .driver import Driver, Refused
+from .sets import Book, RunbookSet, SetError, Value, list_sets, load_set
+
+OpenBook = Callable[[Book], Driver]
+
+_MOST = 100_000  # characters of a file to show
+_LIT = ("id", "state", "gated", "approved_by")  # what a stage's light shows
+
+
+def _missing(hidden: Mapping[str, Value]) -> str:
+    """What stops a hidden input from having its value, if anything does."""
+    return next((value.note for value in hidden.values() if value.text is None), "")
+
+
+class Board:
+    """The panel's runbooks. Each has a `Driver` of its own, so a run keeps its
+    place while another runbook is showing."""
+
+    def __init__(
+        self, driver: Driver | None = None, *,
+        folder: Path | None = None, open_book: OpenBook | None = None,
+    ) -> None:
+        """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
+        is where the picker looks for sets."""
+        self._drivers: Sequence[Driver] = [driver] if driver is not None else []
+        self._folder = folder
+        self._open_book = open_book
+        self._set: RunbookSet | None = None
+        self._at = 0
+        self._environment: str | None = None
+        self._done: set[str] = set()  # finished runs the panel has moved on from
+        self._page = 0  # changes when the page has to be drawn again
+        self._lock = threading.RLock()
+
+    @property
+    def driver(self) -> Driver:
+        """The runbook that is showing."""
+        if not self._drivers:
+            raise Refused("Pick a runbook set first.")
+        return self._drivers[self._at]
+
+    # -- choosing ------------------------------------------------------- #
+
+    def load(
+        self, path: Path, given: Mapping[str, str] | None = None, resource: str | None = None,
+    ) -> None:
+        """Load a set. If anything is wrong with it, what was loaded stays.
+        `given` and `resource` beat what the set says."""
+        with self._lock:
+            if self._open_book is None:
+                raise Refused("This panel was opened for one runbook.")
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going. Pause it or let it finish first.")
+            try:
+                loaded = load_set(path)
+                drivers = [self._open_book(book) for book in loaded.books]
+            except SetError as error:
+                raise Refused(str(error)) from error
+            unused = dict(given or {})
+            books = []
+            for book, driver in zip(loaded.books, drivers):
+                names = {field["name"] for field in driver.about()["fields"]}
+                mine = {name: value for name, value in (given or {}).items() if name in names}
+                unused = {name: value for name, value in unused.items() if name not in mine}
+                books.append(replace(book, inputs={**book.inputs, **mine},
+                                     resource=resource or book.resource))
+            if unused:
+                raise Refused(f"No runbook in this set has the input(s) {', '.join(unused)}.")
+            self._set, self._drivers = replace(loaded, books=tuple(books)), drivers
+            self._at, self._environment = 0, None
+            self._page += 1
+
+    def pick(self, name: str) -> None:
+        """Load a set from the folder, by its file's name."""
+        if self._folder is None or name not in {one["pick"] for one in self.sets()["things"]}:
+            raise Refused("That set isn't in the folder any more.")
+        self.load(self._folder / name)
+
+    def choose(self, page: int, at: int) -> None:
+        """Show another runbook of the set."""
+        with self._lock:
+            self._check_page(page)
+            if not 0 <= at < len(self._drivers):
+                raise Refused("There is no such runbook in this set.")
+            self._at = at
+            self._page += 1
+
+    def use(self, page: int, environment: str) -> None:
+        """Pick the environment. It can't change while the set has a run."""
+        with self._lock:
+            self._check_page(page)
+            if self._set is None or environment not in self._set.environments:
+                raise Refused("There is no such environment in this set.")
+            if self._locked():
+                raise Refused(f"This set has a run in {self._environment}. "
+                              "Choose New run on each runbook, then pick again.")
+            self._environment = environment
+            self._page += 1
+
+    def start(self, page: int, inputs: Mapping[str, str], resource: str) -> None:
+        """Start a run. An empty box gets its variable's value back."""
+        with self._lock:
+            self._check_page(page)
+            driver = self.driver
+            if self._set is not None:
+                if self._set.environments and self._environment is None:
+                    raise Refused(f"Pick {' or '.join(self._set.environments)} first.")
+                book = self._set.books[self._at]
+                if hidden := sorted(book.hide.intersection(inputs)):
+                    raise Refused(f"The set decides {', '.join(hidden)}.")
+                if needs := _missing(self._hidden()):
+                    raise Refused(f"{needs}.")
+                inputs = {**{name: "" for name in book.inputs}, **inputs,
+                          **{name: book.inputs[name] for name in book.hide if name in book.inputs}}
+                inputs = {name: self._filled(book.inputs.get(name, ""), text)
+                          for name, text in inputs.items()}
+                if book.tick and inputs.get(book.tick["input"]):  # only ever the set's value
+                    ticked = self._value(book.tick["value"])
+                    if ticked.text is None:
+                        raise Refused(f"{ticked.note}.")
+                    inputs[book.tick["input"]] = ticked.text
+                if "resource" in book.hide:
+                    resource = book.resource
+                resource = self._filled(book.resource, resource)
+            driver.start(inputs, resource)
+
+    def _filled(self, template: str, typed: str) -> str:
+        assert self._set is not None
+        if (typed.strip() and typed != template) or "$(" not in template:
+            return typed
+        value = self._value(template)
+        if value.text is None:
+            raise Refused(f"{value.note}, or fill in the box yourself.")
+        return value.text
+
+    def _value(self, template: str) -> Value:
+        assert self._set is not None
+        names = [book.name for book in self._set.books]
+        # Which environment an earlier run was for isn't known, so it can't be used.
+        earlier = not self._set.environments
+        return self._set.value(
+            self._set.books[self._at], template, self._environment,
+            lambda name: self._drivers[names.index(name)].last_finished(earlier=earlier))
+
+    def _hidden(self) -> dict[str, Value]:
+        """What the set decides, so it gets no box."""
+        if self._set is None:
+            return {}
+        book = self._set.books[self._at]
+        texts = {"resource": book.resource, **book.inputs}
+        return {name: self._value(text) for name, text in texts.items() if name in book.hide}
+
+    def _locked(self) -> bool:
+        return any(driver.now()["run_id"] is not None for driver in self._drivers)
+
+    def _check_page(self, page: int) -> None:
+        if page != self._page:
+            raise Refused("The panel has moved on. Look again.")
+
+    # -- what the page shows -------------------------------------------- #
+
+    def about(self) -> dict[str, Any]:
+        """The runbook that is showing, with its boxes filled in."""
+        with self._lock:
+            shown: dict[str, Any] = {
+                "page": self._page, "set": None, "can_pick": self._folder is not None,
+                "runbook": None, "fields": [], "lists_inputs": True, "resource": "",
+                "resource_note": "", "resource_by_variable": False,
+                "resource_hidden": False, "show": None, "tick": None, "user": "",
+                "labels": {},
+            }
+            if not self._drivers:
+                return shown
+            shown |= self.driver.about()
+            if self._set is None:
+                return shown
+            book = self._set.books[self._at]
+            shown["fields"] = [field for field in shown["fields"]
+                               if field["name"] not in {*book.hide, book.tick.get("input")}]
+            for field in shown["fields"]:
+                field |= {"note": "", "by_variable": False}
+                if field["name"] in book.inputs:
+                    value = self._value(book.inputs[field["name"]])
+                    field |= {"value": value.text or "", "note": value.note,
+                              "by_variable": value.by_variable}
+                field["browse"] = field["name"] in book.browse
+            place = self._value(book.resource)
+            return {
+                **shown, "resource": place.text or "", "resource_note": place.note,
+                "resource_by_variable": place.by_variable,
+                "resource_hidden": "resource" in book.hide, "labels": dict(book.labels),
+                "tick": {name: book.tick[name] for name in ("input", "label")}
+                if book.tick else None,
+                "show": {"input": book.show["input"],
+                         "name": book.show.get("part", book.show["input"])} if book.show else None,
+                "set": {
+                    "name": self._set.name, "at": self._at,
+                    "runbooks": [one.name for one in self._set.books],
+                    "environments": list(self._set.environments),
+                },
+            }
+
+    def now(self) -> dict[str, Any]:
+        """Where the runbook that is showing has got to, and the others' stages."""
+        with self._lock:
+            page, environment, at = self._page, self._environment, self._at
+            drivers = self._drivers
+            hidden = self._hidden()
+            label = self._set.books[at].link if self._set else ""
+        needs = _missing(hidden)
+        values = {name: value.text or value.note for name, value in hidden.items()}
+        if not drivers:
+            now: dict[str, Any] = {
+                "run_id": None, "state": "empty", "message": None, "stage": None, "stages": [],
+                "resource": None, "inputs": None, "buttons": [], "command": None,
+                "for_approval": None, "worked": 0, "since": None, "stage_since": None,
+            }
+            every = [now]
+        else:
+            every = [driver.now() for driver in drivers]
+            now = dict(every[at])
+            self._move_on(page, every)
+        if now["run_id"] is not None:
+            needs = ""
+            ran = {**(now["inputs"] or {}), "resource": now["resource"]}
+            values = {name: ran.get(name) or "" for name in values}
+        elif needs:
+            now = {**now, "buttons": []}
+        left = now.pop("left", None)
+        link = {"name": label, "url": left} if label and left else None
+        return {**now, "link": link, "needs": needs, "hidden": values, "page": page,
+                "environment": environment,
+                "locked": any(one["run_id"] is not None for one in every),
+                "boards": [{"state": one["state"], "stage": one["stage"],
+                            "stages": [{key: stage.get(key) for key in _LIT}
+                                       for stage in one["stages"]]} for one in every]}
+
+    def _move_on(self, page: int, every: Sequence[Mapping[str, Any]]) -> None:
+        """When a run finishes, start the next runbook and show it. It only waits
+        for a person if a box is empty or that runbook has a run to deal with."""
+        with self._lock:
+            if page != self._page:
+                return
+            new = [at for at, one in enumerate(every)
+                   if one["state"] == "succeeded" and one["run_id"] not in self._done]
+            self._done.update(every[at]["run_id"] for at in new)
+            if not new or new[-1] + 1 == len(every):
+                return
+            assert self._set is not None
+            if self._set.books[new[-1]].link and every[new[-1]]["left"]:
+                return  # it left something for a person to do
+            after = every[new[-1] + 1]
+            try:
+                if after["state"] == "succeeded":  # from last time round
+                    self._drivers[new[-1] + 1].new(after["run_id"])
+                elif after["run_id"] is not None:
+                    return
+                self._at = new[-1] + 1
+                self._page += 1
+                about = self.about()
+                given = self._set.books[self._at].inputs
+                needed = [box["value"] for box in about["fields"] if box["required"]
+                          or (box["name"] in given and not about["lists_inputs"])]
+                if not about["resource_hidden"]:
+                    needed.append(about["resource"])
+                if all(value.strip() for value in needed):
+                    values = {box["name"]: box["value"] for box in about["fields"]}
+                    self.start(self._page, values, about["resource"])
+            except Refused:
+                pass  # Run is there to press, and says what is wrong
+
+    def lines(self, log_name: str, after: tuple[int, int]) -> dict[str, Any]:
+        if not self._drivers:
+            return {"log": "", "lines": [], "after": (0, 0), "restarted": log_name != ""}
+        return self.driver.lines(log_name, after)
+
+    # -- the picker ----------------------------------------------------- #
+
+    def sets(self) -> dict[str, Any]:
+        """The sets there are to pick from."""
+        if self._folder is None:
+            raise Refused("This panel was opened for one runbook.")
+        if not self._folder.is_dir():
+            raise Refused(f"There is no folder {self._folder}.")
+        return {"folder": str(self._folder), "things": list_sets(self._folder)}
+
+    def shown(self, typed: str) -> dict[str, str]:
+        """The text the set says to show, such as the request a run works from.
+        `typed` is what its box holds. Once there is a run, its own input counts."""
+        with self._lock:
+            book = self._set.books[self._at] if self._set else None
+            if book is None or not book.show:
+                return {"text": ""}
+            name = book.show["input"]
+            now = self.driver.now()
+            if now["run_id"] is not None:
+                place = (now["inputs"] or {}).get(name, "")
+            elif name in book.hide:
+                place = self._value(book.inputs[name]).text or ""
+            else:
+                place = typed
+        path = Path(place.strip())
+        if name in book.browse and path.resolve().parent != book.browse[name].resolve():
+            return {"text": ""}  # the page may not read files from just anywhere
+        try:
+            text: Any = path.read_text(encoding="utf-8-sig", errors="replace")
+            if "part" in book.show:
+                text = json.loads(text)[book.show["part"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            text = ""  # the run itself says what is wrong with the file
+        return {"text": text[:_MOST] if isinstance(text, str) else ""}
+
+    def files(self, name: str) -> dict[str, Any]:
+        """The files an input can be, newest first."""
+        with self._lock:
+            folder = self._set.books[self._at].browse.get(name) if self._set else None
+        if folder is None:
+            raise Refused(f"There are no files to pick for {name}.")
+        try:
+            files = sorted(((path.stat().st_mtime, path) for path in folder.iterdir()
+                            if path.is_file()), reverse=True)
+        except OSError as error:
+            raise Refused(f"{folder} can't be read: {error.strerror}") from error
+        return {"folder": str(folder.resolve()), "things": [
+            {"pick": str(path.resolve()), "name": path.name,
+             "note": f"{datetime.fromtimestamp(when):%d %b %Y, %H:%M}"} for when, path in files]}

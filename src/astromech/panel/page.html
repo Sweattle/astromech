@@ -16,18 +16,29 @@
       <h1 id="runbook">Astromech</h1>
       <div id="maker" role="img" aria-label="Astromech"></div>
       <div id="count"><small>Stage</small><span id="count-now">--/--</span></div>
+      <div id="clock"><small>Time</small><span id="clock-now">00:00</span></div>
     </div>
     <p id="trouble" role="alert" hidden></p>
-    <ol id="stages" aria-label="Stages"></ol>
+    <p id="no-set" class="quiet" hidden>Pick a runbook set to light the board.</p>
+    <div id="boards"></div>
   </header>
 
   <div id="controls" class="plate">
+    <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
     <div id="where"><span id="state" role="status">Connecting</span><small id="run-id"></small></div>
     <button id="new" type="button" class="plain" hidden>New run</button>
+    <div id="pace">
+      <p id="pace-name"></p>
+      <div id="pace-bars" aria-hidden="true"></div>
+      <div id="pace-under" aria-hidden="true"><span></span><span></span></div>
+      <p id="pace-say"></p>
+    </div>
     <div id="port">
       <div id="windows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <button id="start" type="submit" form="form" class="dial" disabled>Run</button>
       <button id="carry-on" type="button" class="dial" hidden>Carry on</button>
+      <button id="pause" type="button" class="dial white" hidden>Pause</button>
+      <button id="keep-going" type="button" class="dial white pressed" hidden>Pausing</button>
     </div>
   </div>
 
@@ -36,25 +47,33 @@
       <section id="needs-you" aria-labelledby="needs-you-title" hidden>
         <h2 id="needs-you-title">This needs your OK</h2>
         <p id="asks"></p>
+        <pre id="read" tabindex="0" aria-label="What you would be approving"></pre>
         <dl id="what"></dl>
       </section>
       <section id="outcome" aria-labelledby="outcome-title" hidden>
         <h2 id="outcome-title"></h2>
         <p id="why"></p>
         <code id="command"></code>
+        <a id="link" class="plain" target="_blank" rel="noopener noreferrer" hidden></a>
+        <code id="link-url" hidden></code>
       </section>
       <form id="form">
-        <h2>Inputs</h2>
+        <div id="form-top"><h2 id="inputs">Inputs</h2><div id="environments" role="group" aria-label="Environment" hidden></div></div>
         <p id="no-list" class="quiet" hidden>This runbook doesn't say what its inputs are. To add one,
           open the panel with <code>--input name=value</code>.</p>
         <div id="fields"></div>
+        <p id="no-boxes" hidden></p>
+        <h2 id="shown-name" hidden></h2>
+        <pre id="shown" tabindex="0" aria-labelledby="shown-name" hidden></pre>
+        <label id="show-hidden" class="tick" hidden><input id="hidden-on" type="checkbox"> Show hidden</label>
+        <dl id="hidden" class="off" tabindex="0" aria-label="Hidden inputs" hidden></dl>
       </form>
     </div>
   </main>
 
   <div id="side">
     <div id="monitor">
-      <button id="open-log" type="button" aria-label="Open Scomp Trace full size">
+      <button id="open-log" type="button" aria-label="Scomp Trace in its own window">
         <span id="tube"><canvas id="snow" width="150" height="100"></canvas><span id="last-lines" aria-hidden="true"></span></span>
       </button>
       <div id="monitor-foot">
@@ -64,7 +83,7 @@
           <button type="button" class="lamp green" data-colour="green" aria-label="Green screen"></button>
           <button type="button" class="lamp blue" data-colour="blue" aria-label="Blue screen"></button>
         </span>
-        <span>Click to enlarge</span>
+        <span id="pop">Click to pop out</span>
       </div>
     </div>
     <section class="plate" aria-label="Lights">
@@ -78,6 +97,14 @@
     </section>
   </div>
 </div>
+
+<dialog id="picker" aria-labelledby="picker-title">
+  <header><h2 id="picker-title"></h2><button id="close-picker" type="button" class="plain">Close</button></header>
+  <p id="picker-folder"></p>
+  <input id="narrow" type="text" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false">
+  <div id="things"></div>
+  <p id="picker-count" role="status"></p>
+</dialog>
 
 <dialog id="log-side" aria-labelledby="log-title">
   <header><h2 id="log-title">Scomp Trace</h2><button id="close-log" type="button" class="plain">Back to the panel</button></header>

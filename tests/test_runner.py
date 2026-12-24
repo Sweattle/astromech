@@ -246,6 +246,35 @@ def test_gate_stops_the_run_until_an_approval_is_recorded() -> None:
     assert "recorded late" in (caught[0].after_state or "")
 
 
+def test_a_pause_waits_for_the_stage_to_finish_and_lasts_until_the_next_run() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["prep"].on_observe = [lambda: env.runs.ask_pause("deploy", "42", "ann")]
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert (first.outcome, first.stage) == (RunOutcome.PAUSED, "apply")
+    assert first.outcome.exit_code == 6 and "ann asked for a pause" in str(first.message)
+    assert world.acts == {"prep": 1}
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.PAUSED
+    assert env.actions()[-1] == "run-paused"
+
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}
+    assert again.run is not None and again.run.pause_asked_by is None
+
+
+def test_a_gate_comes_before_a_pause() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world)
+    handlers["prep"].on_observe = [lambda: env.runs.ask_pause("deploy", "42", "ann")]
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL
+    env.approvals.record(rb.definition, "42", _approve())
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
+
+
 def test_approving_an_ungated_stage_is_refused() -> None:
     env, world = Env(), World()
     rb, _ = _runbook(world)

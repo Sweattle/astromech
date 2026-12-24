@@ -634,16 +634,19 @@ Its limits:
 
 ### The panel
 
-`astromech ui` opens a page in your browser that runs one runbook. To try it with
-the hello sample, from the repository folder:
+`astromech ui` opens a page in your browser that runs a runbook, or a
+[set of them](#runbook-sets). To try it with the hello sample, from the repository
+folder:
 
 ```bash
 astromech ui --runbook samples.cli.hello:runbook
 ```
 
 Fill in the boxes and choose **Run**. The stages and the log follow the run. At a
-gate it stops, shows what you would be approving, and waits for **Approve**. Click
-the monitor to read the whole log. The panel sizes itself to fit the window.
+gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
+and waits for **Approve**. While a stage runs, the middle
+button is **Pause**: the stage finishes, and the run stops before the next one
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -651,9 +654,16 @@ You can fill the boxes in from the command line. That never starts a run:
 astromech ui --runbook samples.cli.hello:runbook --resource demo --input value=off
 ```
 
-The panel runs the same `run` and `approve` commands you would type. Each run is a
+The panel runs the same `run`, `pause` and `approve` commands you would type. Each run is a
 program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
 it with `--run-id`; the id is on the left, under what the run is doing.
+
+**Time** is how long the run has really been working. Waiting for a yes doesn't
+count. The graph on the left compares one stage with its last three runs: the one
+that is going, or the next one. Three green blocks is its usual time, yellow is
+slower, and red is about twice as long or more. Under a second over is never
+called slow. The times come from the audit trail, so with `--audit-store file`
+there are no past runs to compare with.
 
 - **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
   which it uses without being asked. `--store azure` is refused.
@@ -661,8 +671,9 @@ it with `--run-id`; the id is on the left, under what the run is doing.
   can start and approve runs, so keep it to yourself. It changes every time.
 - **Approve records your user name.** As with `astromech approve`, that is a pause,
   not proof of who you are.
-- **If a run needs a look** (its outcome is unknown) or its runbook changed, the
-  panel shows the command to use instead of a button. Check first, then run it.
+- **If a run needs a look** (its outcome is unknown) and the stage can be undone,
+  **Carry on** does that stage again. If it can't be undone, or the runbook
+  changed, the panel shows the command to use instead. Check first, then run it.
 - **A runbook that doesn't declare its [inputs](#inputs)** gets no boxes, except
   for those you give with `--input`.
 - **Each run's log** is in a `panel` folder beside the SQLite file. It holds
@@ -672,9 +683,85 @@ it with `--run-id`; the id is on the left, under what the run is doing.
 | --- | --- |
 | `--resource`, `--input`, `--inputs-file` | Fill in the boxes |
 | `--run-id` | Open a run that has already started |
-| `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker |
+| `--set`, `--sets` | Open a [runbook set](#runbook-sets), or say which folder to pick one from |
+| `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
 | `--port` | The port to use. Default: any free one |
 | `--no-browser` | Print the address without opening it |
+
+### Runbook sets
+
+A set is a JSON file that lists runbooks in the order you use them. To try the
+sample, from the repository folder:
+
+```bash
+astromech ui --sets samples/sets              # pick one on the page
+astromech ui --set samples/sets/hello.json    # open one straight away
+```
+
+With neither, and no `--runbook`, the page picks from a folder called `sets`.
+Loading a set never starts anything.
+
+```json
+{
+  "name": "Cosmos DB failover",
+  "variables": { "Region": "westus" },
+  "required": ["Account"],
+  "environments": {
+    "Test": { "Account": "orders-test" },
+    "Prod": { "Account": "orders-prod" }
+  },
+  "runbooks": [
+    {
+      "name": "Fail over",
+      "runbook": "runbooks.cosmos:failover",
+      "resource": "$(Account)",
+      "inputs": { "account": "$(Account)", "region": "$(Region)" },
+      "browse": { "plan": "../plans" }
+    }
+  ]
+}
+```
+
+| In a set | Meaning |
+| --- | --- |
+| `name` | What the page calls it. Default: the file's name |
+| `variables` | Values for the whole set |
+| `environments` | Values for each environment. You pick one on the page before the first run, and it stays until every run is put away with **New run** |
+| `required` | Variables that every environment must have a value of its own for. If one is missing, the set doesn't load. A whole-set value doesn't count, so Prod can't quietly use Test's |
+| `runbooks` | The runbooks, in order |
+
+| For each runbook | Meaning |
+| --- | --- |
+| `runbook` | `package.module:name`, as for `--runbook` |
+| `name` | What the page calls it |
+| `resource`, `inputs` | What its boxes start with |
+| `variables` | Values for this runbook only |
+| `browse` | Inputs that are files, and the folder each is picked from |
+| `labels` | What to call each box, such as `{ "path": "Settings file" }`. `"resource"` is **Acts on** |
+| `hide` | Inputs that get no box, like `["python"]`, or `"resource"` to hide **Acts on**. **Show hidden** on the page lists them. The set must give each one a value |
+| `show` | An input whose file the page shows, such as `{ "input": "request" }`. For one value in a JSON file, add its name as `"part"`. If the input has a box, it needs a `browse` folder, and only files in there are shown |
+| `tick` | An optional input to show as a tick box: `{ "input": "review", "label": "Review it", "value": "yes" }`. Ticked, the run gets the value; unticked, nothing |
+| `link` | A button for the web address the last stage left, such as `"Open pull request"`. **Needs you** lights up with it, and the next runbook waits |
+| `log_folder` | As `--log-folder` |
+
+`$(Name)` puts a variable's value in `resource` or an input. The closest value
+wins: this runbook, then the environment, then the whole set. What you type in a
+box beats them all. A variable with no value stops the run before it starts. The page says
+"From Prod" under a box that the environment you picked fills in.
+
+`$(Plan.run)` is the id of the run that the set's `Plan` runbook last finished, for
+an input like `state/$(Plan.run).json`. If its newest run hasn't finished, there is
+no value. With environments, only runs started since the panel opened count, so
+Prod can't pick up a run from Test.
+
+Folders are found from where the set's file is.
+
+You can start any runbook. When it finishes, the next one starts by itself, while
+the page is open. It stops for an approval, a failure or an empty box, and it
+leaves a run that still needs you alone. Gate a stage that shouldn't run unasked.
+
+Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's
+inputs as plain text too.
 
 ### Scomp Trace
 
@@ -707,6 +794,35 @@ this computer could, while it is running.
 | `--port` | The port to use. Default: any free one |
 | `--no-browser` | Print the address without opening it |
 
+### Showing what a yes is for
+
+A gated stage can show something to read first, such as a plan or a pull request.
+Give its handler a `for_approval` method that returns the text:
+
+```python
+def for_approval(self, ctx: StageContext) -> str:
+    return Path(ctx.inputs["plan"]).read_text(encoding="utf-8")
+```
+
+`astromech status` prints it while the run waits, and the panel shows it above the
+inputs. The panel takes a yes only for the text you were shown: if the text
+changes, you have to read it again, and if it can't be read, **Approve** stays
+off. `astromech approve` doesn't check this.
+
+### Pausing a run
+
+`astromech pause` asks a run that is going to stop before its next stage:
+
+```bash
+astromech pause --runbook samples.cli.hello:runbook --run-id 42
+```
+
+The stage that is going always finishes, so nothing is left half done. Then the
+run ends `paused` (exit 6), and running the same run id again carries on. If the
+next stage needs a yes, the run stops there and waits for that instead.
+`--cancel` takes it back while the run is still going. `--by` says who asked, and
+goes in the audit trail when the run stops.
+
 ### Exit codes
 
 | Code | Meaning | What to do |
@@ -717,7 +833,7 @@ this computer could, while it is running.
 | 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
-| 6 | Paused: Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to keep waiting |
+| 6 | Paused: someone [asked it to](#pausing-a-run), or Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to carry on |
 | 64 | Bad request: unknown runbook, run or stage, or a missing setting | Read the message and fix the command |
 
 ### Azure DevOps output

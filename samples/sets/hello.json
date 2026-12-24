@@ -1,0 +1,51 @@
+{
+  "name": "Hello, twice",
+  "variables": {
+    "Folder": "."
+  },
+  "required": [
+    "File"
+  ],
+  "environments": {
+    "Test": {
+      "File": "hello-test.json"
+    },
+    "Prod": {
+      "File": "hello-prod.json"
+    }
+  },
+  "runbooks": [
+    {
+      "name": "Turn it on",
+      "runbook": "samples.cli.hello:runbook",
+      "resource": "$(File)",
+      "inputs": {
+        "path": "$(Folder)/$(File)",
+        "value": "on"
+      },
+      "labels": {
+        "path": "Settings file",
+        "value": "Set it to"
+      },
+      "hide": [
+        "resource"
+      ]
+    },
+    {
+      "name": "Turn it off",
+      "runbook": "samples.cli.hello:runbook",
+      "resource": "$(File)",
+      "inputs": {
+        "path": "$(Folder)/$(File)",
+        "value": "off"
+      },
+      "labels": {
+        "path": "Settings file",
+        "value": "Set it to"
+      },
+      "hide": [
+        "resource"
+      ]
+    }
+  ]
+}
