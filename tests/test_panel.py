@@ -496,16 +496,16 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now"):
+        for path in ("/about", "/now", "/picture"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
     assert server.server_address[0] == "127.0.0.1"
 
 
-def test_the_address_under_the_button_opens_in_a_new_tab(server: PanelServer) -> None:
+def test_the_small_monitor_opens_the_page_in_a_new_tab(server: PanelServer) -> None:
     page = _ask(server, "GET", "/")[1].decode()
-    [address] = re.findall(r'<a\s[^>]*id="link-url"[^>]*>', page)
+    [address] = re.findall(r'<a\s[^>]*id="open-page"[^>]*>', page)
     assert 'target="_blank"' in address and 'rel="noopener noreferrer"' in address
 
 

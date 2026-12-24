@@ -741,7 +741,7 @@ Loading a set never starts anything.
 | `hide` | Inputs that get no box, like `["python"]`, or `"resource"` to hide **Acts on**. **Show hidden** on the page lists them. The set must give each one a value |
 | `show` | An input whose file the page shows, such as `{ "input": "request" }`. For one value in a JSON file, add its name as `"part"`. If the input has a box, it needs a `browse` folder, and only files in there are shown |
 | `tick` | An optional input to show as a tick box: `{ "input": "review", "label": "Review it", "value": "yes" }`. Ticked, the run gets the value; unticked, nothing |
-| `link` | A button for the web address the last stage left, such as `"Open pull request"`. **Needs you** lights up with it, and the next runbook waits |
+| `link` | What the web address the last stage left is for, such as `"Open pull request"`. **Needs you** lights up, the small monitor under it shows a picture of the page, and the next runbook waits. Click the monitor to open the page. The picture is taken by the Chrome or Edge on your computer, signed in to nothing, so a private page shows its address or a sign-in page instead |
 | `log_folder` | As `--log-folder` |
 
 `$(Name)` puts a variable's value in `resource` or an input. The closest value
