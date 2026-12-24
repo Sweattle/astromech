@@ -359,6 +359,7 @@ function showOutcome() {
     $("why").textContent = "";
     $("link").textContent = now.link.name;
     $("link").href = $("link-url").textContent = now.link.url;
+    $("link-url").href = now.link.url;
   }
 }
 

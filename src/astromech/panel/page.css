@@ -15,7 +15,7 @@ button:disabled { cursor: default; }
 h1, h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--quiet); overflow-wrap: anywhere; }
 h2 { margin-bottom: 10px; }
 p { margin: 0 0 12px; overflow-wrap: anywhere; }
-code { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
+code, #link-url { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
 .quiet { color: var(--quiet); }
 
 /* The room behind it: pipes, and a light panel each side */
@@ -160,7 +160,7 @@ input {
   background: #050505 padding-box; border: 2px solid #0000; border-image: url(parts/input.webp) 24 fill / 10px / 0 stretch;
 }
 input:disabled { opacity: .7; }
-#link-url { display: block; }
+#link-url { display: block; width: fit-content; color: #7db0ff; text-decoration: underline; }
 #link { display: inline-block; margin: 10px 0 8px; color: inherit; text-decoration: none; }
 .plain { padding: 8px 14px; border: 1px solid var(--edge); border-radius: 6px; background: #2a303a; }
 #new { width: 100%; }

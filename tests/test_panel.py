@@ -503,6 +503,12 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
     assert server.server_address[0] == "127.0.0.1"
 
 
+def test_the_address_under_the_button_opens_in_a_new_tab(server: PanelServer) -> None:
+    page = _ask(server, "GET", "/")[1].decode()
+    [address] = re.findall(r'<a\s[^>]*id="link-url"[^>]*>', page)
+    assert 'target="_blank"' in address and 'rel="noopener noreferrer"' in address
+
+
 def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     port = server.server_port
     press = {"run_id": "7"}
