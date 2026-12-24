@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .driver import Driver, Refused
+from .picture import Pictures
 from .sets import Book, RunbookSet, SetError, Value, list_sets, load_set
 
 OpenBook = Callable[[Book], Driver]
@@ -43,6 +44,7 @@ class Board:
         self._done: set[str] = set()  # finished runs the panel has moved on from
         self._page = 0  # changes when the page has to be drawn again
         self._lock = threading.RLock()
+        self.pictures = Pictures()
 
     @property
     def driver(self) -> Driver:
@@ -239,7 +241,8 @@ class Board:
         elif needs:
             now = {**now, "buttons": []}
         left = now.pop("left", None)
-        link = {"name": label, "url": left} if label and left else None
+        link = ({"name": label, "url": left, "picture": self.pictures.state(left)}
+                if label and left else None)
         return {**now, "link": link, "needs": needs, "hidden": values, "page": page,
                 "environment": environment,
                 "locked": any(one["run_id"] is not None for one in every),

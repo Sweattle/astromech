@@ -57,7 +57,8 @@ class _Handler(LocalPageHandler):
         if address.path in _PAGES:
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
-        elif address.path not in ("/about", "/now", "/sets", "/files", "/shown"):
+        elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
+                                  "/picture"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -66,6 +67,8 @@ class _Handler(LocalPageHandler):
                 self._answer(board.about)
             elif address.path == "/sets":
                 self._answer(board.sets)
+            elif address.path == "/picture":  # only ever the page a run left
+                self._answer(board.pictures.ready)
             elif address.path == "/files":
                 name = asked.get("input", [""])[0]
                 self._answer(lambda: board.files(name))

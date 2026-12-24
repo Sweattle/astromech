@@ -13,7 +13,7 @@ import pytest
 
 import astromech
 from astromech.cli import EXIT_USAGE, main
-from astromech.panel import Board, Driver, Refused, SetError
+from astromech.panel import Board, Driver, Refused, SetError, picture
 from astromech.panel.driver import Commands
 from astromech.panel.sets import list_sets, load_set
 
@@ -52,6 +52,12 @@ SET: dict[str, Any] = {
 }
 
 Open = Callable[..., Board]
+
+
+@pytest.fixture(autouse=True)
+def pretend_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test starts a real browser."""
+    monkeypatch.setattr(picture, "take_picture", lambda address: b"a picture")
 
 
 def _write(folder: Path, file: str = "failover", **changes: Any) -> Path:
@@ -398,9 +404,14 @@ def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     assert board.now()["link"] is None and board.about()["labels"] == {"file": "Request"}
     board.start(_page(board), {"account": "", "file": ""}, "")
     done = _wait(board, "succeeded")
-    assert done["link"] == {"name": "Open pull request", "url": "https://example.com/pull/7"}
+    assert (done["link"]["name"], done["link"]["url"]) == (
+        "Open pull request", "https://example.com/pull/7")
     now = board.now()
     assert (now["run_id"], now["boards"][1]["state"]) == (done["run_id"], "ready")
+    while board.now()["link"]["picture"] == "taking":
+        time.sleep(0.01)
+    shown = board.pictures.ready()
+    assert shown["address"] == done["link"]["url"] and shown["picture"] is not None
 
 
 def open_panel_with_two(open_panel: Open, folder: Path) -> Board:

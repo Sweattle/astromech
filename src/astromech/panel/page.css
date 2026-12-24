@@ -15,7 +15,7 @@ button:disabled { cursor: default; }
 h1, h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--quiet); overflow-wrap: anywhere; }
 h2 { margin-bottom: 10px; }
 p { margin: 0 0 12px; overflow-wrap: anywhere; }
-code, #link-url { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
+code { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
 .quiet { color: var(--quiet); }
 
 /* The room behind it: pipes, and a light panel each side */
@@ -59,10 +59,11 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 .board ol { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .board li {
   width: 128px; min-height: 72px; padding: 7px 9px; display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
-  color: #1a1a18; font-size: 13px; line-height: 1.1; overflow-wrap: anywhere;
-  background: linear-gradient(#0000004a, #0000004a), url(parts/tile-off.webp) center / 100% 100%;
+  color: #0e0d0c; font-size: 13px; line-height: 1.1; overflow-wrap: anywhere;
+  background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%;
 }
 .board li span { font-size: 11px; font-weight: 600; }
+/* A white light that's off until a stage runs, red while it's going, and lit once it's done. */
 .board li.completed { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 9px #f6f3e855; }
 .board li.in-progress, .board li.intended { color: #fff; background: url(parts/tile-active.webp) center / 100% 100%; box-shadow: 0 0 20px #ff2a1acc; }
 .board li.waiting { background: url(parts/tile-waiting.webp) center / 100% 100%; box-shadow: 0 0 18px #1b5cff; }
@@ -160,8 +161,6 @@ input {
   background: #050505 padding-box; border: 2px solid #0000; border-image: url(parts/input.webp) 24 fill / 10px / 0 stretch;
 }
 input:disabled { opacity: .7; }
-#link-url { display: block; width: fit-content; color: #7db0ff; text-decoration: underline; }
-#link { display: inline-block; margin: 10px 0 8px; color: inherit; text-decoration: none; }
 .plain { padding: 8px 14px; border: 1px solid var(--edge); border-radius: 6px; background: #2a303a; }
 #new { width: 100%; }
 
@@ -205,6 +204,20 @@ input:disabled { opacity: .7; }
 #approve { width: 58px; height: 58px; padding: 0; border: 0; background: url(parts/switch-on.webp) center / 100% 100%; }
 #approve:disabled { background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
 #lights-say { min-height: 42px; margin: 8px 0 0; }
+/* The small monitor: the logo, until a run leaves a web page to look at */
+#viewer { width: 288px; margin: 0 auto; text-align: center; font-size: 13px; color: var(--quiet); }
+#open-page { position: relative; display: block; padding: 36px 35px 31px; color: inherit; text-decoration: none; }
+#open-page::after { content: ""; position: absolute; inset: 0; z-index: 3; background: url(parts/page-frame.webp) center / 100% 100%; }
+#page-tube { position: relative; display: block; height: 161px; overflow: hidden;
+  background: radial-gradient(ellipse at center, hsl(var(--hue) 78% 15%), hsl(var(--hue) 85% 3.5%) 80%); box-shadow: 0 0 10px hsl(var(--hue) 100% 58% / .22); }
+#page-tube::after { content: ""; position: absolute; inset: 0; z-index: 2; background: repeating-linear-gradient(#0000 0 2px, #0003 2px 3px); box-shadow: inset 0 0 26px #000a; }
+/* The nameplate, turned inside out and lit in the screen's colour */
+#page-logo { position: absolute; left: 14px; right: 14px; top: 65px; height: 30px; overflow: hidden; isolation: isolate; mix-blend-mode: screen; }
+#page-logo::before { content: ""; position: absolute; inset: 0; background: url(parts/maker-logo.webp) center / 112% 150%; filter: grayscale(1) invert(1) contrast(4); }
+#page-logo::after { content: ""; position: absolute; inset: 0; background: hsl(var(--hue) 100% 72%); mix-blend-mode: multiply; }
+#page-address { position: absolute; inset: 0; display: grid; place-content: center; padding: 12px; font: 12px/1.5 Consolas, monospace; overflow-wrap: anywhere; color: hsl(var(--hue) 100% 78%); }
+#page-picture { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+#page-name { display: block; min-height: 19px; padding-top: 4px; }
 
 /* The whole log */
 dialog { width: min(1100px, 94vw); height: min(760px, 88vh); padding: 0; border: 0; border-radius: 10px; color: #dde2ea; background: var(--dialog); }

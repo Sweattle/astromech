@@ -42,6 +42,7 @@ let chosen = "All";    // whose lines are showing
 const streams = new Map();  // who -> their button
 let stageShown = null;    // the port turns when this changes
 let twist = 0;
+let pictureOf = null;     // the address the small monitor has a picture of
 
 async function ask(path, body) {
   const options = { headers: { "X-Astromech-Key": KEY } };
@@ -312,7 +313,7 @@ function showLights() {
     : waiting ? `${now.stage} needs your OK. Read what it will do, then press Approve.`
     : bad ? "Something went wrong. The middle of the panel says what."
     : now.buttons.includes("keep-going") ? `It will pause when ${now.stage} is done. Press Pausing to keep going.`
-    : now.link ? `${now.link.name}.`
+    : now.link ? ""  // the small monitor says it
     : "Nothing needs you right now.";
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
@@ -353,13 +354,38 @@ function showOutcome() {
     + (again ? ` "${now.stage}" can be undone, so Carry on does it again.` : "");
   $("command").textContent = now.command ?? "";
   $("command").hidden = !now.command;
-  $("link").hidden = $("link-url").hidden = !now.link;
-  if (now.link) {
-    $("outcome-title").textContent = "Needs you";
-    $("why").textContent = "";
-    $("link").textContent = now.link.name;
-    $("link").href = $("link-url").textContent = now.link.url;
-    $("link-url").href = now.link.url;
+}
+
+// The small monitor shows the web page the run left, or the logo.
+function showPage() {
+  const link = now.link;
+  const open = $("open-page");
+  $("page-logo").hidden = Boolean(link);
+  $("page-name").textContent = link?.name ?? "";
+  $("page-address").textContent = link?.url ?? "";
+  if (link) {
+    open.href = link.url;
+    open.setAttribute("aria-label", `${link.name}: ${link.url}`);
+  } else {
+    open.removeAttribute("href");  // so there is nothing to click
+    open.removeAttribute("aria-label");
+  }
+  const pictured = link?.picture === "ready" && pictureOf === link.url;
+  $("page-picture").hidden = !pictured;
+  $("page-address").hidden = !link || pictured;
+  if (link?.picture === "ready" && !pictured) getPicture(link.url);
+}
+
+async function getPicture(url) {
+  try {
+    const { address, picture } = await ask("picture");
+    if (!picture || address !== url) return;
+    $("page-picture").src = picture;
+    await $("page-picture").decode();
+    pictureOf = url;
+    showPage();
+  } catch {
+    // The address stays on the screen, and it still opens the page.
   }
 }
 
@@ -522,6 +548,7 @@ async function look() {
     showLights();
     showApproval();
     showOutcome();
+    showPage();
     showBoxes();
     showButtons();
     if (now.run_id === null) fitAgain();
