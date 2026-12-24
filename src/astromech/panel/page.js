@@ -5,6 +5,7 @@
 const EVERY_MS = 1000;
 const KEY = location.hash.slice(1);
 const STATES = {
+  empty: "Nothing loaded",
   ready: "Ready", running: "Running", waiting: "Needs your OK", succeeded: "Done",
   failed: "Failed", paused: "Paused", stopped: "Stopped", changed: "Runbook changed",
   unknown: "Needs a look",
@@ -22,12 +23,16 @@ const ALL = "All";
 const RUN = "Run";  // Astromech's own output
 const LEVELS = { 2: "warning", 3: "error" };
 
-const $ = (id) => document.getElementById(id);
-const buttons = { start: $("start"), approve: $("approve"), "carry-on": $("carry-on"), new: $("new") };
+let flyout = null;  // the log's own window, while it is open
+const $ = (id) => document.getElementById(id) ?? flyout?.document.getElementById(id);
+const buttons = { start: $("start"), approve: $("approve"), "carry-on": $("carry-on"), pause: $("pause"), "keep-going": $("keep-going"), new: $("new") };
+const MIDDLE = ["start", "carry-on", "pause", "keep-going"];  // these share the middle of the port
 
 let about = null;      // the runbook, its inputs and who you are
 let now = null;        // where the run is
 let boxes = new Map(); // input name -> its box
+let textFor = null;    // what the text on show is for
+let tick = null;       // the runbook's tick box, if its set gives it one
 let resource = null;   // the "acts on" box
 let pressing = false;
 let logName = "";
@@ -62,34 +67,113 @@ function element(name, text, className = "") {
   return made;
 }
 
-function addBox(name, help, value, required) {
-  const label = element("label", name);
+// What an input is called on the page: the set's words for it, or its own name.
+function called(name) {
+  const plain = name === "resource" ? "Acts on" : name.replace(/[-_]+/g, " ");
+  return about.labels[name] ?? plain.charAt(0).toUpperCase() + plain.slice(1);
+}
+
+function addBox(name, help, value, required, note = "") {
+  const label = element("label", called(name));
   const box = document.createElement("input");
   box.value = value;
   box.required = required;
   box.autocomplete = "off";
   box.spellcheck = false;
-  if (help) label.append(element("span", help));
+  // One line: where the value came from, or else what the box is for.
+  if (note) label.append(element("span", note, "note"));
+  else if (help) label.append(element("span", help));
+  box.title = value;  // a long path doesn't fit in the box
+  box.addEventListener("input", () => { box.title = box.value; });
+  box.addEventListener("change", showText);
   label.append(box);
   $("fields").append(label);
   return box;
 }
 
+function addBrowse(name, box) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const browse = element("button", "Browse", "plain");
+  browse.type = "button";
+  browse.setAttribute("aria-label", `Browse for ${called(name)}`);
+  browse.addEventListener("click", (event) => {
+    event.preventDefault();  // it sits in the box's label
+    openPicker(`Pick a file for ${called(name)}`, `files?input=${encodeURIComponent(name)}`,
+      (path) => {
+        box.value = box.title = path;
+        showText();
+      });
+  });
+  box.replaceWith(row);
+  row.append(box, browse);
+}
+
+// Draws what is loaded: the set, its runbooks, and this one's boxes.
 function build() {
-  $("runbook").textContent = about.runbook;
-  document.title = `${about.runbook} - Astromech`;
+  const { set } = about;
+  $("fields").replaceChildren();
+  boxes = new Map();
+  resource = null;
+  $("runbook").textContent = set?.name ?? about.runbook ?? "No set loaded";
+  document.title = `${set?.name ?? about.runbook ?? "Pick a set"} - Astromech`;
   $("no-list").hidden = about.lists_inputs;
-  resource = addBox("Acts on", "What this run works on. Two runs can't work on the same thing at once.",
-    about.resource, true);
+  $("set").hidden = !about.can_pick;
+  $("set").classList.toggle("on", set !== null);
+  $("set-name").textContent = set?.name ?? "Pick a runbook set";
+  $("set-says").textContent = set ? "Press to change" : "Press to choose";
+  $("no-set").hidden = about.runbook !== null;
+  const books = set && set.runbooks.length > 1 ? set.runbooks : [];
+  $("boards").classList.toggle("many", books.length > 0);
+  $("boards").replaceChildren(...(books.length ? books : [null]).map((name, at) => {
+    const board = document.createElement("div");
+    board.className = "board";
+    if (name !== null) {
+      const button = element("button", `${at + 1}. ${name}`);
+      button.type = "button";
+      button.append(element("small", ""));
+      button.setAttribute("aria-pressed", String(at === set.at));
+      board.classList.toggle("chosen", at === set.at);
+      board.addEventListener("click", () => { if (at !== set.at) press("choose", { page: about.page, at }); });
+      board.append(button);
+    }
+    const stages = document.createElement("ol");
+    stages.setAttribute("aria-label", name === null ? "Stages" : `Stages of ${name}`);
+    board.append(stages);
+    return board;
+  }));
+  $("environments").hidden = !set?.environments.length;
+  $("environments").replaceChildren(...(set?.environments ?? []).map((name) => {
+    const button = element("button", "");
+    button.type = "button";
+    button.append(document.createElement("i"), element("span", name));
+    button.addEventListener("click", () => press("environment", { page: about.page, name }));
+    return button;
+  }));
+  if (about.runbook === null) return;
+  if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
+    about.resource, !about.resource_by_variable, about.resource_note);
   for (const field of about.fields) {
-    const usual = field.default ? `Left empty, it uses "${field.default}".` : "";
+    const usual = field.default && !field.by_variable ? `Left empty, it uses "${field.default}".` : "";
     const help = [field.description, usual].filter(Boolean).join(" ");
-    boxes.set(field.name, addBox(field.name, help, field.value, field.required && field.default === null));
+    // A box a variable fills can be left empty: the panel fills it, or says why not.
+    const needed = field.required && field.default === null && !field.by_variable;
+    const box = addBox(field.name, help, field.value, needed, field.note);
+    boxes.set(field.name, box);
+    if (field.browse) addBrowse(field.name, box);
+  }
+  tick = null;
+  if (about.tick) {
+    const label = element("label", ` ${about.tick.label}`, "tick");
+    tick = document.createElement("input");
+    tick.type = "checkbox";
+    label.prepend(tick);
+    $("fields").append(label);
   }
   $("fields").classList.toggle("many", boxes.size > 2);
 }
 
-function stageState(stage) {
+function stageState(stage, now) {
   const state = stage.state ?? "not-started";
   if (stage.id !== now.stage || state === "completed") return state;
   if (now.state === "waiting" || now.state === "failed") return now.state;
@@ -106,16 +190,20 @@ let fitted = LARGEST;
 
 function fit() {
   const root = document.documentElement;
-  root.style.setProperty("--fit", 1);
-  if (NARROW.matches) return;
   const whole = $("console");
+  root.style.setProperty("--fit", 1);
+  whole.style.minHeight = "";
+  if (NARROW.matches) return;
   const across = innerWidth / whole.offsetWidth;
-  const down = (innerHeight - 16) / whole.offsetHeight;
-  // Above its usual size, it leaves room for the lights on the walls.
-  const wide = Math.max(Math.min(across * 0.98, 1), across * 0.84);
+  const usual = whole.offsetHeight;
+  const down = (innerHeight - 16) / usual;
+  // It leaves room for the lights on the walls, unless the window is too narrow.
+  const wide = across * (innerWidth < 1160 ? 0.98 : 0.87);
   // During a run it only gets smaller, so it doesn't jump about.
   fitted = Math.max(SMALLEST, Math.min(fitted, wide, down));
   root.style.setProperty("--fit", fitted);
+  // In a tall window its plates get longer, up to a point, and then it sits in the middle.
+  whole.style.minHeight = `${Math.min((innerHeight - 16) / fitted, usual * 1.3)}px`;
   root.classList.toggle("no-room", innerWidth - whole.offsetWidth * fitted < 150);
 }
 
@@ -124,30 +212,108 @@ function fitAgain() {
   fit();
 }
 
+function showStage(stage, run, small) {
+  const state = stageState(stage, run);
+  const waiting = state === "waiting";
+  const item = element("li", "", state);
+  const says = element("span", waiting ? "Needs your OK" : STAGES[state] ?? state);
+  const asks = stage.gated && !stage.approved_by && !waiting;
+  // A small tile's own light says it hasn't started.
+  if (small && state === "not-started") says.className = "unseen";
+  item.append(element("b", stage.id), says);
+  if (asks) item.append(element("span", "Asks first"));
+  if (stage.approved_by) item.append(element("span", `Approved by ${stage.approved_by}`, small ? "unseen" : ""));
+  return item;
+}
+
 function showStages() {
-  $("stages").replaceChildren(...now.stages.map((stage) => {
-    const state = stageState(stage);
-    const waiting = state === "waiting";
-    const item = element("li", "", state);
-    item.append(element("b", stage.id), element("span", waiting ? "Needs your OK" : STAGES[state] ?? state));
-    if (stage.gated && !stage.approved_by && !waiting) item.append(element("span", "Asks first"));
-    if (stage.approved_by) item.append(element("span", `Approved by ${stage.approved_by}`));
-    return item;
-  }));
+  const every = $("boards").children;
+  const many = every.length > 1;
+  [...every].forEach((board, at) => {
+    const { state: run, stages } = now.boards[at];
+    if (many) board.querySelector("small").textContent = run === "ready" ? "" : STATES[run];
+    const list = board.querySelector("ol");
+    // Side by side there is less room: long runbooks take more than one row.
+    list.dataset.across = !many ? "" : stages.length > 8 ? "7" : stages.length > 4 ? "3" : String(stages.length);
+    list.replaceChildren(...stages.map((stage) => showStage(stage, now.boards[at], many)));
+  });
   const done = now.stages.filter((stage) => stage.state === "completed").length;
-  const two = (number) => String(number).padStart(2, "0");
   const at = now.run_id === null ? 0 : Math.min(done + 1, now.stages.length);
-  $("count-now").textContent = `${two(at)}/${two(now.stages.length)}`;
+  $("boards").hidden = !now.stages.length;
+  $("count-now").textContent = !now.stages.length ? "--/--" : `${two(at)}/${two(now.stages.length)}`;
+}
+
+const two = (number) => String(number).padStart(2, "0");
+
+function short(seconds) {
+  if (seconds < 59.95) return `${seconds < 9.95 ? Number(seconds.toFixed(1)) : Math.round(seconds)}s`;
+  const whole = Math.round(seconds);
+  return whole < 3600 ? `${Math.floor(whole / 60)}m${two(whole % 60)}s`
+    : `${Math.floor(whole / 3600)}h${two(Math.floor(whole / 60) % 60)}m`;
+}
+
+function showClock() {
+  const going = now.since === null ? 0 : Math.max(0, Date.now() - now.since) / 1000;
+  const seconds = Math.floor(now.worked + going);
+  const hours = Math.floor(seconds / 3600);
+  $("clock-now").textContent = `${hours ? `${hours}:` : ""}${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
+}
+
+// How many blocks light up. Three is the usual time and six is twice that. A
+// stage less than a second over isn't slow, or quick stages would always flash red.
+function blocks(seconds, usual) {
+  const lit = Math.floor((seconds / usual) * 3 + 0.3);  // nearly the usual time counts as it
+  return Math.max(1, Math.min(lit, seconds - usual < 1 ? 3 : 6));
+}
+
+// The graph follows the stage that's going, or the next one, or the last.
+function showPace() {
+  $("pace").classList.toggle("dark", !now.stages.length);
+  if (!now.stages.length) {
+    $("pace-bars").replaceChildren(...Array.from({ length: 4 }, () => {
+      const column = document.createElement("div");
+      column.append(...Array.from({ length: 6 }, () => document.createElement("i")));
+      return column;
+    }));
+    for (const id of ["pace-name", "pace-say"]) $(id).textContent = "";
+    for (const under of $("pace-under").children) under.textContent = "";
+    return;
+  }
+  const at = now.stages.findIndex((stage) => stage.state !== "completed" && now.run_id !== null);
+  const stage = now.run_id === null ? now.stages[0] : now.stages.at(at);
+  const live = stage.id === now.stage && now.stage_since !== null;
+  const took = live ? Math.max(0, Date.now() - now.stage_since) / 1000 : stage.seconds;
+  const { past } = stage;
+  const usual = [...past].sort((a, b) => a - b)[Math.floor(past.length / 2)];
+  const columns = [null, null, null, ...past, took].slice(-4);
+  $("pace-bars").replaceChildren(...columns.map((seconds) => {
+    const lit = seconds === null || usual === undefined ? 0 : blocks(seconds, usual);
+    const column = document.createElement("div");
+    for (let block = 6; block > 0; block--) {
+      column.append(element("i", "", block > lit ? "" : block > 5 ? "red" : block > 3 ? "yellow" : "green"));
+    }
+    return column;
+  }));
+  const [before, latest] = $("pace-under").children;
+  before.textContent = !past.length ? "no past runs" : past.length === 1 ? "last run" : `last ${past.length} runs`;
+  latest.textContent = "now";
+  $("pace-name").textContent = stage.id;
+  $("pace-say").textContent = !past.length ? (took === null ? "" : short(took))
+    : took === null ? `Usually ${short(usual)}` : `${short(took)}, usually ${short(usual)}`;
 }
 
 function showLights() {
   const waiting = now.state === "waiting";
   const bad = ["failed", "stopped", "changed", "unknown"].includes(now.state);
   $("red-light").classList.toggle("on", bad);
-  $("blue-light").classList.toggle("on", waiting);
+  $("blue-light").classList.toggle("on", waiting || Boolean(now.link));
   $("port").classList.toggle("going", now.state === "running");
-  $("lights-say").textContent = waiting ? `${now.stage} needs your OK. Read what it will do, then press Approve.`
-    : bad ? "Something went wrong. The middle of the panel says what." : "Nothing needs you right now.";
+  $("lights-say").textContent = waiting && !now.buttons.includes("approve") ? `${now.stage} needs your OK, but you can't give it yet.`
+    : waiting ? `${now.stage} needs your OK. Read what it will do, then press Approve.`
+    : bad ? "Something went wrong. The middle of the panel says what."
+    : now.buttons.includes("keep-going") ? `It will pause when ${now.stage} is done. Press Pausing to keep going.`
+    : now.link ? `${now.link.name}.`
+    : "Nothing needs you right now.";
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
   stageShown = stage;
@@ -164,9 +330,13 @@ function showApproval() {
   $("form").hidden = waiting;  // the question shows the same values
   if (!waiting) return;
   const stage = now.stages.find((one) => one.id === now.stage);
-  $("asks").textContent = `The next stage is "${stage.id}". Approve it and the run carries on.`;
-  const facts = [["Undo", UNDO[stage.reversibility] ?? stage.reversibility], ["Acts on", now.resource],
-    ...Object.entries(now.inputs), ["Approved as", about.user]];
+  const blocked = !now.buttons.includes("approve");
+  $("asks").textContent = blocked ? `The next stage is "${stage.id}", but ${now.message}`
+    : `The next stage is "${stage.id}". ${now.for_approval === null ? "Approve it" : "Read this, then approve it"} and the run carries on.`;
+  $("read").textContent = now.for_approval ?? "";
+  $("read").hidden = now.for_approval === null;
+  const facts = [...(now.environment ? [["Environment", now.environment]] : []), ["Undo", UNDO[stage.reversibility] ?? stage.reversibility], [called("resource"), now.resource],
+    ...Object.entries(now.inputs).map(([name, value]) => [called(name), value]), ["Approved as", about.user]];
   $("what").replaceChildren(...facts.flatMap(([name, value]) => [element("dt", name), element("dd", value)]));
 }
 
@@ -178,26 +348,100 @@ function showOutcome() {
   const shown = now.state === "succeeded" || (now.state in titles && Boolean(now.message));
   $("outcome").hidden = !shown;
   $("outcome-title").textContent = titles[now.state] ?? "";
-  $("why").textContent = now.message ?? "Every stage finished.";
+  const again = now.state === "unknown" && now.buttons.includes("carry-on");
+  $("why").textContent = (now.message ?? "Every stage finished.")
+    + (again ? ` "${now.stage}" can be undone, so Carry on does it again.` : "");
   $("command").textContent = now.command ?? "";
   $("command").hidden = !now.command;
+  $("link").hidden = $("link-url").hidden = !now.link;
+  if (now.link) {
+    $("outcome-title").textContent = "Needs you";
+    $("why").textContent = "";
+    $("link").textContent = now.link.name;
+    $("link").href = $("link-url").textContent = now.link.url;
+  }
 }
 
-function showBoxes() {
-  if (now.inputs) {
-    resource.value = now.resource;
-    for (const [name, box] of boxes) box.value = now.inputs[name] ?? "";
+function showSet() {
+  for (const button of $("environments").children) {
+    button.setAttribute("aria-pressed", String(button.textContent === now.environment));
+    button.disabled = now.locked;
+    button.hidden = now.locked && button.textContent !== now.environment;
   }
+}
+
+// Joins lines a file broke only to keep them short, so they wrap to the box.
+// Short lines, blank lines, lists and indented lines stay as they are.
+function unwrap(text) {
+  return text.replace(/^(\S.{59,}?)[ \t]*\n(?=\S)(?![-*+#>|`]|\d+[.)])/gm, "$1 ");
+}
+
+// The text the set says to show, word for word: the request a run works from.
+async function showText() {
+  if (now.run_id !== null && !now.inputs) return;  // its records are on their way
+  const typed = about.show && boxes.get(about.show.input)?.value || "";
+  const wanted = JSON.stringify([about.page, now.run_id, now.needs, typed]);
+  if (wanted === textFor) return;
+  textFor = wanted;
+  let text = "";
+  try {
+    if (about.show && !now.needs) text = (await ask(`shown?typed=${encodeURIComponent(typed)}`)).text;
+  } catch {
+    if (wanted === textFor) textFor = null;  // the next look tries again
+    return;
+  }
+  if (wanted !== textFor) return;  // something else was picked meanwhile
+  $("shown").textContent = unwrap(text);
+  $("shown").scrollTop = 0;
+  $("shown-name").textContent = about.show ? called(about.show.name) : "";
+  $("shown").hidden = !text;
+  $("shown-name").hidden = !text || boxes.has(about.show.input);  // its box has the name
+  if (now.run_id === null) fitAgain();
+  else fit();
+}
+
+// What the set decides, to look at. It can't be changed here.
+function showHidden() {
+  const all = Object.entries(now.hidden);
+  const list = $("hidden");
+  $("show-hidden").hidden = list.hidden = !all.length;
+  list.classList.toggle("off", !$("hidden-on").checked);
+  const text = JSON.stringify(all);
+  if (list.dataset.text === text) return;
+  list.dataset.text = text;
+  list.replaceChildren(...all.flatMap(([name, value]) =>
+    [element("dt", called(name)), element("dd", value)]));
+}
+
+$("hidden-on").addEventListener("change", showHidden);
+
+function showBoxes() {
+  if (about.runbook === null) return;
+  if (now.inputs) {
+    if (resource) resource.value = resource.title = now.resource;
+    for (const [name, box] of boxes) {
+      if (box.value === (now.inputs[name] ?? "")) continue;
+      box.value = box.title = now.inputs[name] ?? "";
+    }
+  }
+  if (tick && now.inputs) tick.checked = Boolean(now.inputs[about.tick.input]);
   const locked = now.run_id !== null;
-  for (const box of [resource, ...boxes.values()]) box.disabled = locked;
+  const none = resource === null && boxes.size === 0 && !tick && about.lists_inputs;
+  $("inputs").hidden = none;
+  $("form-top").hidden = none && $("environments").hidden;
+  $("no-boxes").hidden = locked || !(now.needs || (none && !about.show));
+  showText();
+  showHidden();
+  $("no-boxes").textContent = now.needs ? `${now.needs}.` : "Nothing to fill in. Press Run.";
+  for (const box of [resource, tick, ...boxes.values()].filter(Boolean)) box.disabled = locked;
+  for (const browse of $("fields").querySelectorAll("button")) browse.disabled = locked;
 }
 
 function showButtons() {
   for (const [name, button] of Object.entries(buttons)) button.disabled = pressing || !now.buttons.includes(name);
   buttons.new.hidden = !now.buttons.includes("new");
-  // Both sit in the middle of the port, so only one of them shows.
-  buttons["carry-on"].hidden = !now.buttons.includes("carry-on");
-  buttons.start.hidden = !buttons["carry-on"].hidden;
+  const shown = MIDDLE.find((name) => now.buttons.includes(name)) ?? "start";
+  for (const name of MIDDLE) buttons[name].hidden = name !== shown;
   buttons.start.textContent = now.state === "running" ? "Running" : "Run";
 }
 
@@ -262,10 +506,18 @@ async function look() {
   showLog(log);
   // Drawing only what changed keeps the keyboard focus and a screen reader's place.
   if (JSON.stringify(news) !== JSON.stringify(now)) {
+    if (about === null || news.page !== about.page) {
+      about = await ask("about");
+      build();
+      fitted = LARGEST;
+    }
     now = news;
+    showSet();
     $("run-id").textContent = now.run_id ?? "";
     $("state").textContent = STATES[now.state];
     showStages();
+    showClock();
+    showPace();
     showLights();
     showApproval();
     showOutcome();
@@ -285,10 +537,6 @@ function lookOnce() {  // one at a time, or a log line could be added twice
 
 async function keepLooking() {
   try {
-    if (about === null) {
-      about = await ask("about");
-      build();
-    }
     await lookOnce();
     if ($("trouble").dataset.from === "looking") trouble(null);
   } catch (error) {
@@ -321,12 +569,106 @@ async function press(path, body) {
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
   const inputs = Object.fromEntries([...boxes].map(([name, box]) => [name, box.value]));
-  press("start", { inputs, resource: resource.value });
+  if (tick) inputs[about.tick.input] = tick.checked ? "yes" : "";
+  press("start", { page: about.page, inputs, resource: resource?.value ?? "" });
 });
-buttons.approve.addEventListener("click", () => press("approve", { run_id: now.run_id, stage: now.stage }));
-buttons["carry-on"].addEventListener("click", () => press("carry-on", { run_id: now.run_id }));
-buttons.new.addEventListener("click", () => press("new", { run_id: now.run_id }));
-$("open-log").addEventListener("click", () => {
+buttons.approve.addEventListener("click", () => press("approve", { run_id: now.run_id, stage: now.stage, read: now.for_approval }));
+for (const name of ["carry-on", "pause", "keep-going", "new"]) {
+  buttons[name].addEventListener("click", () => press(name, { run_id: now.run_id }));
+}
+// One picker for sets and for files. Typing narrows the list down.
+let things = [];
+let picked = () => {};
+
+function showThings() {
+  const words = $("narrow").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = things.filter((one) => words.every((word) => one.name.toLowerCase().includes(word)));
+  $("things").classList.toggle("narrowed", words.length > 0);
+  $("things").replaceChildren(...hits.map((one) => {
+    const button = element("button", one.name);
+    button.type = "button";
+    button.append(element("small", one.note));
+    button.addEventListener("click", () => { $("picker").close(); picked(one.pick); });
+    return button;
+  }));
+  $("things").scrollTop = 0;
+  $("picker-count").textContent = !things.length ? "There is nothing in this folder."
+    : words.length ? `${hits.length} of ${things.length} match` : `${things.length} to pick from`;
+}
+
+async function openPicker(title, path, then) {
+  try {
+    const said = await ask(path);
+    things = said.things;
+    picked = then;
+    $("picker-title").textContent = title;
+    $("picker-folder").textContent = said.folder;
+    $("narrow").value = "";
+    showThings();
+    $("picker").showModal();
+    $("narrow").focus();
+  } catch (error) {
+    trouble(error.answered ? error.message : "The panel isn't answering.");
+    $("trouble").dataset.from = "pressing";
+  }
+}
+
+$("narrow").addEventListener("input", showThings);
+$("close-picker").addEventListener("click", () => $("picker").close());
+$("picker").addEventListener("keydown", (event) => {
+  const all = [...$("things").children];
+  const at = all.indexOf(document.activeElement);
+  if (event.key === "Enter" && event.target === $("narrow")) {
+    event.preventDefault();
+    if ($("narrow").value.trim()) all[0]?.click();
+  } else if (event.key === "ArrowDown" && all.length) {
+    event.preventDefault();
+    all[Math.min(at + 1, all.length - 1)].focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    (all[at - 1] ?? $("narrow")).focus();
+  }
+});
+$("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets",
+  (name) => press("pick", { name })));
+// Puts the log in a small window that stays on top, so it and the panel can both
+// be seen. A browser that can't do that opens it over the panel instead.
+async function flyOut() {
+  const side = $("log-side");
+  flyout = await documentPictureInPicture.requestWindow({ width: 640, height: 720 });
+  for (const sheet of document.querySelectorAll("link[rel=stylesheet]")) {
+    const copy = flyout.document.createElement("link");
+    copy.rel = "stylesheet";
+    copy.href = sheet.href;
+    copy.addEventListener("load", () => { $("log").scrollTop = $("log").scrollHeight; });
+    flyout.document.head.append(copy);
+  }
+  flyout.document.title = "Scomp Trace";
+  flyout.document.body.className = "flyout";
+  flyout.document.body.append(side);
+  side.open = true;
+  $("pop").textContent = "Click to put back";
+  flyout.addEventListener("pagehide", () => {
+    $("pop").textContent = "Click to pop out";
+    side.open = false;
+    document.body.append(side);
+    flyout = null;
+  });
+}
+
+$("open-log").addEventListener("click", async () => {
+  if (flyout) {
+    flyout.close();
+    return;
+  }
+  if ("documentPictureInPicture" in window) {
+    try {
+      await flyOut();
+      return;
+    } catch {
+      flyout = null;  // the browser said no
+    }
+  }
   $("log-side").showModal();
   $("log").scrollTop = $("log").scrollHeight;
 });
@@ -341,6 +683,11 @@ $("lamps").addEventListener("click", (event) => {
 });
 screenColour("green");
 addEventListener("resize", fitAgain);
+setInterval(() => {
+  if (now === null || now.since === null) return;
+  showClock();
+  showPace();
+}, 250);
 
 const pen = $("snow").getContext("2d");
 const snow = pen.createImageData(150, 100);

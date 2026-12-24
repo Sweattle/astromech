@@ -115,7 +115,7 @@ reads that were not listed in `sources`. A finished run is never checked.
 
 One row per run, keyed `runbook_id | run_id`: runbook, resource, inputs, who
 started it, state (`RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`,
-`INDETERMINATE`), current stage, last error. Re-using a `run_id` with a
+`INDETERMINATE`, `PAUSED`), current stage, last error, who asked for a pause. Re-using a `run_id` with a
 different resource or inputs is refused. State writes are fenced by the lease
 token, so a worker that lost its lease cannot overwrite the new holder's status.
 

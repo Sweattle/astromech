@@ -392,7 +392,7 @@ class AzureTableRunStore:
             "version": record.version,
         }
         for name in ("current_stage", "last_error", "created_at", "updated_at",
-                     "runbook_version", "runbook_label"):
+                     "runbook_version", "runbook_label", "pause_asked_by"):
             value = getattr(record, name)
             if value is not None:
                 entity[name] = value
@@ -419,6 +419,7 @@ class AzureTableRunStore:
             updated_at=_opt_datetime(props.get("updated_at")),
             runbook_version=_opt_str(props.get("runbook_version")),
             runbook_label=_opt_str(props.get("runbook_label")),
+            pause_asked_by=_opt_str(props.get("pause_asked_by")),
             runbook_sources=(
                 _str_map(json.loads(_as_str(sources))) if sources is not None else {}
             ),

@@ -55,6 +55,7 @@ class RunState(Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     INDETERMINATE = "indeterminate"  # needs an operator to look before re-running
+    PAUSED = "paused"  # someone asked it to stop between two stages
 
 
 def run_key(runbook_id: str, run_id: str) -> str:
@@ -89,6 +90,8 @@ class RunRecord:
     runbook_version: str | None = None
     runbook_label: str | None = None
     runbook_sources: Mapping[str, str] = field(default_factory=dict)
+    # Who asked for a pause, if anyone has since the run last began going.
+    pause_asked_by: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
@@ -100,6 +103,11 @@ class RunRecord:
     def key(self) -> str:
         """The canonical run key for this record."""
         return run_key(self.runbook_id, self.run_id)
+
+
+def describe_pause(run: RunRecord) -> str:
+    """Why a paused run stopped, and what to do about it."""
+    return f"{run.pause_asked_by} asked for a pause; run it again to carry on"
 
 
 class RunStore(Protocol):
@@ -234,6 +242,20 @@ class RunLog:
             fencing_token=fencing_token,
         )
 
+    def ask_pause(
+        self, runbook_id: str, run_id: str, asked_by: str | None,
+        *, fencing_token: int | None = None,
+    ) -> RunRecord:
+        """Ask a run to stop before its next stage, or take that back (None).
+
+        Anyone may ask, so this needs no lease: the worker looks for it between
+        stages, and a stage that is going always finishes.
+        """
+        return self._write(
+            runbook_id, run_id, lambda r: replace(r, pause_asked_by=asked_by),
+            fencing_token=fencing_token,
+        )
+
     def pin(
         self,
         runbook_id: str,
@@ -272,5 +294,6 @@ __all__ = [
     "RunStore",
     "UnknownRunError",
     "UnknownStageError",
+    "describe_pause",
     "run_key",
 ]

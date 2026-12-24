@@ -18,7 +18,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
-from .driver import Driver, Refused
+from .board import Board
+from .driver import Refused
 
 _HERE = Path(__file__).parent
 _KEY_HEADER = "X-Astromech-Key"
@@ -34,9 +35,9 @@ _PAGES = {
 
 
 class PanelServer(LocalPageServer):
-    def __init__(self, driver: Driver, port: int = 0) -> None:
+    def __init__(self, board: Board, port: int = 0) -> None:
         super().__init__(port, _Handler)
-        self.driver = driver
+        self.board = board
         self.key = secrets.token_urlsafe(32)
 
     @property
@@ -56,21 +57,29 @@ class _Handler(LocalPageHandler):
         if address.path in _PAGES:
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
-        elif address.path not in ("/about", "/now"):
+        elif address.path not in ("/about", "/now", "/sets", "/files", "/shown"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
-            driver = self.server.driver
+            board = self.server.board
+            asked = parse_qs(address.query)
             if address.path == "/about":
-                self._answer(driver.about)
+                self._answer(board.about)
+            elif address.path == "/sets":
+                self._answer(board.sets)
+            elif address.path == "/files":
+                name = asked.get("input", [""])[0]
+                self._answer(lambda: board.files(name))
+            elif address.path == "/shown":
+                typed = asked.get("typed", [""])[0]
+                self._answer(lambda: board.shown(typed))
             else:
-                asked = parse_qs(address.query)
                 log, position = asked.get("log", [""])[0], asked.get("from", ["0,0"])[0]
                 numbers = re.fullmatch(r"([0-9]{1,15}),([0-9]{1,15})", position)
                 if numbers is None:
                     self._say(400, "from must be two whole numbers")
                     return
                 after = int(numbers[1]), int(numbers[2])
-                self._answer(lambda: {**driver.now(), "log": driver.lines(log, after)})
+                self._answer(lambda: {**board.now(), "log": board.lines(log, after)})
 
     def do_POST(self) -> None:
         # Read it even if it will be refused. Hanging up on an unread request
@@ -93,20 +102,33 @@ class _Handler(LocalPageHandler):
         self._answer(press)
 
     def _press(self, path: str, body: dict[str, Any]) -> Callable[[], object] | None:
-        driver = self.server.driver
+        board = self.server.board
         run_id, stage = body.get("run_id"), body.get("stage")
         inputs, resource = body.get("inputs"), body.get("resource")
-        if path == "/start":
-            if (isinstance(resource, str) and isinstance(inputs, dict)
+        page, at, name = body.get("page"), body.get("at"), body.get("name")
+        if path == "/pick" and isinstance(name, str):
+            return lambda: board.pick(name)
+        if type(page) is int:
+            if path == "/choose" and type(at) is int:
+                return lambda: board.choose(page, at)
+            if path == "/environment" and isinstance(name, str):
+                return lambda: board.use(page, name)
+            if (path == "/start" and isinstance(resource, str) and isinstance(inputs, dict)
                     and all(isinstance(value, str) for value in inputs.values())):
-                return lambda: driver.start(inputs, resource)
+                return lambda: board.start(page, inputs, resource)
         elif isinstance(run_id, str):
+            # Asked for at the press: with no runbook showing, it says so.
             if path == "/carry-on":
-                return lambda: driver.carry_on(run_id)
-            if path == "/approve" and isinstance(stage, str):
-                return lambda: driver.approve(run_id, stage)
+                return lambda: board.driver.carry_on(run_id)
+            if path == "/pause":
+                return lambda: board.driver.pause(run_id)
+            if path == "/keep-going":
+                return lambda: board.driver.keep_going(run_id)
+            read = body.get("read")
+            if path == "/approve" and isinstance(stage, str) and isinstance(read, str | None):
+                return lambda: board.driver.approve(run_id, stage, read)
             if path == "/new":
-                return lambda: driver.new(run_id)
+                return lambda: board.driver.new(run_id)
         return None
 
     def _has_key(self) -> bool:
@@ -142,9 +164,9 @@ class _Handler(LocalPageHandler):
         self.send(status, "application/json", json.dumps({"message": message}).encode())
 
 
-def serve(driver: Driver, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
+def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
     """Serve the panel until Ctrl+C."""
-    with PanelServer(driver, port) as server:
+    with PanelServer(board, port) as server:
         say(f"The panel is at {server.private_url}")
         say("Keep that address to yourself: it can start and approve runs. "
             "Ctrl+C closes the panel; a run that is going carries on.")

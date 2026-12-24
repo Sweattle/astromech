@@ -44,12 +44,13 @@ returns one; the current directory is searched first).
 | --- | --- | --- |
 | `plan` | List the stages, their reversibility and gates, and the [inputs](#declared-inputs) the runbook declares (`Inputs: none` if it declares an empty list, no line if it declares nothing). With `--run-id`, also each stage's state and the next stage. Needs no store without `--run-id`. | 0 |
 | `run` | `Runner.run` for `--run-id` on `--resource` with `--input key=value` / `--inputs-file`. Safe to repeat. `--wait-ok` turns 2 into 0. Refuses (64) before doing anything if its identity can write to the approvals table, unless `--allow-self-approval`; never checked against a local emulator. | the outcome's |
-| `status` | Report a run from its run record and ledger. A run marked running with no live lease reports 3 (the worker stopped part way); with a live lease, 4. | the run's |
+| `status` | Report a run from its run record and ledger. At a gate, `for_approval` has what the stage's handler shows (`text`), or why it can't be shown (`problem`). A run marked running with no live lease reports 3 (the worker stopped part way); with a live lease, 4. | the run's |
+| `pause` | Ask a run that is going to stop before its next stage (`RunLog.ask_pause`), as `--by`. The stage that is going finishes; then the run ends `paused` (6) and `run` carries on. A gate that needs an approval comes first. `--cancel` takes it back. Refuses (64) when nothing is running the run. | 0 |
 | `approve` | Record that `--by` (required: the caller says who) approved `--stage`, with `--evidence` (alias `--reference`) pointing at the caller's record. Insert-only: if the stage is already approved, that approval stands (outcome `already-approved`). Does not run anything. `--require-distinct-approver` refuses (64) when every approver named is the run's `started_by`. | 0 |
 | `repin` | Approver escape: accept that the runbook's code changed since the run began, with `--by` and `--reason` (both required). Writes a `Repin` to the approvals table and a `runbook-repin-recorded` audit record; the next `run` moves the pin. Insert-only (outcome `already-repinned`); `not-needed` if nothing changed. 64 for a finished run or a run with no pin. | 0 |
 | `audit` | Print the run's audit trail and `verify_chain` it. Sets output variable `auditHeadHash`. | 0 intact, 1 broken, missing or empty |
 | `reopen` | Operator escape: take the resource's lease and `OperationLedger.reopen` a stuck or failed `--stage`, with `--reason` and `--by`. An irreversible stage also needs `--confirm-irreversible`. Marks the run "needs a look" until it is run again. | 0, or 4 if busy |
-| `ui` | The panel: serve a page on `127.0.0.1` that runs one runbook, until Ctrl+C. It starts `run` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--input` and `--inputs-file` fill in the page and start nothing; `--run-id` opens an existing run. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
+| `ui` | The panel: serve a page on `127.0.0.1` that runs one `--runbook`, or a runbook set (`--set FILE`, or one picked on the page from `--sets FOLDER`), until Ctrl+C. It starts `run`, `pause` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--input` and `--inputs-file` fill in the page and start nothing; `--run-id` opens an existing run. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
 | `scomp` | Scomp Trace: serve a live log as a web page on `127.0.0.1` until Ctrl+C. Takes a log file, or a folder (its newest `.log`). Needs no runbook or store, and only reads. `--port`, `--no-browser`. | 0, or 64 for no such log or a port in use |
 
 `run`, `approve` and `reopen` do nothing and exit 5 (outcome `runbook-changed`)
@@ -60,8 +61,8 @@ Every result with a run carries `runbook_version` (`state`: `ok`, `unpinned`,
 a run prints the runbook's version.
 
 Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look, 4 busy,
-5 runbook changed since the run began, 6 paused (Azure is still working on a
-step; run the same run id again to keep waiting), 64
+5 runbook changed since the run began, 6 paused (someone asked, or Azure is still working on a
+step; run the same run id again to carry on), 64
 bad request (unknown runbook, run or stage; missing settings; a reused run id with
 other inputs; inputs that do not fit what the runbook declares). An unexpected error (sign-in, network) reports 3 with the reason, not
 a traceback.
@@ -250,7 +251,7 @@ read or written when the run starts, nothing is done.
 | `LEASE_LOST` | 3 | This worker lost its lease part way and stopped. The run record is left to the new holder. |
 | `BUSY` | 4 | Another worker holds the resource's lease; nothing was done. |
 | `RUNBOOK_CHANGED` | 5 | The runbook's code is not what the run began with; nothing was done and the run record is untouched. Restore the code, use a new run id, or have an approver `repin`. |
-| `PAUSED` | 6 | Azure is still working on a step and this run waited `operation_wait`. Nothing is wrong: the run stays `RUNNING`, the stage `IN_PROGRESS` with its handle. Re-run the same run id to keep waiting. |
+| `PAUSED` | 6 | Someone asked for a pause: the run is `PAUSED` and stopped before `stage`, which has not started. Or Azure is still working on a step and this run waited `operation_wait`. Nothing is wrong: the run stays `RUNNING`, the stage `IN_PROGRESS` with its handle. Re-run the same run id to keep waiting. |
 
 ### Audit actions the Runner emits
 
@@ -275,9 +276,9 @@ One durable record per run, keyed `runbook_id | run_id`.
 `inputs: Mapping[str, str]`, `current_stage`, `last_error`, `fencing_token` (highest lease token that wrote it), `version` (the row's compare-and-set counter),
 `created_at`, `updated_at`, `runbook_version` (the pinned fingerprint, or None on
 a run from before pins), `runbook_label`, `runbook_sources` (shortened per-file
-hashes, used only to say what changed); `key` property.
+hashes, used only to say what changed), `pause_asked_by`; `key` property.
 
-`RunState`: `RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`, `INDETERMINATE`.
+`RunState`: `RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`, `INDETERMINATE`, `PAUSED`.
 
 ### `RunStore` (Protocol — seam)
 
@@ -294,6 +295,7 @@ Same shape as `LedgerStore`: `get(key)`, `put_if_absent(record) -> bool`,
 | `open(*, runbook_id, run_id, resource_id, inputs, started_by, runbook_version=None, runbook_label=None, runbook_sources=None)` | Create (pinned to `runbook_version`), or return the existing record with the pin it already has. **Raises** `RunMismatchError` on a different resource or inputs. |
 | `pin(runbook_id, run_id, *, fencing_token, runbook_version, runbook_label, runbook_sources)` | Fenced update of the pin only. **Raises** `FenceError`. |
 | `set_state(runbook_id, run_id, *, fencing_token, state, current_stage, last_error)` | Fenced + version-CAS update. **Raises** `FenceError` if a higher token already wrote the run, `UnknownRunError`, `RunConflictError`. |
+| `ask_pause(runbook_id, run_id, asked_by, *, fencing_token=None)` | Ask the run to stop before its next stage; `None` takes it back. Needs no lease. The Runner looks for it before it starts each stage, and clears it when the run next begins. |
 
 `run_key(runbook_id, run_id)` rejects `|` and empty parts.
 

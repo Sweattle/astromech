@@ -14,6 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 from enum import Enum, StrEnum
 from pathlib import Path
+from typing import Any
 
 import pytest
 from azure.core.exceptions import (
@@ -66,6 +67,15 @@ def test_satisfies_both_seams_and_creates_the_folder(tmp_path: Path) -> None:
     table.create_entity(_row(n=1))
     assert audit.query_partition("p") == [_row(n=1)]
     assert audit.query_partition("other") == []
+
+
+def test_the_newest_partitions_are_the_ones_written_to_last(tmp_path: Path) -> None:
+    assert SqliteTableBackend(tmp_path / "none.db", "astromech").newest_partitions("a|", 9) == []
+    backend = _backend(tmp_path / "s.db")
+    for number, key in enumerate(["a|1", "a|2", "ab|1", "A|1", "a|3", "a|1"]):
+        backend.create_entity({"PartitionKey": key, "RowKey": str(number)})
+    assert backend.newest_partitions("a|", 9) == ["a|1", "a|3", "a|2"]
+    assert backend.newest_partitions("a|", 2) == ["a|1", "a|3"]
 
 
 def test_errors_match_the_azure_adapter(tmp_path: Path) -> None:
@@ -661,3 +671,21 @@ def test_sqlite_services_identity_and_storage(
     finally:
         connection.close()
     assert names == {"astromechaudit", "astromechapprovals"}
+
+
+def test_a_file_made_while_it_is_being_opened_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "state.db"
+    connect = sqlite3.connect
+
+    def another_run_makes_it(*args: Any, **options: Any) -> Any:
+        try:
+            return connect(*args, **options)
+        except sqlite3.OperationalError:
+            path.touch()
+            raise
+
+    monkeypatch.setattr(sqlite3, "connect", another_run_makes_it)
+    with pytest.raises(ResourceNotFoundError):
+        SqliteTableBackend(path, "runs").get_entity("a", "b")

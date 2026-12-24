@@ -85,7 +85,7 @@ from .operations import (
     run_operation,
     saved_operation_url,
 )
-from .runs import RunLog, RunRecord, RunState
+from .runs import RunLog, RunRecord, RunState, describe_pause
 from .versioning import (
     RunbookVersion,
     Source,
@@ -304,6 +304,35 @@ def stage_busy(handler: StageHandler, ctx: StageContext) -> bool | None:
 
 
 @runtime_checkable
+class ShowsForApproval(StageHandler, Protocol):
+    """The handler of a gated stage that has something to read before a yes."""
+
+    def for_approval(self, ctx: StageContext) -> str:
+        """The text to show, such as a spec or a pull request. It only reads,
+        and it is asked again every time someone looks. If it raises, there is
+        nothing to show, and the panel doesn't take a yes."""
+        ...
+
+
+def read_for_approval(runbook: Runbook, run: RunRecord, stage: Stage) -> str | None:
+    """What a yes to `stage` is a yes to, or None if its handler doesn't say."""
+    handler = runbook.handler(stage)
+    if not isinstance(handler, ShowsForApproval):
+        return None
+    text = handler.for_approval(StageContext(
+        runbook_id=run.runbook_id, run_id=run.run_id, resource_id=run.resource_id,
+        stage=stage, inputs=_stage_inputs(runbook, run.inputs),
+        fencing_token=run.fencing_token, _guard=_no_lease))
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"stage {stage.value!r} has nothing to show")
+    return text
+
+
+def _no_lease() -> None:
+    raise RuntimeError("for_approval only reads, so it holds no lease")
+
+
+@runtime_checkable
 class PinsSources(Protocol):
     """A handler that runs files of its own (a script), which must be pinned."""
 
@@ -507,6 +536,7 @@ class StageEventKind(Enum):
     SKIPPED = "skipped"      # an earlier run already finished it
     WAITING = "waiting"      # it needs an approval before it can run
     FAILED = "failed"        # it failed, so the run stops here
+    PAUSED = "paused"        # someone asked for a pause, so it did not start
     STOPPED = "stopped"      # the run stopped here with its outcome unknown
 
 
@@ -594,8 +624,9 @@ class RunOutcome(Enum):
     WAITING_FOR_APPROVAL = "waiting-for-approval"
     INDETERMINATE = "indeterminate"
     BUSY = "busy"  # another worker holds the lease; nothing was done
-    # Azure is still working on a step and this run has waited as long as it
-    # may. Nothing is wrong: run the same run id again to keep waiting.
+    # Someone asked for a pause (`RunLog.ask_pause`), or Azure is still working
+    # on a step and this run has waited as long as it may. Nothing is wrong:
+    # run the same run id again to carry on.
     PAUSED = "paused"
     LEASE_LOST = "lease-lost"  # this worker lost the lease part way and stopped
     # The runbook's code is not what the run began with; nothing was done.
@@ -845,6 +876,9 @@ class Runner:
                 state=RunState.RUNNING, current_stage=record.current_stage,
                 last_error=None,
             )
+            if record.pause_asked_by is not None:  # it was for the last time it ran
+                record = self._runs.ask_pause(
+                    record.runbook_id, record.run_id, None, fencing_token=token)
         except FenceError as exc:
             return RunResult(RunOutcome.LEASE_LOST, record, message=str(exc))
         try:
@@ -870,6 +904,8 @@ class Runner:
                 continue
             if stop.outcome is RunOutcome.WAITING_FOR_APPROVAL:
                 progress.tell(StageEventKind.WAITING, stage, stop.message)
+            elif stop.state is RunState.PAUSED:
+                progress.tell(StageEventKind.PAUSED, stage, stop.message)
             elif stop.outcome is RunOutcome.FAILED:
                 progress.tell(StageEventKind.FAILED, stage, stop.message)
             else:
@@ -1013,7 +1049,8 @@ class Runner:
                 f"the run ended {stop.outcome.value} but its audit record could "
                 "not be written", error))
         quiet = (RunOutcome.SUCCEEDED, RunOutcome.WAITING_FOR_APPROVAL)
-        log = _log.info if stop.outcome in quiet else _log.warning
+        log = (_log.info if stop.outcome in quiet or stop.state is RunState.PAUSED
+               else _log.warning)
         where = f" at {stage_id}" if stage_id else ""
         why = f": {stop.message}" if stop.message else ""
         log("run %s: %s%s%s", record.key, stop.outcome.value, where, why)
@@ -1062,6 +1099,10 @@ class Runner:
             return _Stop(RunOutcome.WAITING_FOR_APPROVAL,
                          RunState.WAITING_FOR_APPROVAL,
                          _audit_note(error).strip("; ") or None)
+
+        latest = self._runs.get(rb, run_id)
+        if latest is not None and latest.pause_asked_by is not None:
+            return _Stop(RunOutcome.PAUSED, RunState.PAUSED, describe_pause(latest))
 
         reported: list[StageOutput] = []
         progress.tell(StageEventKind.STARTED, stage)

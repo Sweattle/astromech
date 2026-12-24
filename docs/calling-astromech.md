@@ -97,7 +97,7 @@ The CLI exits with these codes. An Automation job writes the same code as
 | 3 | `indeterminate` (or `lease-lost`) | Fail and page a person. The real system must be checked before anything more runs |
 | 4 | `busy` | Another run holds this resource. Nothing was done. Try again later |
 | 5 | `runbook-changed` | The code changed since the run began. Nothing was done. Put the old code back, or have the approver accept the change (`astromech repin`, `Approve-AstroRepin`) |
-| 6 | `paused` | **Run again with the same run id.** Azure is still working on a step, or an Automation job used up its time. Nothing is wrong, and running again just keeps waiting |
+| 6 | `paused` | **Run again with the same run id.** Azure is still working on a step, or an Automation job used up its time. Nothing is wrong, and running again just keeps waiting. If the result's `run.state` is `paused`, a person asked for the pause: leave it until they want it to carry on |
 | 64 | `bad-request` | Fix the command: an unknown runbook, run or stage, or a missing setting |
 
 Codes 2 and 6 are the two a caller loops on. Every other code ends the
