@@ -992,23 +992,19 @@ def _warn_if_audit_editable(args: argparse.Namespace, out: Output) -> None:
     """Say so when the audit trail goes somewhere it can be edited."""
     if args.audit_store == "blob":
         return
-    advice = ""  # sqlite has no store that refuses changes
     if args.store == "sqlite":
-        where = (f"a table in the SQLite file {args.sqlite_path}"
-                 if args.audit_store != "file" else
-                 f"the local file {args.audit_file}, separate from the SQLite "
-                 f"file {args.sqlite_path}")
+        path = args.audit_file if args.audit_store == "file" else args.sqlite_path
+        message = f"anyone who can change {path} can also change the run's history."
     else:
         where = "a local file" if args.audit_store == "file" else "an Azure Table"
-        advice = (" For a trail nobody can change, use the default "
-                  "--audit-store blob with a retention policy on the container.")
-    out.issue(
-        "warning",
-        f"the audit trail goes to {where} (--audit-store {args.audit_store}), "
-        "where anyone who can write to it, this run's identity included, can "
-        "edit it. The hash chain shows a careless edit, not one that recomputes "
-        f"every hash.{advice}",
-    )
+        message = (
+            f"the audit trail goes to {where} (--audit-store {args.audit_store}), "
+            "where anyone who can write to it, this run's identity included, can "
+            "edit it. The hash chain shows a careless edit, not one that recomputes "
+            "every hash. For a trail nobody can change, use the default "
+            "--audit-store blob with a retention policy on the container."
+        )
+    out.issue("warning", message)
 
 
 def _check_runner_cannot_approve(

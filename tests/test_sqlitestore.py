@@ -389,7 +389,10 @@ def test_hello_runs_to_its_gate_is_approved_finishes_and_audits(folder: Path) ->
     assert code == 2, text
     assert "waiting for approval at stage apply" in text
     assert (folder / ".astromech" / "state.db").is_file()
-    assert "a table in the SQLite file .astromech/state.db" in text
+    assert ("anyone who can change .astromech/state.db can also change the run's "
+            "history.") in text
+    assert "the audit trail goes to" not in text
+    assert "hash chain" not in text
 
     code, text = _on_sqlite("approve", "--stage", "apply", "--by", "alice")
     assert code == 0, text
@@ -480,7 +483,8 @@ def test_a_file_audit_trail_works_and_is_warned_about(folder: Path) -> None:
                       "--audit-file", "trail.jsonl")
     assert code == 2, text
     assert (folder / "trail.jsonl").is_file()
-    assert "trail.jsonl, separate from the SQLite file" in text and "state.db" in text
+    assert ("anyone who can change trail.jsonl can also change the run's "
+            "history.") in text
     assert "--audit-store blob" not in text
 
 
@@ -488,7 +492,8 @@ def test_the_table_warning_does_not_point_at_blob(folder: Path) -> None:
     code, text = _cli("run", "--runbook", RB, "--run-id", "1", "--resource", "r",
                       "--store", "sqlite")
     assert code == 2, text
-    assert "the audit trail goes to a table in the SQLite file" in text
+    assert ("anyone who can change .astromech/state.db can also change the run's "
+            "history.") in text
     assert "blob" not in text
 
 
