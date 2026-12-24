@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from shutil import which
 
@@ -99,11 +100,13 @@ def find_browser() -> str | None:
         # Not by name: Windows would look in the current folder first.
         folders = [os.environ.get(name) for name in
                    ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
-        places = [Path(folder, place) for place in _WINDOWS for folder in folders if folder]
-    elif sys.platform == "darwin":
-        places = [Path(place) for place in _MAC]
-    else:
-        return next((found for name in _LINUX if (found := which(name))), None)
+        return _first(Path(folder, place) for place in _WINDOWS for folder in folders if folder)
+    if sys.platform == "darwin":
+        return _first(Path(place) for place in _MAC)
+    return next((found for name in _LINUX if (found := which(name))), None)
+
+
+def _first(places: Iterable[Path]) -> str | None:
     return next((str(place) for place in places if place.is_file()), None)
 
 
