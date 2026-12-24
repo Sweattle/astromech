@@ -498,6 +498,14 @@ def test_a_file_audit_trail_works_and_is_warned_about(folder: Path) -> None:
     assert "--audit-store blob" not in text
 
 
+def test_a_file_audit_trail_in_a_missing_folder_is_created(folder: Path) -> None:
+    code, text = _on_sqlite("run", "--resource", "r", "--audit-store", "file",
+                            "--audit-file", "logs/deeper/trail.jsonl")
+    assert code == 2, text
+    assert "waiting for approval at stage apply" in text
+    assert (folder / "logs" / "deeper" / "trail.jsonl").is_file()
+
+
 def test_the_table_warning_does_not_point_at_blob(folder: Path) -> None:
     code, text = _cli("run", "--runbook", RB, "--run-id", "1", "--resource", "r",
                       "--store", "sqlite")
