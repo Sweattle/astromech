@@ -120,7 +120,11 @@ def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _read(path: Path) -> dict[str, Any]:
     try:
+        if path.is_dir():
+            raise SetError(f"{path.name or path} is a folder, not a runbook set.")
         raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_once)
+    except FileNotFoundError as error:
+        raise SetError(f"There is no file {path.name}.") from error
     except (OSError, ValueError, RecursionError) as error:
         raise SetError(f"{path.name} can't be read: {error}") from error
     if not isinstance(raw, dict):

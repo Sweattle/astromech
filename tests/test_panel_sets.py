@@ -170,6 +170,30 @@ def test_a_file_that_is_not_a_set_says_so(folder: Path, text: str) -> None:
     assert list_sets(folder) == [{"pick": "bad.json", "name": "bad", "note": "can't be read"}]
 
 
+def test_a_file_that_is_not_there_says_so(open_panel: Open, folder: Path) -> None:
+    path = folder / "nope.json"
+    with pytest.raises(SetError) as raised:
+        load_set(path)
+    message = str(raised.value)
+    assert message == "There is no file nope.json."
+    assert message.count("nope.json") == 1 and "Errno" not in message
+    code, text = _ui(f"--set={path}")
+    assert code == EXIT_USAGE and message in text
+
+
+def test_a_folder_says_it_is_not_a_set(open_panel: Open, folder: Path) -> None:
+    path = folder / "dir"
+    path.mkdir()
+    with pytest.raises(SetError) as raised:
+        load_set(path)
+    message = str(raised.value)
+    assert message == "dir is a folder, not a runbook set."
+    assert message.count("dir") == 1
+    assert "Errno" not in message and "ermission" not in message
+    code, text = _ui(f"--set={path}")
+    assert code == EXIT_USAGE and message in text
+
+
 # Using one
 
 def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: Path) -> None:
