@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Protocol
 
 from .clock import Clock
@@ -492,6 +493,7 @@ class JsonLinesAuditSink(ChainedAuditSink):
             return parse_audit_lines(handle.read())
 
     def _try_write(self, entry: ChainedEntry, head: ChainHead) -> int:
+        Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         with open(self._path, "a", encoding="utf-8") as handle:
             handle.write(entry.line)
         return 0
