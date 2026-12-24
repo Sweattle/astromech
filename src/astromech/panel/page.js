@@ -303,18 +303,13 @@ function showPace() {
     : took === null ? `Usually ${short(usual)}` : `${short(took)}, usually ${short(usual)}`;
 }
 
+const BAD = ["failed", "stopped", "changed", "unknown"];
+
 function showLights() {
   const waiting = now.state === "waiting";
-  const bad = ["failed", "stopped", "changed", "unknown"].includes(now.state);
-  $("red-light").classList.toggle("on", bad);
+  $("red-light").classList.toggle("on", BAD.includes(now.state));
   $("blue-light").classList.toggle("on", waiting || Boolean(now.link));
   $("port").classList.toggle("going", now.state === "running");
-  $("lights-say").textContent = waiting && !now.buttons.includes("approve") ? `${now.stage} needs your OK, but you can't give it yet.`
-    : waiting ? `${now.stage} needs your OK. Read what it will do, then press Approve.`
-    : bad ? "Something went wrong. The middle of the panel says what."
-    : now.buttons.includes("keep-going") ? `It will pause when ${now.stage} is done. Press Pausing to keep going.`
-    : now.link ? ""  // the small monitor says it
-    : "Nothing needs you right now.";
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
   stageShown = stage;
@@ -356,13 +351,28 @@ function showOutcome() {
   $("command").hidden = !now.command;
 }
 
-// The small monitor shows the web page the run left, or the logo.
+// What the small monitor has to say, if anything.
+function screenWords() {
+  const { state, stage, buttons } = now;
+  if (state === "waiting") return `${stage}\n${buttons.includes("approve") ? "needs your OK" : "can't be approved yet"}`;
+  if (buttons.includes("keep-going")) return `Pausing after\n${stage}`;
+  if (state === "failed" && stage) return `${stage}\nfailed`;
+  if (state === "unknown" && stage) return `Check\n${stage}`;
+  return BAD.includes(state) ? "Something went wrong" : "";
+}
+
+// The small monitor says what matters now, or shows the web page the run left,
+// or has the logo.
 function showPage() {
   const link = now.link;
+  const words = screenWords() || (link?.url ?? "");
   const open = $("open-page");
-  $("page-logo").hidden = Boolean(link);
+  const pictured = link?.picture === "ready" && pictureOf === link.url;
+  $("page-logo").hidden = Boolean(words);
+  if ($("page-words").textContent !== words) $("page-words").textContent = words;
+  $("page-words").classList.toggle("address", words === link?.url);
+  $("page-picture").hidden = !pictured || words !== link.url;
   $("page-name").textContent = link?.name ?? "";
-  $("page-address").textContent = link?.url ?? "";
   if (link) {
     open.href = link.url;
     open.setAttribute("aria-label", `${link.name}: ${link.url}`);
@@ -370,9 +380,6 @@ function showPage() {
     open.removeAttribute("href");  // so there is nothing to click
     open.removeAttribute("aria-label");
   }
-  const pictured = link?.picture === "ready" && pictureOf === link.url;
-  $("page-picture").hidden = !pictured;
-  $("page-address").hidden = !link || pictured;
   if (link?.picture === "ready" && !pictured) getPicture(link.url);
 }
 

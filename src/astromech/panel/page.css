@@ -203,9 +203,8 @@ input:disabled { opacity: .7; }
 .hex.blue.on { background-image: url(parts/hex-blue-on.webp); filter: drop-shadow(0 0 11px #3a52ffdd); }
 #approve { width: 58px; height: 58px; padding: 0; border: 0; background: url(parts/switch-on.webp) center / 100% 100%; }
 #approve:disabled { background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
-#lights-say { min-height: 42px; margin: 8px 0 0; }
-/* The small monitor: the logo, until a run leaves a web page to look at */
-#viewer { width: 288px; margin: 0 auto; text-align: center; font-size: 13px; color: var(--quiet); }
+/* The small monitor: the logo, until there is something to say or a web page to look at */
+#viewer { width: 288px; margin: 16px auto 0; text-align: center; font-size: 13px; color: var(--quiet); }
 #open-page { position: relative; display: block; padding: 36px 35px 31px; color: inherit; text-decoration: none; }
 #open-page::after { content: ""; position: absolute; inset: 0; z-index: 3; background: url(parts/page-frame.webp) center / 100% 100%; }
 #page-tube { position: relative; display: block; height: 161px; overflow: hidden;
@@ -215,7 +214,8 @@ input:disabled { opacity: .7; }
 #page-logo { position: absolute; left: 14px; right: 14px; top: 65px; height: 30px; overflow: hidden; isolation: isolate; mix-blend-mode: screen; }
 #page-logo::before { content: ""; position: absolute; inset: 0; background: url(parts/maker-logo.webp) center / 112% 150%; filter: grayscale(1) invert(1) contrast(4); }
 #page-logo::after { content: ""; position: absolute; inset: 0; background: hsl(var(--hue) 100% 72%); mix-blend-mode: multiply; }
-#page-address { position: absolute; inset: 0; display: grid; place-content: center; padding: 12px; font: 12px/1.5 Consolas, monospace; overflow-wrap: anywhere; color: hsl(var(--hue) 100% 78%); }
+#page-words { position: absolute; inset: 0; display: grid; place-content: center; padding: 14px; font: 17px/1.45 Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; color: hsl(var(--hue) 100% 78%); text-shadow: 0 0 6px hsl(var(--hue) 95% 55%); }
+#page-words.address { font-size: 12px; }
 #page-picture { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 #page-name { display: block; min-height: 19px; padding-top: 4px; }
 
