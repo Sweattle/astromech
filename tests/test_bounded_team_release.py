@@ -153,19 +153,19 @@ def test_nothing_is_public_until_the_owner_approves(waiting: ReleaseRun) -> None
 
     assert waiting.approve() == DONE
     assert waiting.run() == DONE, waiting.printed
-    # What was pushed is one commit on main, holding exactly the reviewed code.
+    # What was pushed is one commit on develop, holding exactly the reviewed code.
     head = waiting.pushed
     assert git(waiting.server, "rev-parse", f"{head}^") == git(waiting.work, "rev-parse", "HEAD")
     assert git(waiting.server, "rev-parse", f"{head}^{{tree}}") == (
         waiting.built.attempts[-1].tree)
     command = json.loads((waiting.github / "command").read_text())
-    assert command[2:] == ["--head", BRANCH, "--base", "main", "--title", "Set x to 2",
+    assert command[2:] == ["--head", BRANCH, "--base", "develop", "--title", "Set x to 2",
                            "--body-file", "-"]
     # What was sent is what the owner read.
     body = (waiting.github / "body").read_text(encoding="utf-8")
     assert waiting.text.read_text(encoding="utf-8") == f"# Set x to 2\n\n{body}"
     assert waiting.run() == DONE  # asking again opens nothing new
-    assert git(waiting.server, "rev-parse", "main") != head  # and nothing is merged
+    assert git(waiting.server, "rev-parse", "develop") != head  # and nothing is merged
 
 
 def test_the_pull_request_keeps_ai_words_in_code_blocks(waiting: ReleaseRun) -> None:
@@ -296,8 +296,8 @@ def test_a_pull_request_that_is_already_open_is_not_opened_twice(waiting: Releas
 def test_a_branch_used_for_something_else_is_left_alone(waiting: ReleaseRun, how: str) -> None:
     before = ""
     if how == "branch":
-        before = git(waiting.server, "rev-parse", "main")
-        git(waiting.server, "branch", BRANCH, "main")
+        before = git(waiting.server, "rev-parse", "develop")
+        git(waiting.server, "branch", BRANCH, "develop")
     else:
         saved = json.loads((waiting.state / "release-1.release.json").read_bytes())
         (waiting.github / "opened.json").write_text(json.dumps(
@@ -308,11 +308,11 @@ def test_a_branch_used_for_something_else_is_left_alone(waiting: ReleaseRun, how
     assert waiting.pushed == before
 
 
-def test_main_moving_on_is_only_a_warning(waiting: ReleaseRun) -> None:
+def test_develop_moving_on_is_only_a_warning(waiting: ReleaseRun) -> None:
     commit(waiting.server, "something new")
     waiting.approve()
     assert waiting.run() == DONE, waiting.printed
-    assert "main has moved since" in (
+    assert "develop has moved since" in (
         waiting.state / "release-1.log").read_text(encoding="utf-8")
 
 

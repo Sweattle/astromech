@@ -34,6 +34,9 @@ ATTEMPTS = 3
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
 
+# The branch work starts from, and the one its pull request goes into.
+WORK_BRANCH = "develop"
+
 # How the work is tested: what to give Python, once for each check.
 CHECKS = (("-m", "pytest", "-q"), ("-m", "mypy"))
 # How long all the checks together may take, each time they are run.
@@ -53,7 +56,7 @@ def terms(run_id: str) -> dict[str, Any]:
         "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
                    "check_minutes": CHECK_MINUTES,
                    "most_minutes": minutes, "most_dollars": dollars},
-        "publish": {"branch": f"bounded-team/{run_id}", "into": "main"},
+        "publish": {"branch": f"bounded-team/{run_id}", "into": WORK_BRANCH},
     }
 
 

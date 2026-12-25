@@ -16,6 +16,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .agent import clean_environment
+from .roles import WORK_BRANCH
 from .runlog import Level, RunLog, Speaker
 
 # Where this code is running from.
@@ -127,7 +128,7 @@ def on_server(work: Path, branch: str) -> str:
 
 
 def git_problems(work: Path) -> list[str]:
-    """What stops the work copy from being a clean copy of main."""
+    """What stops the work copy from being a clean copy of the branch work starts from."""
     if not (work / ".git").exists():
         return [f"{work} is not a Git copy: check the work input"]
 
@@ -136,10 +137,10 @@ def git_problems(work: Path) -> list[str]:
         problems.append("the work copy has changes that aren't committed: "
                         "commit them or put them aside")
     head = head_commit(work)
-    main = _run(["git", "rev-parse", "--verify", "origin/main"], work)
-    if not head or head != main:
-        problems.append("the work copy is not at the latest main it has downloaded: "
-                        "switch it to origin/main")
+    latest = _run(["git", "rev-parse", "--verify", f"origin/{WORK_BRANCH}"], work)
+    if not head or head != latest:
+        problems.append(f"the work copy is not at the latest {WORK_BRANCH} it has downloaded: "
+                        f"switch it to origin/{WORK_BRANCH}")
     if not _run(["git", "config", "--local", "user.email"], work):
         problems.append("the work copy has no Git identity of its own, so commits "
                         "would use this computer's default: set user.name and "

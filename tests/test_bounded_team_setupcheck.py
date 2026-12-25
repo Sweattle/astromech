@@ -54,9 +54,9 @@ def test_uncommitted_changes_are_refused(work: Path, tmp_path: Path) -> None:
         _check(work, tmp_path / "state")
 
 
-def test_a_work_copy_that_is_not_at_main_is_refused(work: Path, tmp_path: Path) -> None:
+def test_a_work_copy_that_is_not_at_develop_is_refused(work: Path, tmp_path: Path) -> None:
     commit(work, "something else")
-    with pytest.raises(PreIssuanceFailure, match="not at the latest main"):
+    with pytest.raises(PreIssuanceFailure, match="not at the latest develop"):
         _check(work, tmp_path / "state")
 
 

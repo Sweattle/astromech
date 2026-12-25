@@ -110,9 +110,9 @@ class Start(JobStage):
         build = Build(ctx)
         problems = [*folder_problems(build.work, build.state),
                     *git_problems(build.work), *claude_problems(self._claude)]
-        commit = build.contract["commit"]
-        if head_commit(build.work) != commit or on_server(build.work, "main") != commit:
-            problems.append("main has moved since the contract was written: plan it again")
+        commit, into = build.contract["commit"], build.contract["publish"]["into"]
+        if head_commit(build.work) != commit or on_server(build.work, into) != commit:
+            problems.append(f"{into} has moved since the contract was written: plan it again")
         if build.contract["limits"]["attempts"] != ATTEMPTS:
             problems.append(f"the contract does not allow exactly {ATTEMPTS} attempts")
         for name, path in (("contract", build.contract_path), ("python", build.python)):

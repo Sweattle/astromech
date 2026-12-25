@@ -364,7 +364,7 @@ def test_tests_that_hang_are_stopped(run: BuildRun) -> None:
 
 @pytest.mark.parametrize(("spoil", "problem"), [
     ("fingerprint", "not the contract with that fingerprint"),
-    ("main moved", "main has moved"),
+    ("develop moved", "develop has moved"),
     ("ignored file", "files that Git ignores"),
     ("broken before", "the checks fail before any change"),
     ("python inside", "python input is inside the work copy"),
@@ -372,7 +372,7 @@ def test_tests_that_hang_are_stopped(run: BuildRun) -> None:
 def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
     if spoil == "fingerprint":
         run.inputs["fingerprint"] = "0" * 64
-    elif spoil == "main moved":
+    elif spoil == "develop moved":
         commit(run.work.parent / "original", "something new")
     elif spoil == "ignored file":
         (run.work / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")

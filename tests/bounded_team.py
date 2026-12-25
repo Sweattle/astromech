@@ -58,6 +58,9 @@ def make_work_copy(folder: Path) -> Path:
     git(original, "init", "-q", "-b", "main")
     git(original, "add", ".")
     commit(original, "first")
+    # Work happens on develop. main is behind it, so using main by mistake shows.
+    git(original, "switch", "-q", "-c", "develop")
+    commit(original, "second")
     git(folder, "clone", "-q", str(original), "work")
     (folder / "job.txt").write_text("Fix the bug.\nLeave the rest alone.\n",
                                     encoding="utf-8")

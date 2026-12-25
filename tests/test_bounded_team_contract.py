@@ -79,7 +79,7 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
     assert bench.outputs[0].digests == (fingerprint,)
 
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
-    assert saved["publish"] == {"branch": "bounded-team/plan-1", "into": "main"}
+    assert saved["publish"] == {"branch": "bounded-team/plan-1", "into": "develop"}
     for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py (change)\n",
                  "- tests/test_new.py (new file)\n",
                  "- Tidy the names", fingerprint,
@@ -180,7 +180,7 @@ def test_changes_to_the_work_copy_are_caught(bench: Bench) -> None:
 
 def test_the_work_copy_is_checked_again_first(bench: Bench) -> None:
     commit(bench.work, "something else")
-    with pytest.raises(PreIssuanceFailure, match="not at the latest main"):
+    with pytest.raises(PreIssuanceFailure, match="not at the latest develop"):
         bench.run()
     assert bench.claude.prompts == []
 
