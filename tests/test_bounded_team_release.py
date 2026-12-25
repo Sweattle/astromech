@@ -334,8 +334,7 @@ NUMBERED = [{"id": number, **item} for number, item in enumerate(CHECKLIST, star
     {"items": [MET[0], {**MET[1], "line": 99}]}, {"items": [MET[0], {**MET[1], "file": "no.py"}]},
     {"items": [MET[0], {**MET[1], "met": "yes"}]},
     {"not_checked": [{"what": "Azure", "matters": "no"}]},
-    {"title": " "}, {"title": "x" * 71}, {"title": "Fixes #12"}, {"title": "Hi @someone"},
-    {"title": "x [skip ci]"}, {"notes": "abc"}, {"notes": None},
+    {"title": " "}, {"title": "#"}, {"title": None}, {"notes": "abc"}, {"notes": None},
 ])
 def test_a_verdict_that_does_not_add_up_is_refused(
     small_repo: Path, change: dict[str, Any],
@@ -343,6 +342,18 @@ def test_a_verdict_that_does_not_add_up_is_refused(
     assert check_verdict(READY, NUMBERED, small_repo, "HEAD")["verdict"] == "RELEASE"
     with pytest.raises(BadAnswer):
         check_verdict({**READY, **change}, NUMBERED, small_repo, "HEAD")
+
+
+@pytest.mark.parametrize(("title", "fitted"), [
+    ("Fixes #12 for @someone [skip ci]", "Fixes 12 for someone skip ci"),
+    ("word " * 14, "word " * 13 + "word"), ("word " * 15, "word " * 13 + "word"),
+    ("a" * 68 + ", and more", "a" * 68), ("x" * 71, "x" * 70),
+])
+def test_a_poor_title_is_put_right_and_not_asked_for_again(
+    small_repo: Path, title: str, fitted: str,
+) -> None:
+    assert check_verdict({**READY, "title": title}, NUMBERED, small_repo, "HEAD")[
+        "title"] == fitted
 
 
 @pytest.mark.parametrize("items", [
