@@ -84,7 +84,6 @@ class CheckSetup:
         state = path_parameter(ctx.parameters, "state")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
         log = open_log(ctx)
-        log.write(Speaker.ASTROMECH, "Checking the setup")
 
         problems = [
             *_job_problems(ctx.parameters),
@@ -99,7 +98,6 @@ class CheckSetup:
             raise PreIssuanceFailure("setup is not ready: " + "; ".join(problems))
 
         commit = head_commit(work)
-        log.write(Speaker.ASTROMECH, f"Setup is ready. The work copy is at {commit[:7]}")
         ctx.record_output(StageOutput(text=f"work copy at {commit}"))
 
 

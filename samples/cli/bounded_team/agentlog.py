@@ -9,8 +9,11 @@ the log shows:
       - best = 0
       + best = xs[0]
 
+The log is for the owner, so it shows what an agent changes and why, and what goes
+wrong. Reading and searching are left out, and so is what it says about them.
+
 An agent's private thinking is never sent to us, only what it says out loud.
-So `EXPLAIN` goes in every agent's prompt, to make it say why.
+So `EXPLAIN` goes in the prompt of an agent that makes changes, to make it say why.
 """
 
 from __future__ import annotations
@@ -23,13 +26,12 @@ from typing import Any
 from .runlog import Level, RunLog, Speaker
 
 EXPLAIN = (
-    "Before each action, say in one plain sentence what you are about to do and why. "
-    "When you have finished, say what you did."
+    "Before each change to a file, say in one plain sentence what you are about to "
+    "change and why. Say nothing about reading or searching."
 )
 
-# How an agent hands in its answer. It isn't work, so it isn't logged here:
-# the stage that asked for the answer reads it and logs the verdict.
-_ANSWER_TOOL = "StructuredOutput"
+# The actions worth showing: the ones that change a file.
+_CHANGES = ("Edit", "Write")
 
 
 class AgentLog:
@@ -39,6 +41,7 @@ class AgentLog:
         self._log = log
         self._speaker = speaker
         self._folder = folder  # where the agent works; file names are shown from here
+        self._said = ""  # shown only if a change comes next
 
     def add(self, line: str) -> None:
         """Log one line of the agent's output. Lines with nothing to show are skipped."""
@@ -59,9 +62,11 @@ class AgentLog:
         if kind == "assistant":
             for block in event["message"]["content"]:
                 if block["type"] == "text":
-                    self._write("SAYS: " + block["text"].strip())
-                elif block["type"] == "tool_use" and block["name"] != _ANSWER_TOOL:
-                    self._add_action(block["name"], block["input"])
+                    self._said = block["text"].strip()
+                elif block["type"] == "tool_use":
+                    if block["name"] in _CHANGES:
+                        self._add_change(block["name"], block["input"])
+                    self._said = ""
         elif kind == "user":
             # What came back from an action. Only a failure is worth a line.
             for block in event["message"]["content"]:
@@ -71,13 +76,13 @@ class AgentLog:
             reason = event.get("result") or event.get("errors") or event.get("subtype")
             self._write(f"STOPPED: {reason}", Level.ERROR)
 
-    def _add_action(self, tool: str, details: dict[str, Any]) -> None:
-        # Edit and Read name a file; Grep and Glob have a pattern to look for.
-        target = details.get("pattern") or self._short_name(details.get("file_path", ""))
-        self._write(f"{tool.upper()}: {target}")
+    def _add_change(self, tool: str, details: dict[str, Any]) -> None:
+        if self._said:
+            self._write(f"SAYS: {self._said}")
+        self._write(f"{tool.upper()}: {self._short_name(details['file_path'])}")
         if tool == "Edit":
             self._write(_changes(details["old_string"], details["new_string"]))
-        elif tool == "Write":
+        else:
             self._write(_changes("", details["content"]))
 
     def _short_name(self, file_path: str) -> str:

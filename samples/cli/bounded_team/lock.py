@@ -43,7 +43,7 @@ class LockContract:
 
         ctx.ensure_lease()  # still our run? Then it is safe to write.
         write_whole(_file(ctx, "locked.json"), data)
-        log.write(Speaker.ASTROMECH, f"Approved and locked. Fingerprint: {fingerprint}")
+        log.write(Speaker.ASTROMECH, "You approved the spec")
         ctx.record_output(StageOutput(digests=(fingerprint,), text="contract locked"))
 
 

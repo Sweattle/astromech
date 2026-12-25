@@ -85,8 +85,9 @@ class Build(Job):
         attempt.verdicts.append(Verdict(
             by.value, not findings, attempt.tree, tuple(findings), tuple(notes)))
         self.save()
-        self.say("REJECT" if findings else "PASS",
-                 Level.ERROR if findings else Level.INFO, by)
+        if findings or by is not Speaker.ASTROMECH:
+            self.say("REJECT" if findings else "PASS",
+                     Level.ERROR if findings else Level.INFO, by)
         for finding in findings:
             self.say(finding, Level.ERROR, by)
         for note in notes:
@@ -131,7 +132,6 @@ class Start(JobStage):
 
         build.save()
         begin_work(build.work, commit)
-        build.say("Ready")
 
 
 class Code(JobStage):
@@ -252,8 +252,7 @@ class Accept(JobStage):
                           f"one because: {'; '.join(findings)}")
         build.get_back(last.tree)
         build.same_code(last)
-        build.say(f"Accepted on attempt {len(build.record.attempts)}. "
-                  f"The code's fingerprint: {last.tree}")
+        build.say(f"Accepted on attempt {len(build.record.attempts)}")
         ctx.record_output(StageOutput(
             digests=(last.tree, build.fingerprint),
             text=f"accepted on attempt {len(build.record.attempts)}"))

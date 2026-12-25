@@ -90,12 +90,13 @@ def ask(
         "--safe-mode", "--restricted", "--no-session-persistence",
     ]
     if "Edit" in role.tools:
+        prompt = f"{prompt}\n\n{EXPLAIN}"
         # Nobody is there to say yes to each edit. This says yes to edits in
         # `folder` only: anywhere else, and Git's own files, are still refused.
         command += ["--permission-mode", "acceptEdits"]
     results: list[dict[str, Any]] = []
     try:
-        model_named = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log, results)
+        model_named = _run(command, prompt, role, folder, log, results)
     finally:
         _log_tokens(log, role, ctx, attempt, results[-1] if results else None)
     result = results[-1]
@@ -128,18 +129,17 @@ def _log_tokens(
     if not isinstance(usage, dict):
         usage = {}
     counts: list[str] = []
-    reported = False
+    missing = 0
     for label, key in _COUNTS:
         value = usage.get(key)
         # Not isinstance: true and false would pass for 1 and 0.
         if type(value) is int and value >= 0:
             counts.append(f"{label} {value}")
-            reported = True
         else:
             counts.append(f"{label} not reported")
-    tokens = ", ".join(counts)
-    if not reported:
-        tokens = f"Claude Code reported no token counts ({tokens})"
+            missing += 1
+    tokens = ("Claude Code reported no token counts" if missing == len(_COUNTS)
+              else ", ".join(counts))
     which = "" if attempt is None else f", attempt {attempt}"
     log.write(Speaker.ASTROMECH,
               f"Tokens for the {role.speaker.value} ({role.model}), runbook {ctx.runbook_id}, "

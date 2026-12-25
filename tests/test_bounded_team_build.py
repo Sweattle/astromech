@@ -116,7 +116,8 @@ def test_accepted_first_time(run: BuildRun) -> None:
     run.reviewer()
     assert run.run() == DONE, run.printed
     assert run.verdicts == [ALL_PASS]
-    assert f"Accepted on attempt 1. The code's fingerprint: {tree_id(run.work)}" in run.log
+    assert "Accepted on attempt 1" in run.log
+    assert run.record["attempts"][0]["tree"] == tree_id(run.work)
     # Left for you to look at: nothing committed, nothing staged.
     assert git(run.work, "rev-parse", "HEAD") == run.contract["commit"]
     assert git(run.work, "diff", "--cached", "--name-only") == ""
@@ -325,9 +326,7 @@ def test_a_call_with_no_counts_says_so(run: BuildRun) -> None:
     run.reviewer()
     assert run.run() == DONE, run.printed
     [line] = token_lines(run, "Coder")
-    assert ("stage code-1, attempt 1: Claude Code reported no token counts "
-            "(normal input not reported, cache writes not reported, "
-            "cache reads not reported, output not reported)]LOG]!>") in line
+    assert "stage code-1, attempt 1: Claude Code reported no token counts]LOG]!>" in line
     assert " 0" not in line.split("]LOG]!>")[0]  # no made-up count
 
 

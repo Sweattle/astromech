@@ -126,12 +126,11 @@ class WriteContract:
 
         ctx.ensure_lease()  # still our run? Then it is safe to write.
         state = path_parameter(ctx.parameters, "state")
-        readable = state / f"{ctx.run_id}.contract.md"
         write_whole(state / f"{ctx.run_id}.contract.json", data)
-        write_whole(readable, as_markdown(contract, fingerprint).encode("utf-8"))
-        log.write(Speaker.ASTROMECH, f"The contract is ready to read: {readable}")
-        log.write(Speaker.ASTROMECH, "If you agree with all of it, approve lock-contract. "
-                                     "If not, change the job file and start a new run")
+        write_whole(state / f"{ctx.run_id}.contract.md",
+                    as_markdown(contract, fingerprint).encode("utf-8"))
+        log.write(Speaker.ASTROMECH, "The spec is ready for you to read and approve. If it is "
+                                     "wrong, change the request and run Plan again")
         ctx.record_output(StageOutput(
             digests=(fingerprint,), text=f"contract {fingerprint[:12]} for {commit[:7]}"))
 
@@ -141,9 +140,8 @@ class WriteContract:
         """Ask until the answer can be used, or there are no retries left."""
         prompt = _PROMPT.format(job=job)
         problem = ""
-        for attempt in range(1 + RETRIES):
-            log.write(Speaker.ASTROMECH, f"Asking the Planner (try {attempt + 1} "
-                                         f"of {1 + RETRIES})")
+        for _ in range(1 + RETRIES):
+            log.write(Speaker.ASTROMECH, "The Planner is working")
             note = (f"\nAn earlier answer could not be used: {problem}\n"
                     if problem else "")
             try:

@@ -125,7 +125,6 @@ class Start(JobStage):
             release.stop("; ".join(problems))
         release.begin()
         release.save()
-        release.say(f"Ready. This is the code Build accepted: {release.record.tree}")
 
 
 class Checklist(JobStage):
@@ -146,9 +145,6 @@ class Checklist(JobStage):
         release.same_code()
         release.record.checklist = checklist
         release.save()
-        for item in checklist:
-            from_you = "" if item["requirement"] else " (from your words, not the contract's list)"
-            release.say(f"CHECK {item['id']}: {item['what']}{from_you}", by=_MANAGER)
 
 
 class Judge(JobStage):
@@ -198,9 +194,8 @@ class Prepare(JobStage):
         record.text = hashlib.sha256(text).hexdigest()
         write_whole(release.text_path, text)
         release.save()
-        release.say(f"The pull request is ready to read: {release.text_path}")
-        release.say("Everything in it will be public. If you agree with all of it, "
-                    "approve open-pr. If not, stop here: nothing has been sent")
+        release.say("The pull request is ready for you to read and approve. "
+                    "Nothing has been sent yet")
         ctx.record_output(StageOutput(
             digests=(record.commit, record.text), text=f"commit {record.commit}"))
 

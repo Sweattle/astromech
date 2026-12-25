@@ -218,8 +218,6 @@ def test_the_checklist_is_written_before_any_verdict_is_seen(waiting: ReleaseRun
     assert "The owner is told" in second
     for prompt in (first, second):
         assert "Rename x to y" not in prompt
-    log = (waiting.state / "release-1.log").read_text(encoding="utf-8")
-    assert "The owner is told (from your words, not the contract's list)" in log
 
 
 @pytest.mark.parametrize(("change", "reason"), [
