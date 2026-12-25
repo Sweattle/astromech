@@ -208,6 +208,16 @@ class Driver:
                             "idle": stage["id"] in idle,
                             "past": past.get(stage["id"], [])} for stage in now["stages"]]}
 
+    def newest_run(self) -> Mapping[str, Any] | None:
+        """The status of this runbook's newest run, from before the panel opened too."""
+        run_id = next(iter(self._recent_runs(1)), None)
+        return self._read_status(run_id) if run_id is not None else None
+
+    def pick_up(self, run_id: str) -> None:
+        """Show a run from before the panel opened."""
+        with self._lock:
+            self._run_id, self._log = run_id, self._log_for(run_id)
+
     def last_finished(self, *, earlier: bool) -> str | None:
         """This runbook's newest run, if it finished. `earlier` also counts runs
         from before the panel opened. An older one is never used in its place."""

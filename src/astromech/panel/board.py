@@ -91,6 +91,43 @@ class Board:
             self._set, self._drivers = replace(loaded, books=tuple(books)), drivers
             self._at, self._environment = 0, None
             self._page += 1
+            self._pick_up()
+
+    def _pick_up(self) -> None:
+        """Go on from where the set was when the panel closed. Runs of another job are
+        left alone, and so are all of them once the last runbook has finished."""
+        assert self._set is not None
+        if self._set.environments:
+            return  # which environment a run was for isn't known
+        try:
+            self._read_groups()
+        except Refused:
+            return  # the page says what is wrong with them
+        found: dict[int, tuple[str, bool]] = {}  # its run, and whether that finished
+        for at, driver in enumerate(self._drivers):
+            status = driver.newest_run()
+            if status is not None and self._is_ours(at, status):
+                run_id = str(status["run"]["run_id"])
+                if run_id not in {run for run, _ in found.values()}:
+                    found[at] = run_id, status["outcome"] == "succeeded"
+        if not found or found.get(len(self._drivers) - 1, ("", False))[1]:
+            return
+        for at, (run_id, finished) in found.items():
+            self._drivers[at].pick_up(run_id)
+            if finished:
+                self._done.add(run_id)  # so it doesn't start the next runbook again
+        self._at = next((at for at, (_, finished) in found.items() if not finished),
+                        max(found) + 1)
+
+    def _is_ours(self, at: int, status: Mapping[str, Any]) -> bool:
+        """Whether a run is what this set would start now, by what the set decides. That
+        holds the run before it too, if a value comes from there."""
+        assert self._set is not None
+        ran = {**status["run"]["parameters"], "resource": status["resource_id"]}
+        book = self._set.books[at]
+        decided = {**self._hidden(at), "resource": self._value(book.resource, at)}
+        return all(value.text is not None and value.text == ran.get(name, "")
+                   for name, value in decided.items())
 
     def pick(self, name: str) -> None:
         """Load a set from the folder, by its file's name."""
@@ -158,8 +195,10 @@ class Board:
             raise Refused(f"{value.note}, or fill in the box yourself.")
         return value.text
 
-    def _value(self, template: str) -> Value:
+    def _value(self, template: str, at: int | None = None) -> Value:
+        """Filled in for the runbook at `at`, or else the one that is showing."""
         assert self._set is not None
+        at = self._at if at is None else at
         names = [book.name for book in self._set.books]
         # Which environment an earlier run was for isn't known, so it can't be used.
         earlier = not self._set.environments
@@ -169,16 +208,17 @@ class Board:
             find = driver.last_finished if what == "run" else driver.last_fingerprint
             return find(earlier=earlier)
 
-        return self._set.value(self._set.books[self._at], template, self._environment,
+        return self._set.value(self._set.books[at], template, self._environment,
                                left, self._groups())
 
-    def _hidden(self) -> dict[str, Value]:
+    def _hidden(self, at: int | None = None) -> dict[str, Value]:
         """What the set decides, so it gets no box."""
         if self._set is None:
             return {}
-        book = self._set.books[self._at]
+        at = self._at if at is None else at
+        book = self._set.books[at]
         texts = {"resource": book.resource, **book.parameters}
-        return {name: self._value(text) for name, text in texts.items() if name in book.hide}
+        return {name: self._value(text, at) for name, text in texts.items() if name in book.hide}
 
     def _locked(self) -> bool:
         return any(driver.now()["run_id"] is not None for driver in self._drivers)

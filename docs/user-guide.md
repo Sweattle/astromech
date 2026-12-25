@@ -767,6 +767,12 @@ the page is open. So when everything it needs comes from the one before, approvi
 that one starts it. It stops for an approval, a failure or an empty box, and it
 leaves a run that still needs you alone. Gate a stage that shouldn't run unasked.
 
+If you close the panel and open it again, the set is where you left it: the runs it
+finished are still lit, and nothing starts by itself until you press something. A run
+that was for other values isn't shown. Once the last runbook has finished, the set
+opens ready to go round again. With environments it always opens empty, because the
+panel can't tell which environment a run was for.
+
 Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's
 parameters as plain text too.
 
