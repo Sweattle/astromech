@@ -1,7 +1,6 @@
 """The stages of the Release runbook.
 
     start      is this exactly the code Build accepted?
-    checks     the project's checks, once more, on that code
     checklist  the Release Manager lists what must be true, seeing no verdicts
     verdict    the Release Manager goes through its list
     prepare    make the commit, and write the pull request for you to read
@@ -25,7 +24,6 @@ from astromech.runner import StageContext, StageOutput
 
 from .azuredevops import AzureDevOps, read_address
 from .candidate import difference, make_commit, push, tree_of
-from .checks import check_problems
 from .contract import write_whole
 from .github import GitHub
 from .hosts import Host
@@ -109,7 +107,6 @@ class Start(JobStage):
         release = Release(ctx)
         problems = [*folder_problems(release.work, release.state),
                     *repo_problems(release.work, release.repo),
-                    *check_problems(release.contract["checks"], release.tools, release.work),
                     *claude_problems(self._claude)]
         for name, path in (("contract", release.contract_path), ("build", release.build_path)):
             if path.is_relative_to(release.work):
@@ -129,22 +126,6 @@ class Start(JobStage):
         release.begin()
         release.save()
         release.say(f"Ready. This is the code Build accepted: {release.record.tree}")
-
-
-class FinalChecks(JobStage):
-    """The project's checks, once more, on the code that will go out."""
-
-    def act(self, ctx: StageContext) -> None:
-        release = Release(ctx)
-        release.begin()
-        release.say("Running the checks")
-        problem = release.run_checks()
-        release.same_code()
-        if problem:
-            release.stop(f"the checks fail on the code Build accepted. {problem}")
-        release.record.checked = True
-        release.save()
-        release.say("PASS")
 
 
 class Checklist(JobStage):
@@ -256,8 +237,8 @@ class OpenPullRequest(JobStage):
                 pr.commit not in ("", record.commit) or not pr.open for pr in found):
             release.stop(f"the branch {branch} has already been used for something else")
         if on_server(work, release.into) != release.contract["commit"]:
-            release.say(f"{release.into} has moved since this work began. The checks have "
-                        "not seen the two together", Level.WARNING)
+            release.say(f"{release.into} has moved since this work began. The review "
+                        "has not seen the two together", Level.WARNING)
 
         ctx.ensure_lease()  # still our run? From here on it is public.
         if not there:
@@ -306,8 +287,7 @@ def _pull_request(release: Release) -> str:
         "## What it does", "",
         _block(f"- {item['must']}" for item in contract["requirements"]), "",
         "## What was checked", "", _block(f"- {text}" for text in checked), "",
-        "These passed on exactly this code:", "",
-        _block(' '.join(check) for check in contract["checks"]), "",
+        "This was checked by reading. The code and its tests have not been run.", "",
         "## What was not checked", "",
         _block([f"- {item['what']}" for item in record.result["not_checked"]] or ["Nothing"]), "",
         "## Notes", "", _block([f"- {note}" for note in record.result["notes"]] or ["None"]), "",

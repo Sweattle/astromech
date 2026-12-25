@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -32,8 +31,7 @@ class PlanRun:
         self.claude = PretendClaude(folder)
         self.printed = ""
         self._parameters = {"work": make_work_copy(folder), "state": self.state, "job": self.job,
-                            "repo": folder / "original", "branch": "main",
-                            "checks": f'"{sys.executable}" -m pytest'}
+                            "repo": folder / "original", "branch": "main"}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.plan:runbook",
                         "--run-id", "plan-1"]

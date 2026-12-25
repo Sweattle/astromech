@@ -1,8 +1,8 @@
 """The stages of the Build runbook.
 
-    start        is everything ready, and do the checks pass before any change?
+    start        is everything ready?
     code-1       a Coder changes the code
-    checks-1     only the agreed files changed, and the tests pass
+    files-1      only the agreed files changed
     enforcer-1   it does what the contract says, and nothing else
     review-1     it has no bugs
     code-2 ...   the same again if attempt 1 was rejected, and once more after that
@@ -25,7 +25,6 @@ from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     begin_work, difference, ignored_files, put_back, tree_id, tree_of,
 )
-from .checks import check_problems
 from .job import Job, JobStage
 from .record import Attempt, Record, Verdict, load_record
 from .roles import ATTEMPTS
@@ -48,7 +47,7 @@ _CODER_FORMAT: dict[str, Any] = {
 _CODER = f"""\
 You are the Coder. Change the code in this folder so that it meets the contract:
 all of its requirements, and nothing else. You may change only the files the
-contract lists. You can't run anything. The tests are run for you afterwards.
+contract lists. You can't run anything, and nobody runs it before the pull request.
 {NOT_ORDERS}
 
 Fill in:
@@ -105,7 +104,7 @@ class Build(Job):
         return sorted({*self.leftovers(base)} - {f["path"] for f in self.contract["files"]})
 
 class Start(JobStage):
-    """Is everything ready, and do the checks pass before anyone changes anything?"""
+    """Is everything ready?"""
 
     def __init__(self, claude: Sequence[str] = ("claude",)) -> None:
         self._claude = tuple(claude)
@@ -115,7 +114,6 @@ class Start(JobStage):
         commit, publish = build.contract["commit"], build.contract["publish"]
         branch = publish["into"]
         problems = [*get_ready(build.work, build.state, publish["repo"], branch, build.log),
-                    *check_problems(build.contract["checks"], build.tools, build.work),
                     *claude_problems(self._claude)]
         if head_commit(build.work) != commit or on_server(build.work, branch) != commit:
             problems.append(f"{branch} has moved since the contract was written: plan it again")
@@ -133,14 +131,7 @@ class Start(JobStage):
 
         build.save()
         begin_work(build.work, commit)
-        build.say("Running the checks before any change")
-        problem = build.run_checks()
-        left = build.leftovers(tree_of(build.work, commit))
-        if left:
-            build.stop("running the checks leaves files behind: " + ", ".join(left[:5]))
-        if problem:
-            build.stop(f"the checks fail before any change is made. {problem}")
-        build.say("Ready. The checks pass")
+        build.say("Ready")
 
 
 class Code(JobStage):
@@ -193,8 +184,8 @@ class Code(JobStage):
             build.save()
 
 
-class Checks(JobStage):
-    """Only the agreed files changed, and the tests pass."""
+class AgreedFiles(JobStage):
+    """Only the agreed files changed."""
 
     def __init__(self, number: int) -> None:
         self._number = number
@@ -205,22 +196,11 @@ class Checks(JobStage):
         if attempt is None or attempt.judged_by(Speaker.ASTROMECH):
             return
 
-        # This comes first: code that shouldn't be there must never be run.
         extra = build.not_agreed(tree_of(build.work, build.contract["commit"]))
-        if extra:
-            build.judge(attempt, Speaker.ASTROMECH,
-                        [f"{path}: not a file the contract lets you change" for path in extra])
-            return
-        build.same_code(attempt)
-
-        build.say("Running the checks")
-        problem = build.run_checks()
-        left = build.leftovers(attempt.tree)
-        if left:
-            problem = "\n".join(filter(None, [
-                problem, "Running the tests changed files: " + ", ".join(left)]))
-            put_back(build.work, left, attempt.tree)
-        build.judge(attempt, Speaker.ASTROMECH, [problem] if problem else [])
+        if not extra:
+            build.same_code(attempt)
+        build.judge(attempt, Speaker.ASTROMECH,
+                    [f"{path}: not a file the contract lets you change" for path in extra])
 
 
 class Review(JobStage):

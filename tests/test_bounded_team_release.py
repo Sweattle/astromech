@@ -81,7 +81,7 @@ class ReleaseRun:
             "commit": git(self.work, "rev-parse", "HEAD"),
             "files": [{"path": FILE, "new": False, "controls_checks": False}],
             "not_in_scope": [], "suggestions": ["Rename x to y"], "questions": [],
-            **terms("plan-1", str(self.server), "main", [["python", FILE]])}
+            **terms("plan-1", str(self.server), "main")}
         locked = self.state / "plan-1.locked.json"
         locked.write_text(json.dumps(contract), encoding="utf-8")
         self.fingerprint = hashlib.sha256(locked.read_bytes()).hexdigest()
@@ -95,8 +95,7 @@ class ReleaseRun:
         self.built.save(self.build_file)
 
         self.parameters = {"work": self.work, "state": self.state, "contract": locked,
-                           "fingerprint": self.fingerprint, "build": self.build_file,
-                           "tools": Path(sys.executable).parent}
+                           "fingerprint": self.fingerprint, "build": self.build_file}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.release:runbook",
                         "--run-id", "release-1"]
@@ -206,7 +205,7 @@ def test_the_pull_request_keeps_ai_words_in_code_blocks(waiting: ReleaseRun) -> 
     assert "@" not in outside and "#12" not in outside
     whole = waiting.text.read_text(encoding="utf-8")
     for part in ("tell @someone. Fixes #12", "- The owner is told", "- A real server",
-                 "- Ask @someone", f"python {FILE}"):
+                 "- Ask @someone", "its tests have not been run"):
         assert part in whole
 
 
@@ -495,16 +494,6 @@ def test_start_refuses(run: ReleaseRun, spoil: str, problem: str) -> None:
     assert problem in run.printed
     assert run.claude.prompts == []
     assert not (run.state / "release-1.release.json").exists()
-
-
-def test_failing_checks_stop_before_the_release_manager(run: ReleaseRun) -> None:
-    (run.work / FILE).write_text("raise SystemExit('it broke')\n", encoding="utf-8")
-    tree = tree_id(run.work)
-    run.built.attempts[-1] = Attempt(tree, [Verdict(j.value, True, tree) for j in JUDGES])
-    run.built.save(run.build_file)
-    assert run.run() == FAILED
-    assert "it broke" in run.printed
-    assert run.claude.prompts == []
 
 
 def test_a_verdict_on_code_that_has_since_changed_does_not_count(run: ReleaseRun) -> None:

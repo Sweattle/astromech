@@ -1,5 +1,5 @@
 """What the Build and Release runbooks share: the parameters, the contract, asking an
-agent, running the checks, and how to stop."""
+agent, and how to stop."""
 
 from __future__ import annotations
 
@@ -12,13 +12,12 @@ from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext
 
 from .agent import AgentStopped, BadAnswer, ask
-from .candidate import bring_back, changed_files, git_settings, ignored_files, tree_id
-from .checks import run_checks
+from .candidate import bring_back, changed_files, ignored_files, tree_id
 from .lock import load_locked
 from .record import RunRecord
 from .roles import approved_role
 from .runlog import Level, Speaker
-from .setupcheck import head_commit, open_log, path_parameter, tools_parameter
+from .setupcheck import open_log, path_parameter
 
 T = TypeVar("T")
 
@@ -37,7 +36,6 @@ class Job:
         self.log = open_log(ctx)
         self.work = path_parameter(ctx.parameters, "work")
         self.state = path_parameter(ctx.parameters, "state")
-        self.tools = tools_parameter(ctx.parameters)
         self.contract_path = path_parameter(ctx.parameters, "contract")
         self.fingerprint = ctx.parameters.get("fingerprint", "").strip().lower()
         self.contract = load_locked(self.contract_path, self.fingerprint)
@@ -106,21 +104,6 @@ class Job:
             "files": [file["path"] for file in self.contract["files"]],
             "not_in_scope": self.contract["not_in_scope"],
         }, indent=2, ensure_ascii=False)
-
-    def run_checks(self) -> str:
-        """Run the tests, then make sure they didn't touch the contract, the record or Git."""
-        before = self.path.read_bytes()
-        settings = git_settings(self.work)
-        problem = run_checks(self.contract["checks"], self.tools, self.work,
-                             self.contract["limits"]["check_minutes"])
-        load_locked(self.contract_path, self.fingerprint)
-        if not self.path.exists() or self.path.read_bytes() != before:
-            self.give_up("the run's record changed while the tests ran, so it can't be trusted")
-        if head_commit(self.work) != self.contract["commit"]:
-            self.give_up("the work copy moved to another commit while the tests ran")
-        if git_settings(self.work) != settings:
-            self.give_up("the work copy's Git settings changed while the tests ran")
-        return problem
 
 
 class JobStage:

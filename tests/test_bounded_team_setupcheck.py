@@ -12,7 +12,6 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 from samples.cli.bounded_team import setupcheck
 from samples.cli.bounded_team.candidate import begin_work
-from samples.cli.bounded_team.checks import read_checks
 from samples.cli.bounded_team.setupcheck import CheckSetup, repo_problems
 from tests.bounded_team import commit, git, make_work_copy
 
@@ -40,7 +39,7 @@ def _check(work: Path, state: Path, *, claude: tuple[str, ...] = SIGNED_IN,
         stage=Stage("check-setup"), parameters={
             "work": str(work), "state": str(state), "job": str(state.parent / "job.txt"),
             "repo": str(work.parent / "original"), "branch": "main",
-            "checks": f'"{sys.executable}" -m pytest', **(changes or {})},
+            **(changes or {})},
         fencing_token=1, _guard=lambda: None, _record=kept.append))
 
 
@@ -128,9 +127,6 @@ def test_the_team_works_from_the_branch_it_is_given(work: Path, tmp_path: Path) 
     ({"repo": "someone/else"}, "not of someone/else"),
     ({"repo": " "}, "--parameter repo="),
     ({"branch": "gone"}, "could not get the latest gone"),
-    ({"checks": " ; "}, "--parameter checks="),
-    ({"checks": 'python "never ends'}, "quote that never ends"),
-    ({"checks": "no-such-command-here -q"}, "no program called no-such-command-here"),
 ])
 def test_what_the_project_gives_is_checked(
     work: Path, tmp_path: Path, changes: dict[str, str], message: str,
@@ -154,12 +150,6 @@ def test_the_work_copy_must_be_of_that_repo(
 ) -> None:
     git(work, "remote", "set-url", "origin", origin)
     assert (repo_problems(work, repo) == []) is same
-
-
-def test_checks_are_split_into_commands() -> None:
-    assert read_checks('python -m pytest -q; npm test\n"C:\\My Tools\\lint.exe" --all #1;') == [
-        ["python", "-m", "pytest", "-q"], ["npm", "test"],
-        ["C:\\My Tools\\lint.exe", "--all", "#1"]]
 
 
 def test_a_work_copy_without_its_own_identity_is_refused(

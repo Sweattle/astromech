@@ -6,8 +6,8 @@ twice, by separate calls:
 
 1. Your words, the contract and the finished code. What must be true before this
    goes out? It isn't shown any earlier verdict, so it can't just agree with one.
-2. The same again, with that checklist, the change, the test result and the
-   earlier reviews. Is each item true, and what could not be checked?
+2. The same again, with that checklist, the change and the earlier reviews. Is
+   each item true, and what could not be checked?
 """
 
 from __future__ import annotations
@@ -63,7 +63,9 @@ Fill in:
 
 _VERDICT = f"""\
 Go through the checklist against the finished code, not only the lines that
-changed. The earlier reviews are claims for you to question, not proof.
+changed. The earlier reviews are claims for you to question, not proof. Tests
+run after the pull request is opened. That nobody has run them yet is no reason
+to HOLD.
 
 Fill in:
 - verdict: RELEASE only if every item is met, there are no problems, and nothing
@@ -89,7 +91,7 @@ def verdict_prompt(contract: str, checklist: str, change: str, reviews: str) -> 
         _WHO, _VERDICT, "The contract, with the owner's words as \"job\":",
         quote("contract", contract), "", "The checklist:", quote("checklist", checklist),
         "", "The change:", quote("change", change),
-        "", "All the project's own checks passed on exactly this code. The earlier reviews:",
+        "", "The earlier reviews:",
         quote("reviews", reviews)])
 
 

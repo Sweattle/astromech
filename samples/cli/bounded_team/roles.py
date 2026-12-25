@@ -7,7 +7,7 @@ copy. Changing this file never changes a contract that already exists.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 from .agent import Role
@@ -34,13 +34,10 @@ ATTEMPTS = 3
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
 
-# How long all the checks together may take, each time they are run.
-CHECK_MINUTES = 15.0
 
-
-def terms(run_id: str, repo: str, branch: str, checks: Sequence[Sequence[str]]) -> dict[str, Any]:
+def terms(run_id: str, repo: str, branch: str) -> dict[str, Any]:
     """The part of a contract the Planner has no say in: the team and its limits,
-    and the project's repo, branch and checks."""
+    and the project's repo and branch."""
     minutes, dollars = _most_it_could_use()
     return {
         "team": [
@@ -48,9 +45,7 @@ def terms(run_id: str, repo: str, branch: str, checks: Sequence[Sequence[str]]) 
              "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
             for role in TEAM
         ],
-        "checks": [list(check) for check in checks],
         "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
-                   "check_minutes": CHECK_MINUTES,
                    "most_minutes": minutes, "most_dollars": dollars},
         "publish": {"repo": repo, "branch": f"bounded-team/{run_id}", "into": branch},
     }
@@ -68,13 +63,11 @@ def _most_it_could_use() -> tuple[float, float]:
 
     Every attempt is used, and every retry goes to the slowest and dearest role.
     The Release Manager is asked twice: for its checklist, then for its verdict.
-    The checks run before the first attempt, in each attempt, and before release.
     """
     def total(amounts: dict[Speaker, float]) -> float:
         release = amounts[Speaker.RELEASE_MANAGER]
         one_attempt = sum(amounts.values()) - release
         return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + 2 * release
 
-    checks = (1 + ATTEMPTS + 1) * CHECK_MINUTES
-    return (total({role.speaker: role.minutes for role in TEAM}) + checks,
+    return (total({role.speaker: role.minutes for role in TEAM}),
             total({role.speaker: role.dollars for role in TEAM}))

@@ -15,7 +15,6 @@
     job.py         what Build and Release share
     verdict.py     what the reviewers are asked, and what counts as a pass
     candidate.py   the code as it is now, and its fingerprint
-    checks.py      runs the tests
     record.py      what a run has done so far
     roles.py       the team, its limits, and what it may publish
     agent.py       asks one AI agent for one answer

@@ -73,7 +73,6 @@ class ReleaseRecord(RunRecord):
     """A Release run. Each stage fills in its part; blank means not done yet."""
 
     tree: str = ""  # the code Build accepted
-    checked: bool = False
     checklist: list[dict[str, Any]] = field(default_factory=list)
     result: dict[str, Any] = field(default_factory=dict)  # the Release Manager's answer
     commit: str = ""
