@@ -24,6 +24,7 @@ from typing import Any
 from ..audit import StoredAuditRecord
 from ..runner import NOTHING_TO_DO
 from ..scomp.reader import LogLine, News, read_news
+from ..sets import left_by_run, web_address
 from .times import LOOK_BACK, past_times, read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
@@ -46,8 +47,6 @@ _ON_THE_TILES = re.compile(
     r"|is waiting for approval)$|Stage \S+ of run \S+ approved by "
     r"|WARNING: Run \S+ is waiting for approval"
     r"|Run \S+ of \S+: \S+$|  \d+\. \S+ \(.+$|Run \S+ is done\.$")
-
-_WEB = re.compile(r"https://[^\s\"'<>]+")  # a web address a stage left
 
 
 @dataclass(frozen=True)
@@ -198,11 +197,8 @@ class Driver:
         done = [(one.record.stage.value, one.record.after_state or "") for one in trail
                 if one.record.stage and one.record.action == "stage-completed"]
         idle = {stage for stage, after in done if after.endswith(NOTHING_TO_DO)}
-        found = _WEB.findall(" ".join(after for _, after in done))
-        left = found[-1] if found else None
-        # Left by the last stage, it is a person's turn. Else the run dealt with it.
-        your_turn = now["state"] == "succeeded" and any(
-            stage == self._stages[-1]["id"] and _WEB.search(after) for stage, after in done)
+        left, by_last = web_address(trail, self._stages[-1]["id"]) if trail else (None, False)
+        your_turn = now["state"] == "succeeded" and by_last
         return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, **moment,
                 "stages": [{**stage, "seconds": times.stages.get(stage["id"]),
                             "idle": stage["id"] in idle,
@@ -225,16 +221,14 @@ class Driver:
         if run_id is None and earlier:
             run_id = next(iter(self._recent_runs(1)), None)
         status = self._read_status(run_id) if run_id is not None else None
-        return run_id if status is not None and status["outcome"] == "succeeded" else None
+        succeeded = status is not None and status["outcome"] == "succeeded"
+        return left_by_run("run", run_id, succeeded, lambda: [])
 
     def last_fingerprint(self, *, earlier: bool) -> str | None:
-        """The last fingerprint a stage of that run recorded. It comes from the audit
-        trail, so it is what the run left, not what a file says now."""
+        """The last fingerprint a stage of that run recorded."""
         run_id = self.last_finished(earlier=earlier)
-        for one in reversed(self._read_trail(run_id) if run_id else []):
-            if one.record.action == "stage-completed" and one.record.artifact_digests:
-                return one.record.artifact_digests[-1]
-        return None
+        return left_by_run("fingerprint", run_id, True,
+                           lambda: self._read_trail(run_id) if run_id else [])
 
     def _past_times(self, run_id: str | None) -> dict[str, list[float]]:
         """How long the stages took in runs before this one. They don't change

@@ -165,5 +165,9 @@ Dependencies are pinned with hashes in `requirements.txt` (and
 [user guide](docs/user-guide.md#1-install) for how to change one. CI runs all of
 the above on every push and pull request.
 
+Anything the panel can do to a run, a set or a group must also work from the
+command line. Put the rules where both use them (such as `sets.py` and
+`groups.py`), not in the panel's folder.
+
 The Azurite tests skip unless Azurite is running (Table on `127.0.0.1:10002`,
 Blob on `127.0.0.1:10000`).

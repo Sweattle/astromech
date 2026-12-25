@@ -808,6 +808,8 @@ class Runner:
         resource_id: str,
         started_by: str,
         parameters: Mapping[str, str] | None = None,
+        trip: str | None = None,
+        environment: str | None = None,
     ) -> RunResult:
         """Run (or resume) `runbook` against `resource_id` until it finishes,
         fails, reaches a gate without an approval, or cannot safely continue.
@@ -829,6 +831,8 @@ class Runner:
             started_by: Who or what asked for the run (recorded and audited).
             parameters: Run parameters, fixed for the life of the run_id. If the
                 runbook declares its parameters, a re-run may leave them off.
+            trip: For a run started from a runbook set, the trip it is part of.
+            environment: The environment that trip began with, if the set has any.
 
         Gated stages are approved separately (`ApprovalLog.record`, or
         ``astromech approve``), by an identity that is allowed to approve.
@@ -851,6 +855,8 @@ class Runner:
             runbook_version=version.fingerprint,
             runbook_label=version.label,
             runbook_sources=version.manifest(),
+            trip=trip,
+            environment=environment,
         )
         if record.state is RunState.SUCCEEDED:
             return RunResult(RunOutcome.SUCCEEDED, record)

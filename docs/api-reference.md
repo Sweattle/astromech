@@ -52,6 +52,16 @@ returns one; the current directory is searched first).
 | `reopen` | Operator escape: take the resource's lease and `OperationLedger.reopen` a stuck or failed `--stage`, with `--reason` and `--by`. An irreversible stage also needs `--confirm-irreversible`. Marks the run "needs a look" until it is run again. | 0, or 4 if busy |
 | `ui` | The panel: serve a page on `127.0.0.1` that runs one `--runbook`, or a runbook set (`--set FILE`, or one picked on the page from `--sets FOLDER`), until Ctrl+C. It starts `run`, `pause` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--parameter` and `--parameters-file` fill in the page and start nothing; `--run-id` opens an existing run. A set can use [variable groups](user-guide.md#variable-groups), kept in `variable-groups.json` beside the SQLite file. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
 | `scomp` | Scomp Trace: serve a live log as a web page on `127.0.0.1` until Ctrl+C. Takes a log file, or a folder (its newest `.log`). Needs no runbook or store, and only reads. `--port`, `--no-browser`. | 0, or 64 for no such log or a port in use |
+| `groups` | `list`, `show`, `create`, `set`, `remove`, `rename`, `delete` (`--even-if-used`) and `use` (`--set FILE` with `--everything`, `--name RUNBOOK` or `--unused`) the [variable groups](user-guide.md#variable-groups). Needs no runbook or run store; `--store` defaults to `sqlite`. | 0, or 64 |
+
+`plan`, `run`, `status`, `pause`, `approve`, `reopen`, `repin` and `audit` take
+`--set FILE` (not with `--runbook`) and `--name RUNBOOK`; `--run-id` then names a
+trip, and each runbook's run is `<run id>-<name>`. `run` without `--name` runs
+the set in order; `status` without it reports every runbook. `plan` and `run`
+also take `--environment`, `--group NAME[=RUNBOOK]` (repeatable) and
+`--groups-file` `ASTROMECH_GROUPS_FILE` (as do `groups` and `ui`). Results add
+`runbook` and `runbook_run_id`; `run_id` stays the trip's. See
+[the user guide](user-guide.md#running-a-set-from-the-command-line).
 
 `run`, `approve` and `reopen` do nothing and exit 5 (outcome `runbook-changed`)
 when the runbook's fingerprint is not the one the run is pinned to and no repin
@@ -70,7 +80,7 @@ a traceback.
 Output: plain text on stdout. With `TF_BUILD=True` (or `--log-format azure-devops`)
 it adds Azure DevOps logging commands: `task.logissue` for errors and warnings,
 `##[group]` around the stage list, and output variables `outcome`, `exitCode`,
-`stage`, `runId`. `--result-file` writes the JSON result; `--json` prints only it.
+`stage`, `runId` (with `--set`, also `runbook` and `runbookRunId`). `--result-file` writes the JSON result; `--json` prints only it.
 
 Settings (flag, then environment variable): `--runbook` `ASTROMECH_RUNBOOK`;
 `--run-id` `ASTROMECH_RUN_ID`, then `BUILD_BUILDID`; `--resource`

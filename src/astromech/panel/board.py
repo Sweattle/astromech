@@ -11,21 +11,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..groups import GroupError, Library, UsedGroup, read_library, write_library
+from ..sets import (
+    Book,
+    RunbookSet,
+    SetError,
+    Value,
+    fill_in,
+    hidden_values,
+    list_sets,
+    load_set,
+    missing,
+)
 from . import images
 from .driver import Driver, Refused
-from .groups import GroupError, Library, UsedGroup, read_library, write_library
 from .picture import Pictures
-from .sets import Book, RunbookSet, SetError, Value, list_sets, load_set
 
 OpenBook = Callable[[Book], Driver]
 
 _MOST = 100_000  # characters of a file to show
 _LIT = ("id", "state", "gated", "approved_by", "idle")  # what a stage's light shows
-
-
-def _missing(hidden: Mapping[str, Value]) -> str:
-    """What stops a hidden parameter from having its value, if anything does."""
-    return next((value.note for value in hidden.values() if value.text is None), "")
 
 
 class Board:
@@ -166,34 +171,11 @@ class Board:
                 if self._set.environments and self._environment is None:
                     raise Refused(f"Pick {' or '.join(self._set.environments)} first.")
                 book = self._set.books[self._at]
-                if hidden := sorted(book.hide.intersection(parameters)):
-                    raise Refused(f"The set decides {', '.join(hidden)}.")
-                if needs := _missing(self._hidden()):
-                    raise Refused(f"{needs}.")
-                parameters = {**{name: "" for name in book.parameters}, **parameters,
-                                  **{name: book.parameters[name]
-                                     for name in book.hide if name in book.parameters}}
-                parameters = {name: self._filled(book.parameters.get(name, ""), text)
-                              for name, text in parameters.items()}
-                # Ticked, it is only ever the set's value.
-                if book.tick and parameters.get(book.tick["parameter"]):
-                    ticked = self._value(book.tick["value"])
-                    if ticked.text is None:
-                        raise Refused(f"{ticked.note}.")
-                    parameters[book.tick["parameter"]] = ticked.text
-                if "resource" in book.hide:
-                    resource = book.resource
-                resource = self._filled(book.resource, resource)
+                try:
+                    parameters, resource = fill_in(book, parameters, resource, self._value)
+                except SetError as error:
+                    raise Refused(str(error)) from error
             driver.start(parameters, resource)
-
-    def _filled(self, template: str, typed: str) -> str:
-        assert self._set is not None
-        if (typed.strip() and typed != template) or "$(" not in template:
-            return typed
-        value = self._value(template)
-        if value.text is None:
-            raise Refused(f"{value.note}, or fill in the box yourself.")
-        return value.text
 
     def _value(self, template: str, at: int | None = None) -> Value:
         """Filled in for the runbook at `at`, or else the one that is showing."""
@@ -216,9 +198,7 @@ class Board:
         if self._set is None:
             return {}
         at = self._at if at is None else at
-        book = self._set.books[at]
-        texts = {"resource": book.resource, **book.parameters}
-        return {name: self._value(text, at) for name, text in texts.items() if name in book.hide}
+        return hidden_values(self._set.books[at], lambda text: self._value(text, at))
 
     def _locked(self) -> bool:
         return any(driver.now()["run_id"] is not None for driver in self._drivers)
@@ -263,9 +243,8 @@ class Board:
         """The groups this set uses. One for a runbook it no longer has counts for nothing."""
         if self._set is None or self._groups_file is None:
             return []
-        names = {None, *(book.name for book in self._set.books)}
-        return [group for group in self._library.used_by(self._set_file())
-                if group.runbook in names]
+        names = {book.name for book in self._set.books}
+        return self._library.for_set(self._set_file(), names)
 
     def _write_groups(self, library: Library) -> None:
         assert self._groups_file is not None
@@ -344,16 +323,14 @@ class Board:
     ) -> Library:
         """The library with the group's use in the loaded set changed, not yet checked."""
         assert self._set is not None
-        links = library.used.get(str(place), {})
-        if (number in links, links.get(number)) == (used, runbook if used else None):
-            return library
-        if used and runbook is not None and runbook not in {book.name for book in self._set.books}:
-            raise Refused("There is no such runbook in this set.")
-        if self._locked():
-            raise Refused("This set has a run. Choose New run on each runbook, "
-                          "then change its groups.")
-        return (library.linked(place, number, runbook) if used
-                else library.stop_using(place, number))
+
+        def unlocked() -> None:
+            if self._locked():
+                raise Refused("This set has a run. Choose New run on each runbook, "
+                              "then change its groups.")
+
+        return library.set_use(place, number, used, runbook,
+                               {book.name for book in self._set.books}, unlocked)
 
     def _check_version(self, version: int) -> Path:
         """The groups file, if the page saw what is in it now."""
@@ -453,7 +430,7 @@ class Board:
             drivers = self._drivers
             hidden = self._hidden()
             label = self._set.books[at].link if self._set else ""
-        needs = _missing(hidden)
+        needs = missing(hidden)
         values = {name: value.text or value.note for name, value in hidden.items()}
         if not drivers:
             now: dict[str, Any] = {
