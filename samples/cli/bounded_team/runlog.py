@@ -1,7 +1,7 @@
 """The live log: one file per run, showing who said what as it happens.
 
     log = RunLog(Path("state/build-1.log"))
-    log.write(Speaker.CODER, "Reading src/astromech/cli.py")
+    log.write(Speaker.CODER, "EDIT: src/astromech/cli.py")
     log.write(Speaker.ENFORCER, "REJECT: not in the contract", Level.ERROR)
 
 The lines are in the layout CMTrace reads, so CMTrace can open the file.

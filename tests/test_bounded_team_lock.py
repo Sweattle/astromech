@@ -91,8 +91,7 @@ def test_nothing_is_locked_until_the_owner_approves(waiting: PlanRun) -> None:
     data = waiting.file("locked.json").read_bytes()
     assert data == waiting.file("contract.json").read_bytes()
     fingerprint = hashlib.sha256(data).hexdigest()
-    assert f"Approved and locked. Fingerprint: {fingerprint}" in (
-        waiting.file("log").read_text(encoding="utf-8"))
+    assert "You approved the spec" in waiting.file("log").read_text(encoding="utf-8")
     assert load_locked(waiting.file("locked.json"), fingerprint) == json.loads(data)
 
 

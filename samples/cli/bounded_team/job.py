@@ -78,7 +78,7 @@ class Job:
         role = approved_role(self.contract, speaker)
         note = ""
         while True:
-            self.say(f"Asking the {speaker.value}")
+            self.say(f"The {speaker.value} is working")
             try:
                 return check(ask(role, prompt + note, answer_format,
                                  folder=self.work, log=self.log, claude=claude))

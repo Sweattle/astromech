@@ -49,27 +49,30 @@ def watched(tmp_path: Path) -> Watched:
     return Watched(tmp_path)
 
 
-def test_what_it_says_is_logged_under_its_own_name(watched: Watched) -> None:
-    watched.add(_said({"type": "text", "text": "I will read cli.py first.\n"}))
-    assert watched.lines() == [("Coder", "1", "SAYS: I will read cli.py first.")]
+def test_what_it_says_about_a_change_is_shown_with_it(watched: Watched) -> None:
+    watched.add(_said({"type": "text", "text": "I will start x at 1.\n"}))
+    watched.use("Edit", file_path=str(watched.folder / "a.py"), old_string="x = 0",
+                new_string="x = 1")
+    assert watched.lines() == [
+        ("Coder", "1", "SAYS: I will start x at 1."), ("Coder", "1", "EDIT: a.py"),
+        ("Coder", "1", "  - x = 0"), ("Coder", "1", "  + x = 1")]
 
 
-def test_reading_shows_the_file_from_the_work_folder(watched: Watched) -> None:
+def test_looking_around_is_not_shown(watched: Watched) -> None:
+    watched.add(_said({"type": "text", "text": "I will read cli.py first."}))
     watched.use("Read", file_path=str(watched.folder / "src" / "cli.py"))
-    assert watched.messages() == ["READ: src/cli.py"]
+    watched.use("Grep", pattern="def approve", path=str(watched.folder))
+    watched.use("Glob", pattern="**/*.py")
+    watched.use("Write", file_path=str(watched.folder / "a.py"), content="x = 1\n")
+    assert watched.messages() == ["WRITE: a.py", "  + x = 1"]
 
 
 def test_a_file_outside_the_work_folder_is_shown_in_full(
     watched: Watched, tmp_path: Path,
 ) -> None:
     outside = str(tmp_path / "secret.txt")
-    watched.use("Read", file_path=outside)
-    assert watched.messages() == [f"READ: {outside}"]
-
-
-def test_searching_shows_what_it_looked_for(watched: Watched) -> None:
-    watched.use("Grep", pattern="def approve", path=str(watched.folder))
-    assert watched.messages() == ["GREP: def approve"]
+    watched.use("Write", file_path=outside, content="")
+    assert watched.messages() == [f"WRITE: {outside}"]
 
 
 def test_an_edit_shows_only_the_lines_that_changed(watched: Watched) -> None:
