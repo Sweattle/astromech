@@ -777,9 +777,35 @@ project's repo, branch and folders in one place. A set only says where they go,
 such as `"parameters": { "repo": "$(Repo)" }`. Use another group, and the same set
 works on another project.
 
-Choose **Variable groups** on the panel to add a group, change it or delete it. A
-new group starts with the names your set still needs. Then say what each group is
-for in this set:
+Choose **Variable groups** on the panel to open the library. It works with or
+without a runbook set loaded. Your groups are on the left, and **Search** narrows
+them by group name, variable name or value. The chosen group is on the right.
+
+- **Add** one with **New group**. While a set is loaded, it starts with the names
+  the set still needs.
+- **Change** its name, variables and values in place. **Add a variable** and
+  **Remove** add and take away rows.
+- **Copy** makes a new group with the same variables and image, under a new name.
+  No set uses it yet.
+- **Delete group** asks first, and names every set that uses the group.
+
+Nothing is saved until you press **Save**. If you leave a group with unsaved
+changes, the page asks first. **Used by** lists every set that uses the group,
+by where its file is, and whether that is for everything or for one runbook.
+
+Every group has an ID, a number shown in small text on its page. It stays the
+same when you rename the group and is never given to another. Sets don't use it:
+they say `$(Name)` as before.
+
+A group can have an **image**: a PNG, JPEG or WebP. The holo pad in the bottom
+right shows it as a hologram, or shows the group's name if there is no image. A
+small window has no pad. A big picture is made smaller before it is saved.
+Astromech keeps its own copy, so you can move or delete the original. Deleting
+the group deletes the copy. If Windows animations are off, the hologram stays
+still.
+
+While a set is loaded, say what the chosen group is for in it, and press
+**Save**:
 
 | For | Meaning |
 | --- | --- |
@@ -807,7 +833,8 @@ which name, so you never have to guess which one won.
 - **Don't put passwords or keys in a group.** Values are kept as plain text.
 - **Groups are kept in** `variable-groups.json`, beside the SQLite file. It also says
   which sets use them, by where the set's file is. If you move a set, pick its
-  groups again.
+  groups again. A file from before groups had IDs is still read.
+- **Images are kept in** the `variable-group-images` folder beside that file.
 
 ### Scomp Trace
 

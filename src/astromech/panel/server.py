@@ -58,7 +58,7 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture"):
+                                  "/picture", "/image"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -69,6 +69,12 @@ class _Handler(LocalPageHandler):
                 self._answer(board.sets)
             elif address.path == "/picture":  # only ever the page a run left
                 self._answer(board.pictures.ready)
+            elif address.path == "/image":
+                given = asked.get("id", [""])[0]
+                if not re.fullmatch(r"[0-9]{1,15}", given):
+                    self._say(400, "id must be a whole number")
+                    return
+                self._answer(lambda: board.image(int(given)))
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
@@ -111,24 +117,23 @@ class _Handler(LocalPageHandler):
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
-        version = body.get("version")
-        if type(version) is int and isinstance(name, str):
-            if path == "/delete-group":
-                return lambda: board.delete_group(version, name)
-            old, variables = body.get("old"), body.get("variables")
-            if (path == "/save-group" and isinstance(old, str | None)
-                    and isinstance(variables, list) and all(map(_is_pair, variables))):
+        version, number = body.get("version"), body.get("id")
+        if type(version) is int:
+            if path == "/delete-group" and type(number) is int:
+                return lambda: board.delete_group(version, number)
+            variables, image, use = body.get("variables"), body.get("image"), body.get("use")
+            if (path == "/save-group" and isinstance(name, str)
+                    and (number is None or type(number) is int)
+                    and isinstance(variables, list) and all(map(_is_pair, variables))
+                    and (image is None or _is_image(image)) and (use is None or _is_use(use))):
                 return lambda: board.save_group(
-                    version, old, name, [(one, value) for one, value in variables])
+                    version, number, name, [(one, value) for one, value in variables],
+                    image, use)
         elif type(page) is int:
             if path == "/choose" and type(at) is int:
                 return lambda: board.choose(page, at)
             if path == "/environment" and isinstance(name, str):
                 return lambda: board.use(page, name)
-            used, runbook = body.get("used"), body.get("runbook")
-            if (path == "/use-group" and isinstance(name, str) and isinstance(used, bool)
-                    and isinstance(runbook, str | None)):
-                return lambda: board.use_group(page, name, used, runbook)
             if (path == "/start" and isinstance(resource, str) and isinstance(parameters, dict)
                     and all(isinstance(value, str) for value in parameters.values())):
                 return lambda: board.start(page, parameters, resource)
@@ -184,6 +189,21 @@ def _is_pair(given: object) -> bool:
     """Whether it is a variable's name and value."""
     return (isinstance(given, list) and len(given) == 2
             and all(isinstance(text, str) for text in given))
+
+
+def _is_image(given: object) -> bool:
+    """Whether it says what to do with a group's image: one thing."""
+    if not isinstance(given, dict) or len(given) != 1:
+        return False
+    return (isinstance(given.get("data"), str) or type(given.get("copy")) is int
+            or given.get("remove") is True)
+
+
+def _is_use(given: object) -> bool:
+    """Whether it says what a group is for in a set."""
+    return (isinstance(given, dict) and given.keys() == {"set", "used", "runbook"}
+            and isinstance(given["set"], str) and isinstance(given["used"], bool)
+            and isinstance(given["runbook"], str | None))
 
 
 def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:

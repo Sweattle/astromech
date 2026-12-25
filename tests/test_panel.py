@@ -497,7 +497,7 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture"):
+        for path in ("/about", "/now", "/picture", "/image?id=1"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
@@ -532,10 +532,21 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     ("/choose", {"page": 0, "at": "1"}),
     ("/environment", {"page": 0}),
     ("/pick", {"name": 1}),
-    ("/use-group", {"page": 0, "name": "a", "used": "yes"}),
-    ("/save-group", {"version": 0, "name": "a", "old": None, "variables": [["Repo"]]}),
-    ("/save-group", {"version": 0, "name": "a", "old": None, "variables": {"Repo": "x"}}),
-    ("/delete-group", {"name": "a"}),
+    ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
+    ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),
+    ("/save-group", {"version": 0, "name": 1, "id": None, "variables": []}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [], "image": "x"}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "image": {"copy": True}}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "image": {"data": 1}}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "use": {"set": "a", "used": "yes", "runbook": None}}),
+    ("/delete-group", {"id": 1}),
+    ("/delete-group", {"version": 0, "id": True}),
+    ("/delete-group", {"version": 0, "id": "1"}),
     ("/new", {"run_id": 7}),
     ("/new", ["7"]),
     ("/reopen", {"run_id": "7"}),
@@ -556,6 +567,11 @@ def test_a_refused_press_says_why(server: PanelServer) -> None:
 @pytest.mark.parametrize("path", ["/driver.py", "/../cli.py", "/page.html"])
 def test_no_other_file_is_served(server: PanelServer, path: str) -> None:
     assert _ask(server, "GET", path)[0] == 404
+
+
+@pytest.mark.parametrize("query", ["", "?id=", "?id=x", "?id=-1", "?id=1.5"])
+def test_an_image_is_asked_for_by_a_whole_number(server: PanelServer, query: str) -> None:
+    assert _ask(server, "GET", f"/image{query}")[0] == 400
 
 
 @pytest.mark.parametrize("position", ["-1,0", "x", "5", "1,2,3", "9" * 20 + ",0"])
