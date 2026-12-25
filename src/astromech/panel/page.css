@@ -187,7 +187,7 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 
 /* In the middle: the parameters, or what needs your OK */
 #circuit { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
-#outcome-title, #needs-you-title { font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
+#outcome-title, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
 #why, #command { max-height: 9em; overflow-y: auto; }  /* a long one can't shrink the whole panel */
 #command { display: block; }
 #read { max-height: 260px; margin: 0 0 12px; padding: 10px 14px; overflow-y: auto; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; background: #0c0f13; border: 1px solid var(--edge); }
