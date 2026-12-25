@@ -1497,7 +1497,8 @@ def cmd_ui(
                              f"runbook set (--set FILE): there is no folder {folder} to "
                              "pick a set from")
         board = Board(folder=folder.absolute(), open_book=lambda book: _open_book(
-            args, svc, book, in_set=True))
+            args, svc, book, in_set=True),
+            groups=Path(os.path.abspath(args.sqlite_path)).parent / "variable-groups.json")
         if args.set:
             try:
                 board.load(args.set, given, args.resource)

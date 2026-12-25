@@ -111,11 +111,24 @@ class _Handler(LocalPageHandler):
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
-        if type(page) is int:
+        version = body.get("version")
+        if type(version) is int and isinstance(name, str):
+            if path == "/delete-group":
+                return lambda: board.delete_group(version, name)
+            old, variables = body.get("old"), body.get("variables")
+            if (path == "/save-group" and isinstance(old, str | None)
+                    and isinstance(variables, list) and all(map(_is_pair, variables))):
+                return lambda: board.save_group(
+                    version, old, name, [(one, value) for one, value in variables])
+        elif type(page) is int:
             if path == "/choose" and type(at) is int:
                 return lambda: board.choose(page, at)
             if path == "/environment" and isinstance(name, str):
                 return lambda: board.use(page, name)
+            used, runbook = body.get("used"), body.get("runbook")
+            if (path == "/use-group" and isinstance(name, str) and isinstance(used, bool)
+                    and isinstance(runbook, str | None)):
+                return lambda: board.use_group(page, name, used, runbook)
             if (path == "/start" and isinstance(resource, str) and isinstance(parameters, dict)
                     and all(isinstance(value, str) for value in parameters.values())):
                 return lambda: board.start(page, parameters, resource)
@@ -165,6 +178,12 @@ class _Handler(LocalPageHandler):
 
     def _say(self, status: int, message: str) -> None:
         self.send(status, "application/json", json.dumps({"message": message}).encode())
+
+
+def _is_pair(given: object) -> bool:
+    """Whether it is a variable's name and value."""
+    return (isinstance(given, list) and len(given) == 2
+            and all(isinstance(text, str) for text in given))
 
 
 def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:

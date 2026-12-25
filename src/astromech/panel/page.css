@@ -244,6 +244,28 @@ dialog h2 { margin: 0; font-size: 17px; letter-spacing: 0; text-transform: none;
 #log .error { color: var(--bad); }
 #log:empty::before { content: "Nothing yet"; color: var(--quiet); }
 
+/* The variable groups */
+#library { width: min(760px, 94vw); height: min(620px, 88vh); }
+#library-list, #group { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0 18px 14px; }
+#library p { margin: 0 0 12px; font-size: 14px; color: #98a2b3; }
+#library #library-trouble { margin: 0 18px 12px; padding: 9px 12px; border-left: 3px solid var(--bad); color: var(--bad); background: #0003; }
+#group-rows, #variables { padding: 0 4px; overflow-y: auto; }
+#group-rows { flex: 1; }
+.group-row { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 14px; align-items: center; padding: 8px 0; border-bottom: 1px solid #343b46; }
+.group-name { padding: 6px 10px; border: 0; border-radius: 6px; text-align: left; overflow-wrap: anywhere; background: none; }
+.group-name:hover, .group-name:focus-visible { background: #2f3744; }
+.group-name:focus-visible { outline-offset: -3px; }
+.group-name small { display: block; color: #98a2b3; }
+select { width: 100%; padding: 8px 10px; font: inherit; color: inherit; background: #2a303a; border: 1px solid var(--edge); border-radius: 6px; }
+#library input { border: 1px solid var(--edge); border-image: none; border-radius: 6px; }
+.variable { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; margin-bottom: 8px; padding: 3px; }
+.variable input { margin: 0; }
+#add-variable { align-self: flex-start; margin-top: 4px; }
+#library footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 14px; }
+#delete-group { margin-right: auto; color: var(--bad); }
+.plain.main { background: #2f5d9b; border-color: #5b8fd6; }
+#groups { margin-right: auto; padding: 4px 10px; font-size: 13px; overflow-wrap: anywhere; }
+
 /* The picker */
 #picker { width: min(620px, 94vw); height: min(600px, 86vh); }
 #picker p { margin: 0; padding: 0 18px; font-size: 13px; color: #98a2b3; }

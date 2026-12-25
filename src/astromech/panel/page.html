@@ -56,7 +56,7 @@
         <code id="command"></code>
       </section>
       <form id="form">
-        <div id="form-top"><h2 id="parameters">Parameters</h2><div id="environments" role="group" aria-label="Environment" hidden></div></div>
+        <div id="form-top"><h2 id="parameters">Parameters</h2><button id="groups" type="button" class="plain" hidden></button><div id="environments" role="group" aria-label="Environment" hidden></div></div>
         <p id="no-list" class="quiet" hidden>This runbook doesn't say what its parameters are. To add one,
           open the panel with <code>--parameter name=value</code>.</p>
         <div id="fields"></div>
@@ -111,6 +111,27 @@
   <input id="narrow" type="text" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false">
   <div id="things"></div>
   <p id="picker-count" role="status"></p>
+</dialog>
+
+<dialog id="library" aria-labelledby="library-title">
+  <header><h2 id="library-title">Variable groups</h2><button id="close-library" type="button" class="plain">Close</button></header>
+  <p id="library-trouble" role="alert" hidden></p>
+  <div id="library-list">
+    <p id="library-says"></p>
+    <div id="group-rows"></div>
+    <footer><button id="new-group" type="button" class="plain">New group</button></footer>
+  </div>
+  <form id="group" hidden>
+    <label>Group name<input id="group-name" type="text" maxlength="100" autocomplete="off" spellcheck="false" required></label>
+    <p>A runbook set uses a value by its name: <code>$(Repo)</code>. Values are kept as plain text, so don't put passwords here.</p>
+    <div id="variables"></div>
+    <button id="add-variable" type="button" class="plain">Add a variable</button>
+    <footer>
+      <button id="delete-group" type="button" class="plain">Delete group</button>
+      <button id="back-to-groups" type="button" class="plain">Cancel</button>
+      <button id="save-group" type="submit" class="plain main">Save</button>
+    </footer>
+  </form>
 </dialog>
 
 <dialog id="log-side" aria-labelledby="log-title">

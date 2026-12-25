@@ -151,6 +151,9 @@ function build() {
     button.addEventListener("click", () => press("environment", { page: about.page, name }));
     return button;
   }));
+  const using = (about.groups?.all ?? []).filter((group) => group.used);
+  $("groups").hidden = !about.groups;
+  $("groups").textContent = `Variable groups: ${using.map((group) => group.name).join(", ") || "none"}`;
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
@@ -462,7 +465,7 @@ function showBoxes() {
   const locked = now.run_id !== null;
   const none = resource === null && boxes.size === 0 && !tick && about.lists_parameters;
   $("parameters").hidden = none;
-  $("form-top").hidden = none && $("environments").hidden;
+  $("form-top").hidden = none && $("environments").hidden && $("groups").hidden;
   $("no-boxes").hidden = locked || !(now.needs || (none && !about.show));
   showText();
   showHidden();
@@ -611,6 +614,123 @@ buttons.approve.addEventListener("click", () => press("approve", { run_id: now.r
 for (const name of ["carry-on", "pause", "keep-going", "new"]) {
   buttons[name].addEventListener("click", () => press(name, { run_id: now.run_id }));
 }
+// The variable groups: a list that says what each is for, and a form to change one.
+let editing = null;  // the group in the form: its version, and its name before
+
+function libraryTrouble(message) {
+  $("library-trouble").textContent = message ?? "";
+  $("library-trouble").hidden = !message;
+}
+
+async function changeGroups(path, body) {
+  let done = false;
+  try {
+    await ask(path, body);
+    libraryTrouble(null);
+    done = true;
+  } catch (error) {
+    libraryTrouble(error.answered ? error.message : "The panel isn't answering.");
+  }
+  try { await lookOnce(); } catch { /* the next look says so */ }
+  return done;
+}
+
+function showGroups() {
+  editing = null;
+  $("library-title").textContent = "Variable groups";
+  $("library-list").hidden = false;
+  $("group").hidden = true;
+  const { all, unset } = about.groups;
+  $("library-says").textContent = [
+    all.length ? "Choose what each group is for in this set. A group for one runbook beats a group for everything."
+      : "There are no groups yet. A group keeps values, such as a repo and a branch, so you don't type them each time.",
+    unset.length ? `This set still needs: ${unset.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+  const { runbooks } = about.set;
+  $("group-rows").replaceChildren(...all.map((group) => {
+    const row = element("div", "", "group-row");
+    const names = Object.keys(group.variables);
+    const open = element("button", group.name, "group-name");
+    open.type = "button";
+    open.setAttribute("aria-label", `Edit ${group.name}`);
+    open.append(element("small", names.join(", ")));
+    open.addEventListener("click", () => editGroup(group));
+    const scope = document.createElement("select");
+    scope.setAttribute("aria-label", `What ${group.name} is for`);
+    // By place, not name: a runbook could be called anything.
+    scope.append(...["Not used", "Everything", ...runbooks.map((name) => `Only ${name}`)]
+      .map((text, at) => new Option(text, String(at))));
+    scope.value = String(!group.used ? 0 : group.runbook === null ? 1 : runbooks.indexOf(group.runbook) + 2);
+    scope.addEventListener("change", async () => {
+      const at = Number(scope.value);
+      await changeGroups("use-group", { page: about.page, name: group.name, used: at > 0, runbook: runbooks[at - 2] ?? null });
+      showGroups();
+      [...$("group-rows").querySelectorAll("select")][all.indexOf(group)]?.focus();
+    });
+    row.append(open, scope);
+    return row;
+  }));
+}
+
+function addVariable(name = "", value = "") {
+  const row = element("div", "", "variable");
+  const boxes = [["Name", name], ["Value", value]].map(([called, text]) => {
+    const box = document.createElement("input");
+    box.value = text;
+    box.placeholder = called;
+    box.autocomplete = "off";
+    box.spellcheck = false;
+    box.setAttribute("aria-label", called);
+    return box;
+  });
+  const remove = element("button", "Remove", "plain");
+  remove.type = "button";
+  remove.setAttribute("aria-label", `Remove ${name || "this variable"}`);
+  remove.addEventListener("click", () => row.remove());
+  row.append(...boxes, remove);
+  $("variables").append(row);
+  return boxes;
+}
+
+function editGroup(group) {
+  editing = { version: about.groups.version, old: group?.name ?? null };
+  libraryTrouble(null);
+  $("library-title").textContent = group ? group.name : "New group";
+  $("library-list").hidden = true;
+  $("group").hidden = false;
+  $("group-name").value = group?.name ?? "";
+  $("variables").replaceChildren();
+  // A new group starts with the names this set is still missing.
+  const starts = group ? Object.entries(group.variables) : about.groups.unset.map((name) => [name, ""]);
+  for (const [name, value] of starts) addVariable(name, value);
+  if (!starts.length) addVariable();
+  $("delete-group").hidden = !group;
+  $("delete-group").textContent = "Delete group";
+  $("group-name").focus();
+}
+
+$("groups").addEventListener("click", () => {
+  libraryTrouble(null);
+  showGroups();
+  $("library").showModal();
+});
+$("close-library").addEventListener("click", () => $("library").close());
+$("new-group").addEventListener("click", () => editGroup(null));
+$("back-to-groups").addEventListener("click", () => { libraryTrouble(null); showGroups(); });
+$("add-variable").addEventListener("click", () => addVariable()[0].focus());
+$("delete-group").addEventListener("click", async () => {
+  if ($("delete-group").textContent === "Delete group") {
+    $("delete-group").textContent = "Delete it for every set?";
+    return;
+  }
+  if (await changeGroups("delete-group", { version: editing.version, name: editing.old })) showGroups();
+});
+$("group").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const variables = [...$("variables").children].map((row) => [...row.querySelectorAll("input")].map((box) => box.value));
+  if (await changeGroups("save-group", { ...editing, name: $("group-name").value, variables })) showGroups();
+});
+
 // One picker for sets and for files. Typing narrows the list down.
 let things = [];
 let picked = () => {};
