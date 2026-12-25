@@ -160,7 +160,8 @@ def repo_problems(work: Path, repo: str) -> list[str]:
     address: a short name would mean guessing who hosts it."""
     if not (work / ".git").exists():
         return []  # git_problems says so
-    origin = _run(["git", "remote", "get-url", "origin"], work)
+    origin, repo = (re.sub(r"^(https?://)[^/@]*@", r"\1", text)  # leave out a user name
+                    for text in (_run(["git", "remote", "get-url", "origin"], work), repo))
     given, wanted = (text.replace("\\", "/").rstrip("/").removesuffix(".git").lower()
                      for text in (origin, repo))
     if given == wanted:

@@ -8,7 +8,8 @@
         --parameter tools=<the folder with the programs the checks use>
 
 It stops for you to read <run id>.pr.md, which is exactly what will be made
-public. Approve it, run the same command again, and the pull request is opened:
+public. The project can be on GitHub (sign in with `gh auth login`) or on Azure
+DevOps (`az login`). Approve it, run the same command again, and the pull request is opened:
 
     astromech approve --store sqlite --runbook samples.cli.bounded_team.release:runbook \\
         --run-id release-1 --stage open-pr --by "<your name>"
