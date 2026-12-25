@@ -295,8 +295,7 @@ def test_the_log_shows_what_a_call_used(run: BuildRun) -> None:
     run.reviewer()
     assert run.run() == DONE, run.printed
     [line] = token_lines(run, "Coder")
-    assert ("Tokens for the Coder (claude-sonnet-5-6), runbook bounded-team-build, "
-            f"run build-1, stage code-1, attempt 1: {counted(100)}]LOG]!>") in line
+    assert f"Tokens for the Coder (claude-sonnet-5-6), attempt 1: {counted(100)}]LOG]!>" in line
     assert 'component="Astromech"' in line
 
 
@@ -326,7 +325,7 @@ def test_a_call_with_no_counts_says_so(run: BuildRun) -> None:
     run.reviewer()
     assert run.run() == DONE, run.printed
     [line] = token_lines(run, "Coder")
-    assert "stage code-1, attempt 1: Claude Code reported no token counts]LOG]!>" in line
+    assert "attempt 1: Claude Code reported no token counts]LOG]!>" in line
     assert " 0" not in line.split("]LOG]!>")[0]  # no made-up count
 
 

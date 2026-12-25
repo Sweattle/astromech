@@ -82,8 +82,8 @@ class Job:
             self.say(f"The {speaker.value} is working")
             try:
                 return check(ask(role, prompt + note, answer_format,
-                                 folder=self.work, log=self.log, ctx=self._ctx,
-                                 attempt=attempt, claude=claude))
+                                 folder=self.work, log=self.log, attempt=attempt,
+                                 claude=claude))
             except AgentStopped as error:
                 self.stop(str(error))
             except BadAnswer as error:

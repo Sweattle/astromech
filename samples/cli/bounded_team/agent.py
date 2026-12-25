@@ -22,8 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from astromech.runner import StageContext
-
 from .agentlog import EXPLAIN, AgentLog
 from .runlog import RunLog, Speaker
 
@@ -66,7 +64,6 @@ def ask(
     *,
     folder: Path,
     log: RunLog,
-    ctx: StageContext,
     attempt: int | None = None,
     claude: Sequence[str] = ("claude",),
 ) -> dict[str, Any]:
@@ -75,8 +72,8 @@ def ask(
     `answer_format` is a JSON Schema. It controls the shape of the answer, not
     whether the answer makes sense: the caller must check that itself.
 
-    However the call ends, the log gets the tokens it used, named after the
-    stage in `ctx` and, in Build, the `attempt`.
+    However the call ends, the log gets the tokens it used and, in Build, which
+    `attempt` it was.
     """
     command = [
         *claude, "-p",
@@ -98,7 +95,7 @@ def ask(
     try:
         model_named = _run(command, prompt, role, folder, log, results)
     finally:
-        _log_tokens(log, role, ctx, attempt, results[-1] if results else None)
+        _log_tokens(log, role, attempt, results[-1] if results else None)
     result = results[-1]
 
     if result.get("is_error"):
@@ -121,7 +118,7 @@ def ask(
 
 
 def _log_tokens(
-    log: RunLog, role: Role, ctx: StageContext, attempt: int | None,
+    log: RunLog, role: Role, attempt: int | None,
     result: Mapping[str, Any] | None,
 ) -> None:
     """Write one line with the tokens a call used. A count we don't have is never a 0."""
@@ -142,8 +139,7 @@ def _log_tokens(
               else ", ".join(counts))
     which = "" if attempt is None else f", attempt {attempt}"
     log.write(Speaker.ASTROMECH,
-              f"Tokens for the {role.speaker.value} ({role.model}), runbook {ctx.runbook_id}, "
-              f"run {ctx.run_id}, stage {ctx.stage.value}{which}: {tokens}")
+              f"Tokens for the {role.speaker.value} ({role.model}){which}: {tokens}")
 
 
 def _run(
