@@ -245,26 +245,86 @@ dialog h2 { margin: 0; font-size: 17px; letter-spacing: 0; text-transform: none;
 #log:empty::before { content: "Nothing yet"; color: var(--quiet); }
 
 /* The variable groups */
-#library { width: min(760px, 94vw); height: min(620px, 88vh); }
-#library-list, #group { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0 18px 14px; }
+#library { width: calc(100vw - 16px); height: calc(100vh - 16px); max-width: none; max-height: none; }
 #library p { margin: 0 0 12px; font-size: 14px; color: #98a2b3; }
-#library #library-trouble { margin: 0 18px 12px; padding: 9px 12px; border-left: 3px solid var(--bad); color: var(--bad); background: #0003; }
-#group-rows, #variables { padding: 0 4px; overflow-y: auto; }
-#group-rows { flex: 1; }
-.group-row { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 14px; align-items: center; padding: 8px 0; border-bottom: 1px solid #343b46; }
-.group-name { padding: 6px 10px; border: 0; border-radius: 6px; text-align: left; overflow-wrap: anywhere; background: none; }
-.group-name:hover, .group-name:focus-visible { background: #2f3744; }
-.group-name:focus-visible { outline-offset: -3px; }
-.group-name small { display: block; color: #98a2b3; }
+#library #library-says { margin: 0; padding: 0 18px 8px; }
+#library-says:empty, #group-count:empty { display: none; }
+#library #library-trouble { margin: 8px 4px 0; padding: 9px 12px; border-left: 3px solid var(--bad); color: var(--bad); background: #0003; }
+#library-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr) clamp(200px, 28vw, 430px); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 0 18px 14px; }
+#list-pane, #group-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#group-list { flex: 1; min-height: 60px; margin: 10px 0; overflow-y: auto; }
+#group-list button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; text-align: left; overflow-wrap: anywhere; background: none; }
+#group-list button:hover, #group-list button:focus-visible { background: #2f3744; }
+#group-list button[aria-current=true] { color: #14171c; background: #f6e7cf; }
+#group-list button:focus-visible { outline-offset: -3px; }
+#group-list small { display: block; opacity: .75; }
+#group, #group-all { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+#group-all { margin: 0; padding: 0; border: 0; }
+#group-scroll { flex: 1; min-height: 0; padding: 4px; overflow-y: auto; overflow-wrap: anywhere; }
+#group-scroll label { margin-bottom: 6px; }
+#group-id { display: block; margin-bottom: 10px; font-size: 11px; color: var(--quiet); }
+#library table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+#library th { padding: 0 4px 4px; text-align: left; font-size: 13px; font-weight: 600; color: var(--quiet); }
+#library th:first-child { width: 34%; }
+#library th:last-child { width: 96px; }
+#library td { padding: 3px 4px; }
+#library td input { margin: 0; }
+#library td .plain { padding: 7px 10px; }
+#library h3 { margin: 18px 0 6px; font-size: 14px; }
+#image-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 13px; color: var(--quiet); }
+#uses { margin: 0; padding-left: 18px; font-size: 14px; }
 select { width: 100%; padding: 8px 10px; font: inherit; color: inherit; background: #2a303a; border: 1px solid var(--edge); border-radius: 6px; }
 #library input { border: 1px solid var(--edge); border-image: none; border-radius: 6px; }
-.variable { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; margin-bottom: 8px; padding: 3px; }
-.variable input { margin: 0; }
-#add-variable { align-self: flex-start; margin-top: 4px; }
-#library footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 14px; }
+#library footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 12px 4px 4px; }
 #delete-group { margin-right: auto; color: var(--bad); }
 .plain.main { background: #2f5d9b; border-color: #5b8fd6; }
 #groups { margin-right: auto; padding: 4px 10px; font-size: 13px; overflow-wrap: anywhere; }
+
+/* The holo pad, in the library's bottom right. The picture is 900 x 389; its ring
+   is centred 50% across and 39% down, and is 72% as wide. */
+#pad-pane { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; min-width: 0; min-height: 0; overflow: hidden; pointer-events: none; }
+#pad { position: relative; flex: none; width: min(100%, 60vh); aspect-ratio: 900 / 389; margin-top: 58%; background: url(parts/holo-pad.webp) center / 100% 100% no-repeat; }
+#beam { position: absolute; left: 14%; width: 72%; bottom: 61%; height: 175%; border-radius: 0 0 50% 50% / 0 0 8% 8%;
+  background: linear-gradient(#3aa8ff00, #3aa8ff1c 45%, #7fd0ff66); mask-image: linear-gradient(90deg, #0000, #000 18%, #000 82%, #0000); }
+#hologram { position: absolute; left: 14%; width: 72%; bottom: 68%; height: 155%; container-type: size; }
+#hologram:not([hidden]) { animation: holo-on .5s steps(1, end); }
+/* Its scan lines are cut out of it, so they only show on the picture or name. */
+#projection { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; opacity: .85;
+  mask-image: repeating-linear-gradient(#000 0 2px, #0007 2px 4px); mask-size: 100% 4px;
+  filter: drop-shadow(0 0 7px #3aa8ffcc); animation: holo-scan .6s linear infinite, holo-flicker 4s infinite, holo-glitch 7s infinite; }
+/* Grey first, squeezed into the middle tones (about .22 to .56) before the tint:
+   black stays visible, and white can't clip and so comes out blue too. */
+#holo-image { width: 100%; height: 100%; object-fit: contain; object-position: bottom; filter: grayscale(1) contrast(.44) brightness(.78) sepia(1) hue-rotate(165deg) saturate(4); }
+#holo-name { max-width: 100%; max-height: 100%; overflow: hidden; text-align: center; font: 700 14cqw/1.2 Consolas, monospace; color: #9fdcff; overflow-wrap: anywhere; text-shadow: 0 0 8px #2f9dff; }
+#holo-name.long { font-size: 8cqw; }
+@keyframes holo-on { 0% { opacity: 0; } 20% { opacity: .8; } 35% { opacity: .1; } 55% { opacity: 1; } 70% { opacity: .35; } 85% { opacity: 1; } }
+@keyframes holo-scan { to { mask-position: 0 4px; } }
+@keyframes holo-flicker { 0%, 40%, 44%, 100% { opacity: .85; } 42% { opacity: .65; } 77% { opacity: .78; } }
+@keyframes holo-glitch {
+  0%, 91%, 95%, 100% { transform: none; clip-path: none; }
+  92% { transform: translateX(-4%) skewX(4deg); clip-path: inset(18% 0 34% 0); }
+  93% { transform: translateX(3%); clip-path: inset(55% 0 8% 0); }
+  94% { transform: translateX(-1%); clip-path: none; }
+}
+
+/* A smaller window has no room for the pad, then none to set the parts side by side. */
+@media (max-width: 900px) {
+  #library-body { grid-template-columns: 220px minmax(0, 1fr); }
+  #pad-pane { display: none; }
+}
+@media (max-width: 680px), (max-height: 520px) {
+  #library[open] { display: block; overflow-y: auto; }
+  #library-body { display: block; }
+  #pad-pane { display: none; }
+  #group-list { flex: none; max-height: 30vh; }
+  #list-pane { margin-bottom: 18px; }
+  #group-scroll { overflow: visible; }
+}
+@media (max-width: 480px) {
+  #library tr { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 10px; }
+  #library th { display: none; }
+  #library td .plain { width: auto; }
+}
 
 /* The picker */
 #picker { width: min(620px, 94vw); height: min(600px, 86vh); }

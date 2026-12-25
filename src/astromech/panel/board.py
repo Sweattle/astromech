@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -10,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import images
 from .driver import Driver, Refused
 from .groups import GroupError, Library, UsedGroup, read_library, write_library
 from .picture import Pictures
@@ -48,6 +50,7 @@ class Board:
         self._groups_file = groups
         self._library = Library()
         self._version = 0  # changes when the variable groups do
+        self._broken = ""  # why the groups can't be read, while no set is loaded
         self._lock = threading.RLock()
         self.pictures = Pictures()
 
@@ -186,15 +189,27 @@ class Board:
 
     # -- variable groups ------------------------------------------------ #
 
+    def _keeps_groups(self) -> bool:
+        """A panel for sets, with somewhere to keep groups."""
+        return self._groups_file is not None and self._open_book is not None
+
     def _read_groups(self) -> None:
-        """Another panel may have changed them."""
-        if self._groups_file is None or self._set is None:
+        """Another panel may have changed them. With no set loaded, a file that
+        can't be read is only said, so a set can still be picked."""
+        if self._groups_file is None or not self._keeps_groups():
             return
         try:
             library = read_library(self._groups_file)
         except GroupError as error:
-            raise Refused(str(error)) from error
-        if library != self._library:
+            if self._set is not None:
+                raise Refused(str(error)) from error
+            if str(error) != self._broken:
+                self._broken, self._library = str(error), Library()
+                self._version += 1
+                self._page += 1
+            return
+        if library != self._library or self._broken:
+            self._broken = ""
             self._library = library
             self._version += 1
             self._page += 1
@@ -212,48 +227,136 @@ class Board:
         return [group for group in self._library.used_by(self._set_file())
                 if group.runbook in names]
 
-    def _change_groups(self, change: Callable[[Library], Library]) -> None:
+    def _write_groups(self, library: Library) -> None:
         assert self._groups_file is not None
-        try:
-            write_library(self._groups_file, change(self._library))
-        except GroupError as error:
-            raise Refused(str(error)) from error
+        write_library(self._groups_file, library)
         self._read_groups()
 
     def save_group(
-        self, version: int, old: str | None, name: str, variables: Sequence[tuple[str, str]],
-    ) -> None:
-        """Add a group, or change the one called `old`."""
-        with self._lock:
-            self._check_version(version)
-            self._change_groups(lambda library: library.save(old, name, variables))
+        self, version: int, old: int | None, name: str, variables: Sequence[tuple[str, str]],
+        image: Mapping[str, Any] | None = None, use: Mapping[str, Any] | None = None,
+    ) -> dict[str, int]:
+        """Add a group, or change the one with the ID `old`. All of it or none of it.
 
-    def delete_group(self, version: int, name: str) -> None:
+        `image` is {"data": base64}, {"copy": another group's ID} or {"remove": True}.
+        `use` says what it is for in the set the page showed: {"set": its file,
+        "used": bool, "runbook": name or None}. Without either, that stays."""
         with self._lock:
-            self._check_version(version)
-            self._change_groups(lambda library: library.delete(name))
+            groups_file = self._check_version(version)
+            written = ""
+            try:
+                library = self._library.changed(old, name, variables)
+                number = self._library.next_id if old is None else old
+                if use is not None:
+                    place = self._set_file()
+                    if use["set"] != str(place):
+                        raise Refused("The panel has moved on. Look again.")
+                    library = self._for_set(library, place, number, use["used"], use["runbook"])
+                library.checked()
+                data = None
+                if image is not None and "data" in image:
+                    data = images.decode(image["data"])
+                elif image is not None and "copy" in image:
+                    source = self._library.groups.get(image["copy"])
+                    if source is not None:  # one that can't be read isn't copied
+                        found = images.read(groups_file, image["copy"], source.image)
+                        data = found[1] if found else None
+                if data is not None:
+                    written = images.write(groups_file, number, data)
+                if image is not None:
+                    library = library.with_image(number, written)
+                try:
+                    self._write_groups(library)
+                except BaseException:
+                    if written:  # nothing says it is there
+                        kept = self._library.groups.get(number)
+                        images.remove(groups_file, number, kept.image if kept else "")
+                    raise
+            except GroupError as error:
+                raise Refused(str(error)) from error
+            if image is not None:
+                images.remove(groups_file, number, written)
+            return {"id": number}
 
-    def use_group(self, page: int, name: str, used: bool, runbook: str | None) -> None:
+    def delete_group(self, version: int, number: int) -> None:
+        with self._lock:
+            groups_file = self._check_version(version)
+            try:
+                self._write_groups(self._library.delete(number))
+            except GroupError as error:
+                raise Refused(str(error)) from error
+            images.remove(groups_file, number)
+
+    def use_group(self, page: int, number: int, used: bool, runbook: str | None) -> None:
         """Say what a group is for in this set: one runbook, everything or nothing."""
         with self._lock:
             place = self._set_file()
             self._read_groups()
             self._check_page(page)
-            assert self._set is not None
-            if runbook is not None and runbook not in {book.name for book in self._set.books}:
-                raise Refused("There is no such runbook in this set.")
-            if self._locked():
-                raise Refused("This set has a run. Choose New run on each runbook, "
-                              "then change its groups.")
-            self._change_groups(lambda library: library.use(place, name, runbook) if used
-                                else library.stop_using(place, name))
+            try:
+                library = self._for_set(self._library, place, number, used, runbook)
+                self._write_groups(library.checked())
+            except GroupError as error:
+                raise Refused(str(error)) from error
 
-    def _check_version(self, version: int) -> None:
-        self._set_file()
+    def _for_set(
+        self, library: Library, place: Path, number: int, used: bool, runbook: str | None,
+    ) -> Library:
+        """The library with the group's use in the loaded set changed, not yet checked."""
+        assert self._set is not None
+        links = library.used.get(str(place), {})
+        if (number in links, links.get(number)) == (used, runbook if used else None):
+            return library
+        if used and runbook is not None and runbook not in {book.name for book in self._set.books}:
+            raise Refused("There is no such runbook in this set.")
+        if self._locked():
+            raise Refused("This set has a run. Choose New run on each runbook, "
+                          "then change its groups.")
+        return (library.linked(place, number, runbook) if used
+                else library.stop_using(place, number))
+
+    def _check_version(self, version: int) -> Path:
+        """The groups file, if the page saw what is in it now."""
+        if self._groups_file is None or not self._keeps_groups():
+            raise Refused("Pick a runbook set first.")
         self._read_groups()
+        if self._broken:
+            raise Refused(self._broken)
         if version != self._version:
             raise Refused("The variable groups were changed somewhere else. "
                           "Go back to the list and open it again.")
+        return self._groups_file
+
+    def image(self, number: int) -> dict[str, str | None]:
+        """A group's image as a data: address, or None if it has none that works."""
+        with self._lock:
+            if self._groups_file is None or not self._keeps_groups():
+                raise Refused("Pick a runbook set first.")
+            self._read_groups()
+            group = self._library.groups.get(number)
+            found = images.read(self._groups_file, number, group.image) if group else None
+        if found is None:
+            return {"image": None}
+        return {"image": f"data:{found[0]};base64,{base64.b64encode(found[1]).decode()}"}
+
+    def _shown_groups(self) -> dict[str, Any]:
+        """Every group for the library, and what the loaded set does with them."""
+        library = self._library
+        used = {group.id: group for group in self._groups()}
+        return {
+            "version": self._version, "error": self._broken,
+            "set": str(self._set.path.resolve()) if self._set else None,
+            "unset": self._set.unset(list(used.values())) if self._set else [],
+            "all": [{
+                "id": number, "name": group.name, "variables": dict(group.variables),
+                "image": group.image, "copy": library.copy_name(number),
+                "used": number in used,
+                "runbook": used[number].runbook if number in used else None,
+                "uses": [{"file": place, "runbook": links[number]}
+                         for place, links in sorted(library.used.items()) if number in links],
+            } for number, group in sorted(library.groups.items(),
+                                          key=lambda one: one[1].name.casefold())],
+        }
 
     # -- what the page shows -------------------------------------------- #
 
@@ -268,6 +371,8 @@ class Board:
                 "resource_hidden": False, "show": None, "tick": None, "user": "",
                 "labels": {}, "groups": None,
             }
+            if self._keeps_groups():
+                shown["groups"] = self._shown_groups()
             if not self._drivers:
                 return shown
             shown |= self.driver.about()
@@ -284,15 +389,6 @@ class Board:
                               "by_variable": value.by_variable}
                 field["browse"] = field["name"] in book.browse
             place = self._value(book.resource)
-            if self._groups_file is not None:
-                used = {group.name: group for group in self._groups()}
-                shown["groups"] = {
-                    "version": self._version, "unset": self._set.unset(list(used.values())),
-                    "all": [{"name": name, "variables": dict(values), "used": name in used,
-                             "runbook": used[name].runbook if name in used else None}
-                            for name, values in sorted(self._library.groups.items(),
-                                                       key=lambda one: one[0].casefold())],
-                }
             return {
                 **shown, "resource": place.text or "", "resource_note": place.note,
                 "resource_by_variable": place.by_variable,

@@ -153,7 +153,10 @@ function build() {
   }));
   const using = (about.groups?.all ?? []).filter((group) => group.used);
   $("groups").hidden = !about.groups;
-  $("groups").textContent = `Variable groups: ${using.map((group) => group.name).join(", ") || "none"}`;
+  $("groups").textContent = set ? `Variable groups: ${using.map((group) => group.name).join(", ") || "none"}`
+    : "Variable groups";
+  $("no-set").textContent = ["Pick a runbook set to light the board.", about.groups?.error].filter(Boolean).join(" ");
+  refreshLibrary();
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
@@ -615,121 +618,440 @@ buttons.approve.addEventListener("click", () => press("approve", { run_id: now.r
 for (const name of ["carry-on", "pause", "keep-going", "new"]) {
   buttons[name].addEventListener("click", () => press(name, { run_id: now.run_id }));
 }
-// The variable groups: a list that says what each is for, and a form to change one.
-let editing = null;  // the group in the form: its version, and its name before
+// The variable groups' library: a list of them, the chosen one to change, and the
+// holo pad. Nothing is sent until Save or Delete.
+const MOST_BYTES = 1_000_000;  // the biggest request the panel takes
+const STILL = matchMedia("(prefers-reduced-motion: reduce)");
+let draft = null;   // the chosen group as it is on the page
+let made = 0;       // tells one new group or new image from the next
+let saving = false;
+let holoKey = null; // what the hologram is showing, or is about to
+let holoTimer = 0;
 
 function libraryTrouble(message) {
   $("library-trouble").textContent = message ?? "";
   $("library-trouble").hidden = !message;
+  // A small window scrolls as one, so the message could be out of sight.
+  if (message) $("library-trouble").scrollIntoView({ block: "nearest" });
 }
 
-async function changeGroups(path, body) {
-  let done = false;
-  try {
-    await ask(path, body);
-    libraryTrouble(null);
-    done = true;
-  } catch (error) {
-    libraryTrouble(error.answered ? error.message : "The panel isn't answering.");
-  }
-  try { await lookOnce(); } catch { /* the next look says so */ }
-  return done;
+const said = (error) => (error.answered ? error.message : "The panel isn't answering.");
+const groupOf = (id) => about.groups.all.find((group) => group.id === id);
+const rowsNow = () => [...$("variables").children].map((row) => [...row.querySelectorAll("input")].map((box) => box.value));
+const state = () => [$("group-name").value, JSON.stringify(rowsNow()), draft.mark, $("group-scope").value];
+// A copy is nowhere until it is saved.
+const dirty = () => draft !== null && (draft.copy || state().join("\n") !== draft.before.join("\n"));
+// What the form was filled from, to tell when it has to be filled again.
+const seenOf = (group) => JSON.stringify([group && { ...group, copy: null }, about.groups.set,
+  about.set?.runbooks, group ? null : about.groups.unset]);
+
+function warnOfLeaving(event) {
+  event.preventDefault();
+  event.returnValue = "";
 }
 
-function showGroups() {
-  editing = null;
-  $("library-title").textContent = "Variable groups";
-  $("library-list").hidden = false;
-  $("group").hidden = true;
-  const { all, unset } = about.groups;
-  $("library-says").textContent = [
-    all.length ? "Choose what each group is for in this set. A group for one runbook beats a group for everything."
-      : "There are no groups yet. A group keeps values, such as a repo and a branch, so you don't type them each time.",
-    unset.length ? `This set still needs: ${unset.join(", ")}.` : "",
-  ].filter(Boolean).join(" ");
-  const { runbooks } = about.set;
-  $("group-rows").replaceChildren(...all.map((group) => {
-    const row = element("div", "", "group-row");
-    const names = Object.keys(group.variables);
-    const open = element("button", group.name, "group-name");
-    open.type = "button";
-    open.setAttribute("aria-label", `Edit ${group.name}`);
-    open.append(element("small", names.join(", ")));
-    open.addEventListener("click", () => editGroup(group));
-    const scope = document.createElement("select");
-    scope.setAttribute("aria-label", `What ${group.name} is for`);
-    // By place, not name: a runbook could be called anything.
-    scope.append(...["Not used", "Everything", ...runbooks.map((name) => `Only ${name}`)]
-      .map((text, at) => new Option(text, String(at))));
-    scope.value = String(!group.used ? 0 : group.runbook === null ? 1 : runbooks.indexOf(group.runbook) + 2);
-    scope.addEventListener("change", async () => {
-      const at = Number(scope.value);
-      await changeGroups("use-group", { page: about.page, name: group.name, used: at > 0, runbook: runbooks[at - 2] ?? null });
-      showGroups();
-      [...$("group-rows").querySelectorAll("select")][all.indexOf(group)]?.focus();
-    });
-    row.append(open, scope);
-    return row;
+function guard() {
+  if (dirty()) addEventListener("beforeunload", warnOfLeaving);
+  else removeEventListener("beforeunload", warnOfLeaving);
+}
+
+const mayLeave = () => !saving && (!dirty() || confirm("This group has changes that aren't saved. Leave without saving them?"));
+
+function drawList() {
+  const { all, unset, error } = about.groups;
+  const words = $("group-search").value.toLowerCase();
+  const hits = all.filter((group) => [group.name, ...Object.keys(group.variables), ...Object.values(group.variables)]
+    .some((text) => text.toLowerCase().includes(words)));
+  const focused = $("group-list").contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  $("group-list").replaceChildren(...hits.map((group) => {
+    const button = element("button", group.name);
+    button.type = "button";
+    button.dataset.id = group.id;
+    button.setAttribute("aria-current", String(draft?.id === group.id));
+    if (group.used) button.append(element("small", group.runbook === null ? "Everything" : `Only ${group.runbook}`));
+    button.addEventListener("click", () => pickGroup(group.id));
+    return button;
   }));
+  if (focused !== null) ($("group-list").querySelector(`[data-id="${focused}"]`) ?? $("group-search")).focus();
+  $("group-count").textContent = words && !hits.length ? "No group matches." : "";
+  $("library-says").textContent = error || (unset.length ? `This set still needs: ${unset.join(", ")}.` : "");
+}
+
+function showNone() {
+  draft = null;
+  $("group").hidden = true;
+  $("no-group").hidden = false;
+  $("no-group").textContent = about.groups.all.length ? "Choose a group on the left, or make a new one."
+    : "There are no groups yet. A group keeps values, such as a repo and a branch, so you don't type them each time.";
+  showHologram();
+  guard();
 }
 
 function addVariable(name = "", value = "") {
-  const row = element("div", "", "variable");
-  const boxes = [["Name", name], ["Value", value]].map(([called, text]) => {
+  const row = document.createElement("tr");
+  const inputs = [name, value].map((text) => {
     const box = document.createElement("input");
     box.value = text;
-    box.placeholder = called;
     box.autocomplete = "off";
     box.spellcheck = false;
-    box.setAttribute("aria-label", called);
+    const cell = document.createElement("td");
+    cell.append(box);
+    row.append(cell);
     return box;
   });
   const remove = element("button", "Remove", "plain");
   remove.type = "button";
-  remove.setAttribute("aria-label", `Remove ${name || "this variable"}`);
-  remove.addEventListener("click", () => row.remove());
-  row.append(...boxes, remove);
+  const label = () => {
+    const called = inputs[0].value || "this variable";
+    inputs[0].setAttribute("aria-label", "Variable name");
+    inputs[1].setAttribute("aria-label", `Value of ${called}`);
+    remove.setAttribute("aria-label", `Remove ${called}`);
+  };
+  label();
+  inputs[0].addEventListener("input", label);
+  remove.addEventListener("click", () => {
+    const next = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    (next?.querySelector("input") ?? $("add-variable")).focus();
+    guard();
+  });
+  const cell = document.createElement("td");
+  cell.append(remove);
+  row.append(cell);
   $("variables").append(row);
-  return boxes;
+  return inputs;
 }
 
-function editGroup(group) {
-  editing = { version: about.groups.version, old: group?.name ?? null };
+// What the group is for in the loaded set. By place, not name: a runbook could be called anything.
+function fillScope(group) {
+  const runbooks = about.set?.runbooks ?? [];
+  draft.setFile = about.groups.set;
+  draft.runbooks = runbooks;
+  $("group-for").hidden = !about.set;
+  $("group-scope").replaceChildren(...["Not used", "Everything", ...runbooks.map((name) => `Only ${name}`)]
+    .map((text, at) => new Option(text, String(at))));
+  $("group-scope").value = String(!group?.used ? 0 : group.runbook === null ? 1 : runbooks.indexOf(group.runbook) + 2);
+}
+
+// Fills the form with a group, with a copy of one, or with a new one.
+function openDraft(group, copy = false) {
+  const id = group && !copy ? group.id : null;
+  draft = {
+    id, copy, version: about.groups.version, seen: seenOf(group),
+    key: id !== null && draft?.id === id ? draft.key : id ?? `new ${++made}`,
+    from: group?.id, token: group?.image ?? "", mark: 0, preview: null, picture: null,
+    image: copy && group.image ? { copy: group.id } : null,
+  };
   libraryTrouble(null);
-  $("library-title").textContent = group ? group.name : "New group";
-  $("library-list").hidden = true;
+  $("no-group").hidden = true;
   $("group").hidden = false;
-  $("group-name").value = group?.name ?? "";
+  $("group-name").value = copy ? group.copy : group?.name ?? "";
+  $("group-id").textContent = id === null ? "" : `ID ${id}`;
   $("variables").replaceChildren();
   // A new group starts with the names this set is still missing.
   const starts = group ? Object.entries(group.variables) : about.groups.unset.map((name) => [name, ""]);
   for (const [name, value] of starts) addVariable(name, value);
   if (!starts.length) addVariable();
-  $("delete-group").hidden = !group;
-  $("delete-group").textContent = "Delete group";
-  $("group-name").focus();
+  fillScope(copy ? null : group);
+  draft.before = state();
+  $("delete-group").hidden = $("copy-group").hidden = id === null;
+  $("uses").replaceChildren(...((id !== null && group.uses.length) ? group.uses.map((one) =>
+    element("li", `${one.file}: ${one.runbook === null ? "everything" : `only ${one.runbook}`}`))
+    : [element("li", "No set uses it.")]));
+  showImageButtons();
+  drawList();
+  showHologram();
+  guard();
 }
+
+function pickGroup(id) {
+  if (draft?.id === id && !dirty() && draft.version === about.groups.version) return;
+  if (mayLeave()) openDraft(groupOf(id));
+}
+
+// The panel looked again. What is being changed stays as it is.
+function refreshLibrary() {
+  if (!$("library").open || !about.groups) return;
+  drawList();
+  if (saving) return;
+  if (!draft) {
+    showNone();
+    return;
+  }
+  const group = draft.id === null ? undefined : groupOf(draft.id);
+  if (dirty()) {
+    if (draft.setFile !== about.groups.set) {
+      fillScope(group);
+      draft.before[3] = $("group-scope").value;
+      libraryTrouble("The loaded set changed, so check what this group is for in it.");
+    }
+    return;
+  }
+  if (draft.id !== null && !group) {
+    showNone();
+    return;
+  }
+  if (draft.seen === seenOf(group)) {
+    draft.version = about.groups.version;
+    return;
+  }
+  const controls = () => [...$("group").querySelectorAll("input, select, button")];
+  const at = controls().indexOf(document.activeElement);
+  openDraft(group);
+  if (at >= 0) controls()[at]?.focus();
+}
+
+function hasImage() {
+  return draft.image ? Boolean(draft.image.data || draft.image.copy) : draft.token !== "";
+}
+
+function showImageButtons() {
+  const has = hasImage();
+  $("add-image").textContent = has ? "Change image" : "Add image";
+  $("remove-image").hidden = !has;
+  $("image-says").textContent = has ? "" : "No image";
+}
+
+// The hologram: the old one cuts out, then the new one flickers on.
+function showHologram() {
+  if (!draft) {
+    holoKey = null;
+    clearTimeout(holoTimer);
+    $("hologram").hidden = $("beam").hidden = true;
+    return;
+  }
+  const name = $("group-name").value.trim() || "New group";
+  $("holo-name").textContent = name;
+  $("holo-name").classList.toggle("long", name.length > 24);
+  const wanted = JSON.stringify([draft.key, draft.mark, draft.token]);
+  if (wanted === holoKey) return;
+  holoKey = wanted;
+  clearTimeout(holoTimer);
+  $("hologram").hidden = true;
+  $("beam").hidden = false;
+  const { image, preview, token, from } = draft;
+  holoTimer = setTimeout(() => project(wanted, image, preview, token, from), STILL.matches ? 0 : 120);
+}
+
+async function project(wanted, image, preview, token, from) {
+  let source = image?.data ? preview : null;
+  try {
+    if (!image?.data && !image?.remove && token) source = (await ask(`image?id=${from}`)).image;
+    if (source) {
+      const picture = new Image();
+      picture.src = source;
+      await picture.decode();
+    }
+  } catch {
+    source = null;  // the name stands in for it
+  }
+  if (wanted !== holoKey) return;  // another group was chosen meanwhile
+  if (source) $("holo-image").src = source;
+  $("holo-image").hidden = !source;
+  $("holo-name").hidden = Boolean(source);
+  $("hologram").hidden = false;
+}
+
+function typeOf(bytes) {
+  const has = (at, values) => values.every((value, i) => bytes[at + i] === value);
+  if (has(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (has(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (has(0, [0x52, 0x49, 0x46, 0x46]) && has(8, [0x57, 0x45, 0x42, 0x50])) return "image/webp";
+  return null;
+}
+
+// The picture no longer than `side` either way, as a data: address. Each of the
+// three types is written as itself, so see-through parts stay.
+function drawn({ bitmap, type }, side) {
+  const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL(type, 0.9);
+}
+
+function useImage(address) {
+  draft.preview = address;
+  draft.image = { data: address.slice(address.indexOf(",") + 1) };
+}
+
+$("image-file").addEventListener("change", async () => {
+  const file = $("image-file").files[0];
+  $("image-file").value = "";  // so the same file can be chosen again
+  const mine = draft;
+  if (!file || !mine) return;
+  let picture = null;
+  try {
+    const type = typeOf(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+    if (!type) {
+      libraryTrouble("Only PNG, JPEG and WebP images work.");
+      return;
+    }
+    picture = { bitmap: await createImageBitmap(file), type, side: 1024 };
+  } catch {
+    libraryTrouble("That image can't be opened. It may be damaged.");
+    return;
+  }
+  if (draft !== mine) return;
+  let address = drawn(picture, picture.side);
+  while (address.length > MOST_BYTES * 0.9 && picture.side > 16) {
+    picture.side *= 0.8;
+    address = drawn(picture, picture.side);
+  }
+  draft.picture = picture;
+  draft.mark = ++made;
+  useImage(address);
+  libraryTrouble(null);
+  showImageButtons();
+  showHologram();
+  guard();
+});
+$("add-image").addEventListener("click", () => $("image-file").click());
+$("remove-image").addEventListener("click", () => {
+  draft.picture = draft.preview = null;
+  if (draft.id === null) draft.token = "";  // a copy just goes without one
+  // A group that had no saved image is back to how it was.
+  draft.image = draft.token ? { remove: true } : null;
+  draft.mark = draft.token ? ++made : 0;
+  showImageButtons();
+  showHologram();
+  guard();
+  $("add-image").focus();
+});
+
+function saveBody() {
+  const scope = $("group-scope").value;
+  const at = Number(scope);
+  const body = {
+    version: draft.version, id: draft.id, name: $("group-name").value, variables: rowsNow(), image: draft.image,
+    use: about.set && scope !== draft.before[3]
+      ? { set: draft.setFile, used: at > 0, runbook: draft.runbooks[at - 2] ?? null } : null,
+  };
+  const tooBig = () => new TextEncoder().encode(JSON.stringify(body)).length > MOST_BYTES;
+  while (tooBig() && draft.picture && draft.picture.side > 16) {
+    draft.picture.side *= 0.8;
+    useImage(drawn(draft.picture, draft.picture.side));
+    body.image = draft.image;
+  }
+  return tooBig() ? null : body;
+}
+
+$("group").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (saving || !draft) return;
+  const body = saveBody();
+  if (!body) {
+    libraryTrouble("That is too much to save at once. Use a smaller image or shorter values.");
+    return;
+  }
+  saving = true;
+  $("group-all").disabled = true;
+  let id = null;
+  try {
+    ({ id } = await ask("save-group", body));
+    libraryTrouble(null);
+    draft.id = id;
+    draft.copy = false;
+    draft.before = state();
+    guard();
+  } catch (error) {
+    libraryTrouble(said(error));
+  }
+  try { await lookOnce(); } catch { /* the next look says so */ }
+  saving = false;
+  $("group-all").disabled = false;
+  if (id !== null && groupOf(id)) openDraft(groupOf(id));
+  $("save-group").focus();
+});
+
+$("delete-group").addEventListener("click", async () => {
+  if (saving) return;
+  const group = groupOf(draft.id);
+  if (!group) {
+    libraryTrouble("That group isn't there any more.");
+    return;
+  }
+  const uses = group.uses.map((one) => `${one.file} (${one.runbook === null ? "everything" : `only ${one.runbook}`})`);
+  const who = uses.length ? `These sets use it:\n${uses.join("\n")}` : "No set uses it.";
+  if (!confirm(`Delete ${group.name}?\n\n${who}`)) return;
+  saving = true;
+  $("group-all").disabled = true;
+  let gone = false;
+  try {
+    await ask("delete-group", { version: draft.version, id: draft.id });
+    gone = true;
+    libraryTrouble(null);
+    draft = null;
+  } catch (error) {
+    libraryTrouble(said(error));
+  }
+  try { await lookOnce(); } catch { /* the next look says so */ }
+  saving = false;
+  $("group-all").disabled = false;
+  if (!gone) {
+    $("delete-group").focus();
+    return;
+  }
+  showNone();
+  drawList();
+  $("group-search").focus();
+});
+
+$("copy-group").addEventListener("click", () => {
+  const group = groupOf(draft.id);
+  if (!group || !mayLeave()) return;
+  openDraft(group, true);
+  $("group-name").focus();
+});
+$("new-group").addEventListener("click", () => {
+  if (!mayLeave()) return;
+  openDraft(null);
+  $("group-name").focus();
+});
+$("add-variable").addEventListener("click", () => {
+  addVariable()[0].focus();
+  guard();
+});
+$("group").addEventListener("input", guard);
+$("group").addEventListener("change", guard);
+$("group-name").addEventListener("input", showHologram);
+$("group-search").addEventListener("input", drawList);
 
 $("groups").addEventListener("click", () => {
   libraryTrouble(null);
-  showGroups();
+  $("group-search").value = "";
+  draft = null;
   $("library").showModal();
+  drawList();
+  showNone();
+  $("group-search").focus();
 });
-$("close-library").addEventListener("click", () => $("library").close());
-$("new-group").addEventListener("click", () => editGroup(null));
-$("back-to-groups").addEventListener("click", () => { libraryTrouble(null); showGroups(); });
-$("add-variable").addEventListener("click", () => addVariable()[0].focus());
-$("delete-group").addEventListener("click", async () => {
-  if ($("delete-group").textContent === "Delete group") {
-    $("delete-group").textContent = "Delete it for every set?";
-    return;
-  }
-  if (await changeGroups("delete-group", { version: editing.version, name: editing.old })) showGroups();
-});
-$("group").addEventListener("submit", async (event) => {
+
+function closeLibrary() {
+  if (!mayLeave()) return;
+  draft = null;
+  guard();
+  showHologram();
+  $("library").close();
+  $("groups").focus();
+}
+
+$("close-library").addEventListener("click", closeLibrary);
+// Escape is taken here: a browser may close a dialog on a second one whatever it says.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !$("library").open) return;
   event.preventDefault();
-  const variables = [...$("variables").children].map((row) => [...row.querySelectorAll("input")].map((box) => box.value));
-  if (await changeGroups("save-group", { ...editing, name: $("group-name").value, variables })) showGroups();
+  if (!event.repeat) closeLibrary();
+});
+$("library").addEventListener("cancel", (event) => {
+  // Backing out of the image chooser sends a cancel that bubbles up to here.
+  if (event.target !== $("library")) return;
+  event.preventDefault();
+  closeLibrary();
+});
+$("library").addEventListener("close", () => {
+  if (dirty()) $("library").showModal();  // closed some other way: nothing is lost
 });
 
 // One picker for sets and for files. Typing narrows the list down.
