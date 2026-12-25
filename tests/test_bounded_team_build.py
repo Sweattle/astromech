@@ -11,14 +11,15 @@ from typing import Any
 import pytest
 
 from astromech.cli import main
+from astromech.panel.lights import lights
 from samples.cli.bounded_team import attempt, build
 from samples.cli.bounded_team.agent import BadAnswer
 from samples.cli.bounded_team.candidate import set_aside, tree_id
 from samples.cli.bounded_team.roles import terms
-from samples.cli.bounded_team.verdict import check_enforcer
+from samples.cli.bounded_team.verdict import Answer, check_enforcer
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
-DONE, FAILED = 0, 1  # Astromech's exit codes
+DONE, FAILED, WAITING = 0, 1, 2  # Astromech's exit codes
 
 # The pretend repo's one file.
 FILE = "src/cli.py"
@@ -26,7 +27,8 @@ GOOD_CODE = {FILE: "x = 2\n"}
 
 PASS: dict[str, Any] = {"verdict": "PASS", "findings": [], "notes": []}
 REJECT: dict[str, Any] = {"verdict": "REJECT", "notes": [], "findings": [
-    {"where": "src/cli.py line 1", "problem": "It should be 3, not 2"}]}
+    {"where": "src/cli.py line 1", "problem": "It should be 3, not 2", "earlier": 0}]}
+CONFLICT = {**REJECT, "verdict": "SPECIFICATION_CONFLICT"}
 MET = {"id": 1, "met": True, "file": FILE, "line": 1, "why": "x is set here"}
 
 
@@ -39,6 +41,7 @@ class BuildRun:
         self.state.mkdir()
         self.claude = PretendClaude(folder)
         self.printed = ""
+        self._changes = 10
         self.contract: dict[str, Any] = {
             "job": "Make x 2", "commit": git(self.work, "rev-parse", "HEAD"),
             "requirements": [{"id": 1, "must": "x is 2", "proof": "Run it"}],
@@ -66,6 +69,28 @@ class BuildRun:
 
     def reviewer(self, answer: dict[str, Any] = PASS) -> None:
         self.claude.answer(answer)
+
+    def confirmer(self, answer: dict[str, Any] = PASS) -> None:
+        """The Code Reviewer, once the code has changed since the Enforcer's pass."""
+        self.enforcer(answer)
+
+    def new_code(self) -> None:
+        """A Coder that changes the code to something it hasn't been."""
+        self._changes += 1
+        self.code({FILE: f"x = {self._changes}\n"})
+
+    def strike_out(self) -> None:
+        """The Enforcer passes it, then the Code Reviewer never does."""
+        self.new_code()
+        self.enforcer()
+        self.reviewer(REJECT)
+        for _ in range(3):
+            self.new_code()
+            self.confirmer(REJECT)
+
+    def approve(self) -> None:
+        assert main(["approve", *self._common, "--stage", "round-2", "--by", "me"],
+                    environ={}, stdout=io.StringIO()) == DONE
 
     def run(self) -> int:
         out = io.StringIO()
@@ -180,24 +205,153 @@ def test_a_rejection_goes_to_a_new_coder_word_for_word(run: BuildRun) -> None:
     run.enforcer()
     run.reviewer(REJECT)
     run.code({FILE: "x = 3\n"})
-    run.enforcer()
-    run.reviewer()
+    run.confirmer()
     assert run.run() == DONE, run.printed
-    assert run.verdicts == [[*ALL_PASS[:2], ("Code Reviewer", False)], ALL_PASS]
+    # The Enforcer had passed it, so it isn't asked again.
+    assert run.verdicts == [[*ALL_PASS[:2], ("Code Reviewer", False)],
+                            [ALL_PASS[0], ALL_PASS[2]]]
     second = run.claude.prompts[3]
     assert "src/cli.py line 1: It should be 3, not 2" in second
     assert "+x = 2" in second
 
 
-def test_three_rejections_end_the_run_for_good(run: BuildRun) -> None:
-    for number in range(3):
-        run.code({FILE: f"x = {number + 5}\n"})
+def test_the_code_reviewer_checks_a_fix_against_what_the_enforcer_passed(run: BuildRun) -> None:
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)
+    run.new_code()
+    # It says yes without saying where the requirement is met, so it is asked again.
+    run.claude.answer(PASS)
+    run.confirmer()
+    assert run.run() == DONE, run.printed
+    asked = run.claude.prompts[4]
+    assert "1. src/cli.py line 1: x is set here" in asked
+    assert "1. src/cli.py line 1: It should be 3, not 2" in asked
+    assert run.record["retries_used"] == 1
+
+
+def test_a_first_look_is_free_and_the_strikes_are_shared(run: BuildRun) -> None:
+    for _ in range(3):
+        run.new_code()
+        run.enforcer(REJECT)  # the first is free, then strikes 1 and 2
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)  # free too
+    run.new_code()
+    run.confirmer(REJECT)  # strike 3
+    run.new_code()  # must not be reached
+    assert run.run() == WAITING, run.printed
+    assert len(run.claude.prompts) == 11
+    said = [line for line in run.log.splitlines() if "Strike " in line or "First look" in line]
+    assert ["First" in line for line in said] == [True, False, False, True, False]
+    assert "Strike 3 of 3" in said[-1]
+
+
+def test_a_coder_that_changes_nothing_after_a_rejection_is_a_strike(run: BuildRun) -> None:
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)
+    run.code()
+    run.new_code()
+    run.confirmer()
+    assert run.run() == DONE, run.printed
+    assert "Strike 1 of 3" in run.log
+    # The next Coder still hears what is really wrong.
+    assert "The Coder changed nothing" in run.claude.prompts[4]
+    assert "It should be 3, not 2" in run.claude.prompts[4]
+
+
+def test_a_yes_starts_round_two(run: BuildRun) -> None:
+    run.strike_out()
+    assert run.run() == WAITING, run.printed
+    assert run.run() == WAITING  # asking again starts nothing
+    out = io.StringIO()
+    main(["status", *run._common], environ={}, stdout=out)
+    for part in ("Round 1 is over: 3 strikes", "- Code Reviewer: src/cli.py line 1: It should be 3",
+                 "- Attempt 1: Enforcer passed it; Code Reviewer sent it back",
+                 "There is no Round 3"):
+        assert part in out.getvalue()
+    run.approve()
+    run.new_code()
+    run.confirmer()
+    assert run.run() == DONE, run.printed
+    assert "Round 2, attempt 5" in run.log
+    assert "Accepted on attempt 5" in run.log
+
+
+def test_round_two_has_three_strikes_and_no_free_look(run: BuildRun) -> None:
+    run.strike_out()
+    assert run.run() == WAITING
+    run.approve()
+    for _ in range(3):
+        run.new_code()
+        run.confirmer(REJECT)
+    run.new_code()  # must not be reached
+    assert run.run() == FAILED
+    assert "Round 2 is over: 3 strikes" in run.printed
+    assert run.run() == FAILED
+    assert len(run.claude.prompts) == 15
+
+
+def test_a_reviewer_that_never_looked_in_round_one_has_its_first_look_in_round_two(
+    run: BuildRun,
+) -> None:
+    for _ in range(4):
+        run.new_code()
         run.enforcer(REJECT)
-    run.code(GOOD_CODE)  # must never be reached
-    assert run.run() == FAILED
-    assert "all 3 attempts were rejected" in run.printed
-    assert run.run() == FAILED
-    assert len(run.claude.prompts) == 6
+    assert run.run() == WAITING, run.printed
+    run.approve()
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)
+    for _ in range(2):
+        run.new_code()
+        run.confirmer(REJECT)
+    run.new_code()
+    run.confirmer()
+    assert run.run() == DONE, run.printed
+
+
+def test_it_asks_once_it_has_spent_the_dollars(run: BuildRun) -> None:
+    run.contract["limits"]["dollars"] = 0.1
+    run.lock()
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)
+    assert run.run() == WAITING, run.printed
+    assert "it has spent $0.15 at list price" in run.log
+
+
+def test_the_panel_has_the_same_lights_in_both_rounds() -> None:
+    stages = [{"id": stage.value, "light": stage.light, "light_says": stage.light_says}
+              for stage in build.runbook.definition]
+    names = [f"{name}-{number}" for number in (1, 2, 3)
+             for name in ("code", "files", "enforcer", "review")]
+    assert [one["light"] or one["id"] for one in lights(stages)] == ["start", *names, "accept"]
+    second = [one["light"] for one in stages if one["light_says"] == "Round 2"]
+    assert list(dict.fromkeys(second)) == names
+
+
+def test_a_free_fix_stays_on_the_same_lights_and_a_strike_moves_on(run: BuildRun) -> None:
+    run.new_code()
+    run.enforcer()
+    run.reviewer(REJECT)  # free
+    run.new_code()
+    run.confirmer(REJECT)  # strike 1
+    run.new_code()
+    run.confirmer()
+    assert run.run() == DONE, run.printed
+    ids = [stage.value for stage in build.runbook.definition if stage.value.startswith("code")]
+    assert [ids[one["number"] - 1] for one in run.record["attempts"]] == [
+        "code-1", "code-1b", "code-2"]
+
+
+def test_a_build_with_no_problems_never_asks(run: BuildRun) -> None:
+    run.code(GOOD_CODE)
+    run.enforcer()
+    run.reviewer()
+    assert run.run() == DONE, run.printed
+    assert run.record["round_two"] is None
 
 
 def test_the_code_is_never_run(run: BuildRun, tmp_path: Path) -> None:
@@ -252,12 +406,21 @@ def test_an_answer_that_does_not_add_up_is_never_a_pass(
     small_repo: Path, bad: dict[str, Any],
 ) -> None:
     with pytest.raises(BadAnswer):
-        check_enforcer(bad, [1], small_repo, "HEAD")
+        check_enforcer(bad, [1], small_repo, "HEAD", 0)
 
 
 def test_an_answer_that_adds_up_is_taken(small_repo: Path) -> None:
-    assert check_enforcer({**PASS, "requirements": [MET]}, [1], small_repo, "HEAD") == (
-        "PASS", [], [])
+    assert check_enforcer({**PASS, "requirements": [MET]}, [1], small_repo, "HEAD", 0) == (
+        Answer("PASS", [], [], False, ("1. src/cli.py line 1: x is set here",)))
+
+
+@pytest.mark.parametrize("earlier", [-1, 2, True, "1"])
+def test_a_finding_cannot_point_to_an_earlier_problem_that_is_not_there(
+    small_repo: Path, earlier: Any,
+) -> None:
+    bad = {**REJECT, "findings": [{**REJECT["findings"][0], "earlier": earlier}]}
+    with pytest.raises(BadAnswer, match="no earlier problem"):
+        check_enforcer({**bad, "requirements": [MET]}, [1], small_repo, "HEAD", 1)
 
 
 def test_a_bad_answer_is_asked_again(run: BuildRun) -> None:
@@ -355,10 +518,9 @@ def test_a_usage_limit_stops_and_the_same_run_carries_on(run: BuildRun) -> None:
 
 @pytest.mark.parametrize("who", ["Coder", "Enforcer", "Code Reviewer"])
 def test_a_contract_that_cannot_be_met_stops_for_good(run: BuildRun, who: str) -> None:
-    conflict = {**REJECT, "verdict": "SPECIFICATION_CONFLICT"}
     run.code(GOOD_CODE, conflict="x can't be 2" if who == "Coder" else "")
-    run.enforcer(conflict if who == "Enforcer" else PASS)
-    run.reviewer(conflict)
+    run.enforcer(CONFLICT if who == "Enforcer" else PASS)
+    run.reviewer(CONFLICT)
     assert run.run() == FAILED
     assert f"the {who} says the contract can't be met" in run.printed
 
@@ -394,6 +556,7 @@ def test_accepted_code_that_changes_before_the_end_is_not_accepted(
     ("main moved", "main has moved"),
     ("ignored file", "files that Git ignores"),
     ("other repo", "not of someone/else"),
+    ("old contract", "does not allow 2 rounds of 3 strikes"),
 ])
 def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
     if spoil == "fingerprint":
@@ -403,6 +566,9 @@ def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
     elif spoil == "ignored file":
         (run.work / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
         (run.work / ".env").write_text("x", encoding="utf-8")
+    elif spoil == "old contract":
+        run.contract["limits"] = {"attempts": 3, "retries": 2}
+        run.lock()
     else:
         run.contract["publish"]["repo"] = "someone/else"
         run.lock()

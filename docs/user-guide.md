@@ -986,6 +986,36 @@ parameters. The panel takes a yes only for the text you were shown: if the text
 changes, you have to read it again, and if it can't be read, **Approve** stays
 off. `astromech approve` doesn't check this.
 
+### Asking only when it's needed
+
+Some gated stages often have nothing to approve, such as one that allows more tries
+when the first ones fail. Give the handler an `approval_needed` method:
+
+```python
+def approval_needed(self, ctx: StageContext) -> bool:
+    return tries_failed(ctx.parameters["file"])
+```
+
+If it returns `False`, the stage is passed over: nobody is asked, and `act` isn't
+called. Anything else asks for a yes, and so does an error. It should only read.
+
+### Sharing a light on the panel
+
+Stages that do the same job again can share one light, so a runbook with several
+tries doesn't fill the panel:
+
+```python
+Stage("code-1", light="code", light_says="Round 1")
+Stage("code-2", light="code", light_says="Round 1")
+Stage("code-3", light="code", light_says="Round 2")
+```
+
+The light shows the latest of them that has begun, with its words underneath. When a
+stage with new words begins, every shared light starts again with those words. A gated
+stage can share a light too: it shows there while it waits for its approval. If a
+stage turns the work down, it can call `ctx.record_output(StageOutput(sent_back=True))`,
+and its light goes dark and says "Sent back". The command line still lists every stage.
+
 ### Pausing a run
 
 `astromech pause` asks a run that is going to stop before its next stage:

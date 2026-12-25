@@ -64,7 +64,7 @@ def ask(
     *,
     folder: Path,
     log: RunLog,
-    round_number: int | None = None,
+    attempt: int | None = None,
     spent: Callable[[float], None] = lambda dollars: None,
     claude: Sequence[str] = ("claude",),
 ) -> dict[str, Any]:
@@ -74,7 +74,7 @@ def ask(
     whether the answer makes sense: the caller must check that itself.
 
     However the call ends, the log gets the tokens it used and, in Build, which
-    round it was, and `spent` is told what it cost, if Claude Code says.
+    attempt it was, and `spent` is told what it cost, if Claude Code says.
     """
     command = [
         *claude, "-p",
@@ -98,9 +98,9 @@ def ask(
     try:
         model_named = _run(command, prompt, role, folder, log, results)
     finally:
-        _log_tokens(log, role, round_number, results[-1] if results else None)
+        _log_tokens(log, role, attempt, results[-1] if results else None)
         cost = results[-1].get("total_cost_usd") if results else None
-        if type(cost) in (int, float) and cost > 0:
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
             spent(cost)
     result = results[-1]
 
@@ -124,7 +124,7 @@ def ask(
 
 
 def _log_tokens(
-    log: RunLog, role: Role, round_number: int | None,
+    log: RunLog, role: Role, attempt: int | None,
     result: Mapping[str, Any] | None,
 ) -> None:
     """Write one line with the tokens a call used. A count we don't have is never a 0."""
@@ -143,7 +143,7 @@ def _log_tokens(
             missing += 1
     tokens = ("Claude Code reported no token counts" if missing == len(_COUNTS)
               else ", ".join(counts))
-    which = "" if round_number is None else f", round {round_number}"
+    which = "" if attempt is None else f", attempt {attempt}"
     log.write(Speaker.ASTROMECH,
               f"Tokens for the {role.speaker.value} ({role.model}){which}: {tokens}")
 

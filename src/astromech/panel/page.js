@@ -221,14 +221,17 @@ function fitAgain() {
 
 function showStage(stage, run, small) {
   // A stage that had nothing to do stays dark, and says it was skipped.
-  const state = stage.idle ? "not-started" : stageState(stage, run);
+  // One that sent the work back is dark too, until it looks again.
+  const back = stage.sent_back && stage.state === "completed";
+  const state = stage.idle || back ? "not-started" : stageState(stage, run);
   const waiting = state === "waiting";
   const item = element("li", "", state);
-  const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : STAGES[state] ?? state);
+  const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : back ? "Sent back" : STAGES[state] ?? state);
   const asks = stage.gated && !stage.approved_by && !waiting && !stage.idle;
   // A small tile's own light says it hasn't started.
-  if (small && state === "not-started" && !stage.idle) says.className = "unseen";
-  item.append(element("b", stage.id), says);
+  if (small && state === "not-started" && !stage.idle && !back) says.className = "unseen";
+  item.append(element("b", stage.light || stage.id), says);
+  if (stage.light_says) item.append(element("span", stage.light_says));
   if (asks) item.append(element("span", stage.asks_if_needed ? "May ask" : "Asks first"));
   if (stage.approved_by) item.append(element("span", `Approved by ${stage.approved_by}`, small ? "unseen" : ""));
   return item;
@@ -245,8 +248,10 @@ function showStages() {
     list.dataset.across = !many ? "" : stages.length > 8 ? "7" : stages.length > 4 ? "3" : String(stages.length);
     list.replaceChildren(...stages.map((stage) => showStage(stage, now.boards[at], many)));
   });
+  // Work that was sent back goes back to an earlier light, so the count does too.
+  const here = now.stages.findIndex((stage) => stage.id === now.stage && stage.state !== "completed");
   const done = now.stages.filter((stage) => stage.state === "completed").length;
-  const at = now.run_id === null ? 0 : Math.min(done + 1, now.stages.length);
+  const at = now.run_id === null ? 0 : here >= 0 ? here + 1 : Math.min(done + 1, now.stages.length);
   $("boards").hidden = !now.stages.length;
   $("count-now").textContent = !now.stages.length ? "--/--" : `${two(at)}/${two(now.stages.length)}`;
 }
@@ -305,7 +310,7 @@ function showPace() {
   const [before, latest] = $("pace-under").children;
   before.textContent = !past.length ? "no past runs" : past.length === 1 ? "last run" : `last ${past.length} runs`;
   latest.textContent = "now";
-  $("pace-name").textContent = stage.id;
+  $("pace-name").textContent = stage.light || stage.id;
   $("pace-say").textContent = !past.length ? (took === null ? "" : short(took))
     : took === null ? `Usually ${short(usual)}` : `${short(took)}, usually ${short(usual)}`;
 }

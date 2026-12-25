@@ -99,7 +99,7 @@ class ReleaseRun:
 
         (self.work / FILE).write_text("x = 2\n", encoding="utf-8")
         tree = tree_id(self.work)
-        self.built = Record(self.fingerprint, 0, [
+        self.built = Record(self.fingerprint, 0, attempts=[
             Attempt("0" * 40, [Verdict("Enforcer", False, "0" * 40, ("x was 5",))]),
             Attempt(tree, [Verdict(judge.value, True, tree) for judge in JUDGES])])
         self.build_file = self.state / "build-1.build.json"

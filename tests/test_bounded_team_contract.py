@@ -87,8 +87,9 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
                  "- Tidy the names", fingerprint,
                  "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
                  "- In me/tool, from branch bounded-team/plan-1 into main",
-                 "- Attempts at the job: 3",
-                 "4.5 hours and $49 at list price"):
+                 "- Build stops to ask you at 3 strikes, or once it has spent $15 at list price",
+                 "7.5 hours and $42 at list price",
+                 "up to $26 more. There is no Round 3"):
         assert part in readable
     assert bench.written == ["plan-1.contract.json", "plan-1.contract.md"]
 

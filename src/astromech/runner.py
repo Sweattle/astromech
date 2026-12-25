@@ -123,16 +123,20 @@ class StageOutput:
     `artifact_digests`, and `text` (keep it short) is added to its `after_state`.
     `nothing_to_do` says the stage wasn't needed this time, such as a second try
     after the first one worked. The panel leaves its light off and says it was skipped.
+    `sent_back` says the stage did its job and turned the work down, so an earlier
+    kind of stage has to be done again. The panel says that on its light.
     """
 
     exit_codes: tuple[int, ...] = ()
     digests: tuple[str, ...] = ()
     text: str | None = None
     nothing_to_do: bool = False
+    sent_back: bool = False
 
 
-# What such a stage's audit record ends with.
+# What such stages' audit records end with.
 NOTHING_TO_DO = "(nothing to do)"
+SENT_BACK = "(sent back)"
 
 
 def _ignore_output(output: StageOutput) -> None:
@@ -1410,6 +1414,8 @@ class Runner:
                                else output.text)
             if output.nothing_to_do:
                 after_state = f"{after_state or ''}\n{NOTHING_TO_DO}".strip()
+            elif output.sent_back:
+                after_state = f"{after_state or ''}\n{SENT_BACK}".strip()
         claims = json.dumps(
             {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,

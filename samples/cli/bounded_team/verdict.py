@@ -27,6 +27,7 @@ class Answer(NamedTuple):
     findings: list[str]
     notes: list[str]
     again: bool  # a finding is a problem that had already been found
+    met: tuple[str, ...] = ()  # each requirement, and where the code meets it
 
 
 def an_object(**parts: Any) -> dict[str, Any]:
@@ -57,7 +58,8 @@ Fill in:
   missing. "problem" is what goes wrong, and when. "earlier" is the number of the
   earlier problem it is, if that one is still there or has come back, and 0 if it
   is new. A different problem in the same place is new. PASS has none. The other
-  two have at least one. List everything you find: each time round costs money.
+  two have at least one. List everything you find: the Coder only gets a
+  few goes.
 - notes: anything worth saying that should not hold up the work.
 """
 
@@ -83,12 +85,35 @@ with an example of when it goes wrong. Taste and extra ideas go in notes.
 """
 
 
+# For the Code Reviewer, once the code has changed since the Enforcer passed it.
+_CONFIRMER = """\
+You are the Code Reviewer. The Enforcer passed an earlier version of this change
+and will not look again. The Coder has worked on it since. Decide two things:
+
+1. Is it right? Try to show that it is wrong: the problems found before, new
+   bugs, broken cases, tests that would pass even if the code were broken.
+2. Is everything the Enforcer passed still true? Every requirement must still be
+   met, and nothing may have been added that no requirement needs.
+
+Reject if either answer is no. Reject only for a real defect you can describe,
+with an example of when it goes wrong. Taste and extra ideas go in notes.
+"""
+
+
 def enforcer_prompt(contract: str, change: str, earlier: Sequence[str]) -> str:
     return _join(_ENFORCER, _RULES + _ENFORCER_EXTRA, contract, change, earlier)
 
 
 def reviewer_prompt(contract: str, change: str, earlier: Sequence[str]) -> str:
     return _join(_REVIEWER, _RULES, contract, change, earlier)
+
+
+def confirmer_prompt(contract: str, change: str, earlier: Sequence[str],
+                     met: Sequence[str]) -> str:
+    return "\n".join([
+        _join(_CONFIRMER, _RULES + _ENFORCER_EXTRA, contract, change, earlier),
+        "", "What the Enforcer passed, and where it was in the earlier version:",
+        quote("passed", "\n".join(met))])
 
 
 def _join(who: str, rules: str, contract: str, change: str, earlier: Sequence[str]) -> str:
@@ -130,7 +155,8 @@ def check_review(answer: Mapping[str, Any], earlier: int) -> Answer:
 def check_enforcer(
     answer: Mapping[str, Any], wanted: list[int], work: Path, tree: str, earlier: int,
 ) -> Answer:
-    """As `check_review`, and every requirement must be answered, with evidence."""
+    """As `check_review`, and every requirement must be answered, with evidence. For the
+    Enforcer, and for the Code Reviewer once the code has changed since."""
     checked = check_review(answer, earlier)
     try:
         items = list_in(answer, "requirements")
@@ -144,12 +170,14 @@ def check_enforcer(
     if sorted(ids, key=str) != sorted(wanted, key=str):
         raise BadAnswer(f"it must answer requirements {wanted} once each, not {ids}")
 
+    met = []
     for item in items:
         if item["met"]:
             check_evidence(item, work, tree)
+            met.append(f"{item['id']}. {item['file']} line {item['line']}: {tidy(item['why'])}")
         elif checked.verdict == PASS:
             raise BadAnswer(f"it says PASS but requirement {item['id']} is not met")
-    return checked
+    return checked._replace(met=tuple(met))
 
 
 def check_evidence(item: Mapping[str, Any], work: Path, tree: str) -> None:

@@ -791,6 +791,8 @@ def _stage_rows(
         }
         if stage.gated and isinstance(runbook.handler(stage), AsksIfNeeded):
             row["asks_if_needed"] = True
+        if stage.light:
+            row |= {"light": stage.light, "light_says": stage.light_says}
         if run is not None and svc is not None:
             record = svc.ledger.lookup(run.runbook_id, run.run_id, stage, run.resource_id)
             row["state"] = record.state.value if record else "not-started"

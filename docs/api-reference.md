@@ -143,15 +143,20 @@ stage started with a plain REST call (no SDK poller):
 
 `stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none).
 
+A gated stage's handler can have `approval_needed(ctx) -> bool` (`AsksIfNeeded`).
+`False` passes the stage over: nobody is asked and `act` isn't called. Anything else,
+an error too, asks for approval. It must only read.
+
 ### `StageContext` (frozen dataclass)
 
 `runbook_id`, `run_id`, `resource_id`, `stage`, `parameters: Mapping[str, str]`,
 `fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
 gone; call it between side effects inside a long `act`), and
-`record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False))`, which puts
+`record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False, sent_back=False))`, which puts
 those on the stage's terminal audit record (`native_exit_codes`,
 `artifact_digests`, and `text` added to `after_state`). `nothing_to_do=True` says the
-stage wasn't needed this time: the panel leaves it dark and says "Skipped". The last call wins; it is
+stage wasn't needed this time: the panel leaves it dark and says "Skipped". `sent_back=True`
+says the stage turned the work down: the panel says "Sent back". The last call wins; it is
 kept only for the run in progress.
 
 `save_operation(url)` saves the URL Azure gave for a request it accepted (the
@@ -391,11 +396,12 @@ stage list.
 
 ### `Stage` (frozen dataclass)
 
-`Stage(value: str, reversibility: Reversibility = REVERSIBLE, gated: bool = False)`
+`Stage(value: str, reversibility: Reversibility = REVERSIBLE, gated: bool = False, light: str = "", light_says: str = "")`
 
 `value` is the stage id and must match `^[a-z0-9][a-z0-9-]{0,62}$` (so `|` can
 never appear in a ledger key); anything else raises `ValueError`. `gated` means the
-stage needs upstream approval. `irreversible` (property) is true for
+stage needs upstream approval. Stages with the same `light` share one on the panel,
+with `light_says` on it; neither is part of what makes two stages equal. `irreversible` (property) is true for
 `IRREVERSIBLE` and `POINT_OF_NO_RETURN`.
 
 ### `Parameter` (frozen dataclass)

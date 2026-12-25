@@ -77,7 +77,7 @@ class Job:
 
     def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
             check: Callable[[dict[str, Any]], T], claude: Sequence[str],
-            round_number: int | None = None) -> T:
+            attempt: int | None = None) -> T:
         """Ask until the answer can be used, or this run has no retries left."""
         role = approved_role(self.contract, speaker)
         note = ""
@@ -86,7 +86,7 @@ class Job:
             try:
                 return check(ask(role, prompt + note, answer_format,
                                  folder=self.work, log=self.log,
-                                 round_number=round_number, spent=self._spent,
+                                 attempt=attempt, spent=self._spent,
                                  claude=claude))
             except AgentStopped as error:
                 self.stop(str(error))

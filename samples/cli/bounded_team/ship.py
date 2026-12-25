@@ -69,7 +69,7 @@ class Release(Job):
             built = self.built()
             # The contract's retries are for the whole job, so Build's count too.
             self.record = ReleaseRecord(self.fingerprint, built.retries_used,
-                                        built.attempts[-1].tree)
+                                        tree=built.attempts[-1].tree)
         self.same_contract()
 
     def built(self) -> Record:
@@ -79,7 +79,7 @@ class Release(Job):
         built = load_record(self.build_path)
         if built.contract != self.fingerprint:
             self.stop("that Build run was for a different contract")
-        if not built.attempts or not built.attempts[-1].accepted:
+        if not built.accepted:
             self.stop("that Build run has not ended with accepted code")
         return built
 
@@ -305,10 +305,10 @@ def _as_written(release: Release) -> str:
 def _reviews(built: Record) -> str:
     """Every verdict from Build, the rejections too."""
     return "\n".join(
-        f"Round {attempt.round}, {v.by}: {'PASS' if v.passed else 'REJECT'}"
+        f"Attempt {number}, {v.by}: {'PASS' if v.passed else 'REJECT'}"
         + "".join(f"\n  Finding: {text}" for text in v.findings)
         + "".join(f"\n  Note: {text}" for text in v.notes)
-        for attempt in built.attempts for v in attempt.verdicts)
+        for number, attempt in enumerate(built.attempts, start=1) for v in attempt.verdicts)
 
 
 def _pull_request(release: Release) -> str:
