@@ -528,6 +528,11 @@ ran with; a further edit needs another. Approvals already given stay in force.
 | `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
 | `ui` | Runs one runbook from a page in the browser. See [The panel](#the-panel) | `--runbook` |
 | `scomp` | Shows a live log in the browser. See [Scomp Trace](#scomp-trace) | A log file or folder |
+| `groups` | Lists and changes [variable groups](#variable-groups) | A groups file |
+
+`plan`, `run`, `status`, `approve`, `reopen`, `repin`, `audit` and `pause` also
+take `--set FILE` in place of `--runbook`. See
+[Running a set from the command line](#running-a-set-from-the-command-line).
 
 Command-specific options:
 
@@ -542,6 +547,11 @@ Command-specific options:
 | `--evidence` (or `--reference`) | `approve` | Where the approval is recorded: a URL or ticket id |
 | `--require-distinct-approver` (or `ASTROMECH_REQUIRE_DISTINCT_APPROVER=true`) | `approve` | Four eyes: refuse if the only approver started the run |
 | `--confirm-irreversible` | `reopen` | Required to reopen an irreversible stage |
+| `--set FILE` | all but `scomp` | A [runbook set](#runbook-sets). Not with `--runbook` |
+| `--name RUNBOOK` | with `--set` | One runbook of the set (`groups use`: what the group is for) |
+| `--environment NAME` | `plan`, `run` with `--set` | The set's environment |
+| `--group NAME[=RUNBOOK]` | `plan`, `run` with `--set` | Use this group, for the whole set or one runbook, instead of the set's own; repeat for more |
+| `--groups-file` | `plan`, `run`, `groups`, `ui` | Where the variable groups are |
 
 `reopen --by` defaults to `BUILD_REQUESTEDFOR` or your user name. `approve` and
 `repin` have no default for `--by`.
@@ -572,6 +582,7 @@ once.
 | `--audit-file` | `ASTROMECH_AUDIT_FILE` | `astromech-audit.jsonl` |
 | `--lease-ttl` | `ASTROMECH_LEASE_TTL` | `300` seconds |
 | `--result-file` | `ASTROMECH_RESULT_FILE` | none |
+| `--groups-file` | `ASTROMECH_GROUPS_FILE` | `variable-groups.json` beside the SQLite file; none with another store |
 | `--log-format` | `ASTROMECH_LOG_FORMAT` | `auto` (or `plain`, `azure-devops`) |
 | `--json` | | off: print only the JSON result |
 | `-v`, `--verbose` | | off |
@@ -842,6 +853,93 @@ which name, so you never have to guess which one won.
   groups again. A file from before groups had IDs is still read.
 - **Images are kept in** the `variable-group-images` folder beside that file.
 
+#### Groups from the command line
+
+`astromech groups` does what the library on the page does, with the same rules.
+It uses the file beside the SQLite store, or the one `--groups-file` names.
+
+```bash
+astromech groups list
+astromech groups create Website Repo=https://example.com/site Branch=main
+astromech groups show Website                  # its values, and the sets that use it
+astromech groups set Website Branch=release    # add or change a variable
+astromech groups remove Website Branch
+astromech groups rename Website Site
+astromech groups use Site --set sets/deploy.json --everything
+astromech groups use Site --set sets/deploy.json --name Plan   # one runbook
+astromech groups use Site --set sets/deploy.json --unused
+astromech groups delete Site --even-if-used    # the flag is needed if a set uses it
+```
+
+The command line can't tell whether an open panel has a run of the set, so it
+doesn't refuse a change for that reason. Images are set on the page.
+
+### Running a set from the command line
+
+```bash
+export ASTROMECH_STORE=sqlite
+astromech plan --set sets/deploy.json --environment Test       # starts nothing
+astromech run --set sets/deploy.json --environment Test --run-id 42
+```
+
+`--run-id` names one **trip** through the set. Each runbook's own run is called
+`<run id>-<runbook name>`, such as `42-Plan`, and `$(Plan.run)` and
+`$(Plan.fingerprint)` come only from this trip's Plan, once it has finished.
+
+`run` goes through the runbooks in order. It stops at an approval, a failure, a
+pause, a missing value, or (exit 6) a web address left for a person. Give the
+same command again to carry on. Finished runbooks aren't run again, a run that
+has begun keeps its values, and the trip keeps its environment.
+
+```bash
+astromech status --set sets/deploy.json --run-id 42            # every runbook
+astromech approve --set sets/deploy.json --name Apply --run-id 42 --stage swap --by ann
+astromech run --set sets/deploy.json --run-id 42               # carries on
+```
+
+- `--name Plan` runs or acts on one runbook. `approve`, `pause`, `reopen`,
+  `repin` and `audit` need it.
+- `--parameter` and `--resource` beat what the set says, as typing in a box does.
+  They go to each runbook still to start that takes them, or with `--name` to that
+  one alone. A value the set hides can't be changed. A set's tick box is
+  `--parameter name=yes`.
+- A group is tied to a set by where the set's file is. On another computer, pick
+  groups with `--group NAME` or `--group NAME=RUNBOOK`; nothing is saved.
+
+In Azure DevOps, keep the set and the groups file in the repository and name the
+groups with `--group`. The runner and approver connections are set up as in the
+[pipeline sample](#the-azure-devops-sample):
+
+```yaml
+variables:
+  ASTROMECH_TABLE_ENDPOINT: https://<account>.table.core.windows.net
+  ASTROMECH_GROUPS_FILE: $(Build.SourcesDirectory)/sets/variable-groups.json
+  ASTROMECH_CREDENTIAL: azure-pipelines
+stages:
+- stage: Run
+  jobs:
+  - job: run
+    steps:
+    - task: AzureCLI@2
+      name: set
+      env: { SYSTEM_ACCESSTOKEN: $(System.AccessToken) }
+      inputs:
+        azureSubscription: runner-connection
+        addSpnToEnvironment: true
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: >
+          astromech run --set sets/deploy.json --environment Test
+          --run-id $(Build.BuildId) --group Website --wait-ok
+# The approval stage then runs, with the approver connection:
+#   astromech approve --set sets/deploy.json --name $(runbook) --run-id $(Build.BuildId)
+#     --stage $(stage) --by <who approved>
+# and a last stage gives the same `run` command again to carry on.
+```
+
+`$(runbook)` and `$(stage)` there stand for the first step's output variables.
+`runId` stays the trip's id, so it can be passed back as `--run-id`.
+
 ### Scomp Trace
 
 `astromech scomp` shows a log in your browser as it is written:
@@ -913,7 +1011,10 @@ goes in the audit trail when the run stops.
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
 | 6 | Paused: someone [asked it to](#pausing-a-run), or Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to carry on |
-| 64 | Bad request: unknown runbook, run or stage, or a missing setting | Read the message and fix the command |
+| 64 | Bad request: unknown runbook, run or stage, a missing setting, or a set value that is missing | Read the message and fix the command |
+
+With `--set`, `run` also ends 6 when a runbook finishes and leaves a web address
+for a person; give the command again to go on.
 
 ### Azure DevOps output
 
@@ -930,7 +1031,9 @@ Inside Azure DevOps (`TF_BUILD=True`, or `--log-format azure-devops`):
 | `outcome` | `succeeded`, `failed`, `waiting-for-approval`, `indeterminate`, `busy`, `runbook-changed`, `paused`, `bad-request`, or the command's own outcome (`approved`, `reopened`, `repinned`, `plan`...) |
 | `exitCode` | The exit code |
 | `stage` | The stage the run stopped on, if any |
-| `runId` | The run id |
+| `runId` | The run id (with `--set`, the trip's: what you gave as `--run-id`) |
+| `runbook` | With `--set`: the runbook the trip is at |
+| `runbookRunId` | With `--set`: that runbook's own run id |
 | `auditHeadHash` | Set by `audit` when the chain is intact |
 
 Reference them from a later stage as

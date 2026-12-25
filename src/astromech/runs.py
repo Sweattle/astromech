@@ -92,6 +92,10 @@ class RunRecord:
     runbook_sources: Mapping[str, str] = field(default_factory=dict)
     # Who asked for a pause, if anyone has since the run last began going.
     pause_asked_by: str | None = None
+    # For a run started from a runbook set: the trip through the set it is part
+    # of, and the environment that trip began with.
+    trip: str | None = None
+    environment: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "parameters", MappingProxyType(dict(self.parameters)))
@@ -150,6 +154,8 @@ class RunLog:
         runbook_version: str | None = None,
         runbook_label: str | None = None,
         runbook_sources: Mapping[str, str] | None = None,
+        trip: str | None = None,
+        environment: str | None = None,
     ) -> RunRecord:
         """Create the run record, or return the existing one for a re-run.
 
@@ -176,12 +182,17 @@ class RunLog:
             runbook_version=runbook_version,
             runbook_label=runbook_label,
             runbook_sources=runbook_sources or {},
+            trip=trip,
+            environment=environment,
         )
         if self._store.put_if_absent(record):
             return record
         existing = self._store.get(record.key)
         if existing is None:  # vanished between insert and read; very unlikely
             raise RunConflictError(f"run {record.key} contended")
+        if trip is not None and existing.trip != trip:
+            raise RunMismatchError(
+                f"run {record.key} isn't part of trip {trip!r}; use a new run_id")
         if existing.resource_id != resource_id or dict(existing.parameters) != dict(parameters):
             raise RunMismatchError(
                 f"run {record.key} already exists for resource "

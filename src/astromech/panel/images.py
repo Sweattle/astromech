@@ -12,9 +12,11 @@ import secrets
 from contextlib import suppress
 from pathlib import Path
 
-from .groups import GroupError
+from ..groups import IMAGE_FOLDER, GroupError
+from ..groups import remove_images as remove
 
-_FOLDER = "variable-group-images"
+__all__ = ["decode", "read", "remove", "write"]
+
 _TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 
 
@@ -41,7 +43,7 @@ def decode(text: str) -> bytes:
 
 
 def _path(groups_file: Path, number: int, image: str) -> Path:
-    return groups_file.parent / _FOLDER / f"{number}-{image}"
+    return groups_file.parent / IMAGE_FOLDER / f"{number}-{image}"
 
 
 def write(groups_file: Path, number: int, data: bytes) -> str:
@@ -70,12 +72,3 @@ def read(groups_file: Path, number: int, image: str) -> tuple[str, bytes] | None
         return None
     kind = _kind(data)
     return None if kind is None else (_TYPES[kind], data)
-
-
-def remove(groups_file: Path, number: int, keep: str = "") -> None:
-    """Delete this group's copies, apart from `keep`. One that won't go is left."""
-    with suppress(OSError):
-        for path in (groups_file.parent / _FOLDER).glob(f"{number}-*"):
-            if path.name != f"{number}-{keep}":
-                with suppress(OSError):
-                    path.unlink()

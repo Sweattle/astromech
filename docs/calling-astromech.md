@@ -118,7 +118,7 @@ each.
 | Progress | One line per stage on stdout | One line per stage in the job's Output stream |
 | Machine-readable result | `--result-file result.json`, or `--json` to print only the JSON | The last Output line: `ASTROMECH_SUMMARY {json}` |
 | Key fields | `outcome`, `exit_code`, `stage`, `run_id`, `message`, `stages` | The same, plus `runbook_id` and `audit_head` |
-| Pipeline integration | In Azure DevOps, errors go to the run summary and `outcome`, `exitCode`, `stage`, `runId` become output variables | Read the summary from the job output (`Get-AzAutomationJobOutputRecord`) |
+| Pipeline integration | In Azure DevOps, errors go to the run summary and `outcome`, `exitCode`, `stage`, `runId` become output variables (and `runbook`, `runbookRunId` for a [runbook set](user-guide.md#running-a-set-from-the-command-line)) | Read the summary from the job output (`Get-AzAutomationJobOutputRecord`) |
 | Full history of a run | `astromech status` | `Get-AstroRunStatus` |
 | Audit trail | `astromech audit` checks the hash chain and prints the head hash | `Test-AstroAudit` |
 
