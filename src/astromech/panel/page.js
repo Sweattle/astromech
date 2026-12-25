@@ -70,25 +70,85 @@ function element(name, text, className = "") {
 
 // What a parameter is called on the page: the set's words for it, or its own name.
 function called(name) {
-  const plain = name === "resource" ? "Acts on" : name.replace(/[-_]+/g, " ");
+  const plain = name === "resource" ? "Acts on" : name === "models" ? "Droid hold" : name.replace(/[-_]+/g, " ");
   return about.labels[name] ?? plain.charAt(0).toUpperCase() + plain.slice(1);
 }
 
 function addBox(name, help, value, required, note = "") {
-  const label = element("label", called(name));
+  const label = element("label", "", "field");
   const box = document.createElement("input");
   box.value = value;
   box.required = required;
   box.autocomplete = "off";
   box.spellcheck = false;
-  // One line: where the value came from, or else what the box is for.
-  if (note) label.append(element("span", note, "note"));
-  else if (help) label.append(element("span", help));
+  // The one the set shows the text of goes in its own part, over that text.
+  const shows = name === about.show?.parameter;
+  if (shows) box.setAttribute("aria-label", called(name));
+  else label.append(element("b", called(name)));
+  label.title = [help, note].filter(Boolean).join("\n");
   box.title = value;  // a long path doesn't fit in the box
   box.addEventListener("input", () => { box.title = box.value; });
   box.addEventListener("change", showText);
   label.append(box);
-  $("fields").append(label);
+  // An empty box says what it's for, or why nothing filled it.
+  if (!value && (note || help)) label.append(element("span", note || help, note ? "note" : ""));
+  $(shows ? "request-box" : "fields").append(label);
+  return box;
+}
+
+// Buttons that only one of is on. What comes back is used the way a box is.
+function radios(all, choices, picked, changed = () => {}) {
+  let value;
+  const box = {
+    get value() { return value; },
+    set value(wanted) {
+      if (value === wanted) return;
+      value = wanted;
+      const at = choices.findIndex((choice) => choice.value === wanted);
+      all.forEach((button, number) => {
+        button.setAttribute("aria-checked", String(number === at));
+        button.tabIndex = number === Math.max(at, 0) ? 0 : -1;
+      });
+      changed(choices[at]);
+    },
+    set disabled(locked) { for (const button of all) button.disabled = locked; },
+  };
+  all.forEach((button, number) => {
+    button.addEventListener("click", () => { box.value = choices[number].value; });
+    button.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const next = (number + step + all.length) % all.length;
+      box.value = choices[next].value;
+      all[next].focus();
+    });
+  });
+  box.value = picked;
+  return box;
+}
+
+// A parameter that can only be one of a few things: a button for each.
+function addChoices(field) {
+  const group = document.createElement("div");
+  group.className = "choices";
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", called(field.name));
+  const all = field.choices.map((choice) => {
+    const button = element("button", "");
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    const words = document.createElement("span");
+    words.append(element("b", choice.name || choice.value), element("small", choice.description));
+    button.append(document.createElement("i"), words);
+    return button;
+  });
+  const box = radios(all, field.choices, field.value);
+  const row = document.createElement("div");
+  row.className = "wide";
+  row.append(element("p", called(field.name)), element("span", field.note || field.description, field.note ? "note" : ""), group);
+  group.append(...all);
+  $("fields").append(row);
   return box;
 }
 
@@ -114,6 +174,7 @@ function addBrowse(name, box) {
 function build() {
   const { set } = about;
   $("fields").replaceChildren();
+  $("request-box").replaceChildren();
   boxes = new Map();
   resource = null;
   $("runbook").textContent = set?.name ?? about.runbook ?? "No set loaded";
@@ -152,15 +213,28 @@ function build() {
     return button;
   }));
   const using = (about.groups?.all ?? []).filter((group) => group.used);
-  $("groups").hidden = !about.groups;
-  $("groups").textContent = set ? `Variable groups: ${using.map((group) => group.name).join(", ") || "none"}`
-    : "Variable groups";
+  $("active").hidden = !about.groups;
+  $("active-says").textContent = using.length > 1 ? "Active groups" : "Active group";
+  $("active-groups").textContent = $("active-groups").title = using.map((group) => group.name).join(", ") || "None";
   $("no-set").textContent = ["Pick a runbook set to light the board.", about.groups?.error].filter(Boolean).join(" ");
   refreshLibrary();
+  const models = about.droids && about.fields.find((field) => field.name === "models");
+  $("droids").hidden = !about.droids;
+  droid = null;
+  if (about.droids) {
+    const hold = addDroids(models ? { ...about.droids, value: models.value } : about.droids);
+    if (models) boxes.set("models", hold);
+    else hold.disabled = true;  // an earlier runbook picked it
+  }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
   for (const field of about.fields) {
+    if (field === models) continue;
+    if (field.choices?.length) {
+      boxes.set(field.name, addChoices(field));
+      continue;
+    }
     const usual = field.default && !field.by_variable ? `Left empty, it uses "${field.default}".` : "";
     const help = [field.description, usual].filter(Boolean).join(" ");
     // A box a variable fills can be left empty: the panel fills it, or says why not.
@@ -177,7 +251,7 @@ function build() {
     label.prepend(tick);
     $("fields").append(label);
   }
-  $("fields").classList.toggle("many", boxes.size > 2);
+  $("fields").classList.toggle("many", $("fields").childElementCount > 5);
 }
 
 function stageState(stage, now) {
@@ -199,19 +273,24 @@ function fit() {
   const root = document.documentElement;
   const whole = $("console");
   root.style.setProperty("--fit", 1);
+  root.style.removeProperty("--across");
   whole.style.minHeight = "";
   if (NARROW.matches) return;
-  const across = innerWidth / whole.offsetWidth;
+  const width = whole.offsetWidth;
+  const across = innerWidth / width;
   const usual = whole.offsetHeight;
   const down = (innerHeight - 16) / usual;
   // It leaves room for the lights on the walls, unless the window is too narrow.
-  const wide = across * (innerWidth < 1160 ? 0.98 : 0.87);
+  const share = innerWidth < 900 ? 0.98 : 0.87;
+  const wide = across * share;
   // During a run it only gets smaller, so it doesn't jump about.
   fitted = Math.max(SMALLEST, Math.min(fitted, wide, down));
   root.style.setProperty("--fit", fitted);
-  // In a tall window its plates get longer, up to a point, and then it sits in the middle.
+  // In a wide window its plates get wider, and in a tall one longer, up to a point.
+  // Then it sits in the middle.
+  root.style.setProperty("--across", `${Math.min((innerWidth * share) / fitted, width * 1.3)}px`);
   whole.style.minHeight = `${Math.min((innerHeight - 16) / fitted, usual * 1.3)}px`;
-  root.classList.toggle("no-room", innerWidth - whole.offsetWidth * fitted < 150);
+  root.classList.toggle("no-room", innerWidth - whole.offsetWidth * fitted < 100);
 }
 
 function fitAgain() {
@@ -245,7 +324,7 @@ function showStages() {
     if (many) board.querySelector("small").textContent = run === "ready" ? "" : STATES[run];
     const list = board.querySelector("ol");
     // Side by side there is less room: long runbooks take more than one row.
-    list.dataset.across = !many ? "" : stages.length > 8 ? "7" : stages.length > 4 ? "3" : String(stages.length);
+    board.style.setProperty("--lights", stages.length > 8 ? 7 : stages.length > 4 ? 3 : stages.length || 1);
     list.replaceChildren(...stages.map((stage) => showStage(stage, now.boards[at], many)));
   });
   // Work that was sent back goes back to an earlier light, so the count does too.
@@ -258,12 +337,6 @@ function showStages() {
 
 const two = (number) => String(number).padStart(2, "0");
 
-function short(seconds) {
-  if (seconds < 59.95) return `${seconds < 9.95 ? Number(seconds.toFixed(1)) : Math.round(seconds)}s`;
-  const whole = Math.round(seconds);
-  return whole < 3600 ? `${Math.floor(whole / 60)}m${two(whole % 60)}s`
-    : `${Math.floor(whole / 3600)}h${two(Math.floor(whole / 60) % 60)}m`;
-}
 
 function showClock() {
   const going = now.since === null ? 0 : Math.max(0, Date.now() - now.since) / 1000;
@@ -272,47 +345,113 @@ function showClock() {
   $("clock-now").textContent = `${hours ? `${hours}:` : ""}${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
 }
 
-// How many blocks light up. Three is the usual time and six is twice that. A
-// stage less than a second over isn't slow, or quick stages would always flash red.
-function blocks(seconds, usual) {
-  const lit = Math.floor((seconds / usual) * 3 + 0.3);  // nearly the usual time counts as it
-  return Math.max(1, Math.min(lit, seconds - usual < 1 ? 3 : 6));
-}
-
-// The graph follows the stage that's going, or the next one, or the last.
-function showPace() {
-  $("pace").classList.toggle("dark", !now.stages.length);
-  if (!now.stages.length) {
-    $("pace-bars").replaceChildren(...Array.from({ length: 4 }, () => {
-      const column = document.createElement("div");
-      column.append(...Array.from({ length: 6 }, () => document.createElement("i")));
-      return column;
-    }));
-    for (const id of ["pace-name", "pace-say"]) $(id).textContent = "";
-    for (const under of $("pace-under").children) under.textContent = "";
-    return;
-  }
-  const at = now.stages.findIndex((stage) => stage.state !== "completed" && now.run_id !== null);
-  const stage = now.run_id === null ? now.stages[0] : now.stages.at(at);
-  const live = stage.id === now.stage && now.stage_since !== null;
-  const took = live ? Math.max(0, Date.now() - now.stage_since) / 1000 : stage.seconds;
-  const { past } = stage;
-  const usual = [...past].sort((a, b) => a - b)[Math.floor(past.length / 2)];
-  const columns = [null, null, null, ...past, took].slice(-4);
-  $("pace-bars").replaceChildren(...columns.map((seconds) => {
-    const lit = seconds === null || usual === undefined ? 0 : blocks(seconds, usual);
+// Each agent's share of the job's tokens. The colour is how near Build is to its own
+// limit, where it stops to ask.
+const LIGHTS = 16;  // in each agent's bar
+function showUsage() {
+  const { usage } = now;
+  $("usage").hidden = !usage && !about.droids;
+  const all = usage?.agents.reduce((sum, agent) => sum + agent.tokens, 0) ?? 0;
+  const agents = all ? usage.agents : Array.from({ length: 4 }, () => ({ name: "", tokens: 0 }));
+  const colour = lightColour(usage?.limit ?? 0);
+  $("usage-name").textContent = usage?.last ? "Last job's tokens" : "Who used the tokens";
+  for (const id of ["usage-bars", "usage-who"]) $(id).style.setProperty("--columns", Math.max(4, agents.length));
+  $("usage-bars").replaceChildren(...agents.map(({ tokens }) => {
     const column = document.createElement("div");
-    for (let block = 6; block > 0; block--) {
-      column.append(element("i", "", block > lit ? "" : block > 5 ? "red" : block > 3 ? "yellow" : "green"));
-    }
+    const lit = tokens ? Math.max(1, Math.round((tokens / all) * LIGHTS)) : 0;
+    for (let light = LIGHTS; light > 0; light--) column.append(element("i", "", light > lit ? "" : colour));
     return column;
   }));
-  const [before, latest] = $("pace-under").children;
-  before.textContent = !past.length ? "no past runs" : past.length === 1 ? "last run" : `last ${past.length} runs`;
-  latest.textContent = "now";
-  $("pace-name").textContent = stage.light || stage.id;
-  $("pace-say").textContent = !past.length ? (took === null ? "" : short(took))
-    : took === null ? `Usually ${short(usual)}` : `${short(took)}, usually ${short(usual)}`;
+  $("usage-who").replaceChildren(...(all ? agents : []).map(({ name, tokens }) => {
+    const who = element("span", name);
+    who.title = `${tokens.toLocaleString()} new tokens`;
+    who.append(element("b", `${Math.round((tokens / all) * 100)}%`));
+    return who;
+  }));
+  const says = [];
+  if (all) says.push([usage.limit, " of round limit", colour], [usage.cached, " from cache", ""]);
+  $("usage-says").replaceChildren(...says.map(([much, what, name]) => {
+    const one = element("span", what);
+    one.prepend(element("b", much === null ? "–" : `${much}%`, much === null ? "" : name));
+    return one;
+  }));
+  if (!all) $("usage-says").append(element("span", "Nothing used yet", "none"));
+}
+
+const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" : "green";
+
+// The Droid hold: a light for each AI that can do the work, and the picked one's droid.
+const EMBLEMS = {  // what it is called on its light, the picture's size, and the picture
+  ClaudeCode: ["Claude", "0 0 22 14", "M4 0h14v2h1v4h3v2h-3v3h-1v3h-2v-3h-1v3h-2v-3H9v3H7v-3H6v3H4v-3H3V8H0V6h3V2h1zM6 3v3h2V3zm8 0v3h2V3z"],
+  Codex: ["Codex", "0 0 26 16", "M3 .4l9.6 7L3 14.4V10.300l4-2.900-4-2.900zM13 12h10v3H13z"],
+};
+const LIMITS_EVERY_MS = 300000;
+let droid = null;      // the picked AI
+let limitsFor = null;  // whose limits are showing
+
+function emblem([, size, line]) {
+  const SVG = "http://www.w3.org/2000/svg";
+  const picture = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
+  picture.setAttribute("viewBox", size);
+  path.setAttribute("d", line);
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("fill-rule", "evenodd");
+  picture.append(path);
+  return picture;
+}
+
+// Draws the hold. What comes back is used the way a box is, on the runbook that asks.
+function addDroids({ choices, value: picked }) {
+  const all = choices.map(({ value, description }) => {
+    const button = element("button", "", value);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.title = description;
+    const face = document.createElement("i");
+    face.append(emblem(EMBLEMS[value]));
+    button.append(face, element("span", EMBLEMS[value][0]));
+    return button;
+  });
+  $("picks").replaceChildren(...all);
+  return radios(all, choices, picked, (choice) => {
+    droid = choice?.value ?? null;
+    $("badge").hidden = !choice;
+    if (choice) $("badge").src = `parts/droid-${choice.value}.webp`;
+    $("badge").alt = choice?.name ?? "";
+    $("droid-says").textContent = choice?.description ?? "";
+    askLimits();
+  });
+}
+
+async function askLimits() {
+  if (droid === null) return;
+  const wanted = droid;
+  if (limitsFor !== wanted) showLimits(null);  // never another droid's numbers
+  limitsFor = wanted;
+  let limits = [];
+  try { limits = (await ask(`limits?of=${encodeURIComponent(wanted)}`)).limits; } catch { /* the page says it has none */ }
+  if (droid === wanted) showLimits(limits);
+}
+
+// 20 lights, 5% each: the first 14 are green, the next 4 yellow and the last 2 red.
+function showLimits(limits) {
+  $("limits").replaceChildren(...["5 hours", "Week"].map((name) => {
+    const limit = limits?.find((one) => one.name === name);
+    const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");
+    bar.setAttribute("aria-hidden", "true");
+    top.append(element("span", name), element("b", limit ? `${limit.used}% used` : limits ? "Not available" : "Checking"),
+      element("span", limit?.resets ? `resets ${moment(limit.resets)}` : ""));
+    const lit = limit ? Math.ceil(limit.used / 5) : 0;
+    for (let light = 1; light <= 20; light++) bar.append(element("i", "", light > lit ? "" : lightColour(light * 5)));
+    row.append(top, bar);
+    return row;
+  }));
+}
+
+function moment(at) {
+  const when = new Date(at), time = { hour: "numeric", ...(when.getMinutes() && { minute: "2-digit" }) };
+  const today = when.toDateString() === new Date().toDateString();
+  return when.toLocaleString([], today ? time : { weekday: "short", ...time });
 }
 
 const BAD = ["failed", "stopped", "changed", "unknown"];
@@ -321,11 +460,61 @@ function showLights() {
   const waiting = now.state === "waiting";
   $("red-light").classList.toggle("on", BAD.includes(now.state));
   $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
+  callOut(waiting ? `${now.run_id} ${now.stage}` : now.link?.your_turn ? `${now.run_id} next` : "");
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
   stageShown = stage;
 }
+
+// The comlink beeps once each time a run starts to need you, but not for one that
+// already did when you opened the page or changed to it.
+let needed = null;  // what the run on show needs you for
+let neededOn = null;
+let speaker = null;
+function callOut(need) {
+  if (need && need !== needed && neededOn === now.page && $("comlink").ariaPressed === "true") beep();
+  needed = need;
+  neededOn = now.page;
+}
+
+function wakeSpeaker() {  // a browser allows no sound until you press something
+  speaker ??= new AudioContext();
+  if (speaker.state === "suspended") speaker.resume().catch(() => {});
+}
+addEventListener("pointerdown", wakeSpeaker);
+addEventListener("keydown", wakeSpeaker);
+
+const FADE = [0, 0.6, 0.95, 1, 0.9, 0.7, 0.45, 0.28, 0.16, 0.07, 0];  // how loud a bip is, start to end
+// A struck metal bar's overtones: how high each is, how loud, and how many seconds it rings
+const METAL = [[1, 1, 0.055], [2.76, 0.3, 0.1], [5.4, 0.14, 0.13]];
+function beep() {  // two short bips, whose pitch wobbles fast enough to warble
+  if (speaker?.state !== "running") return;
+  for (const [wait, loud] of [[0.03, 0.25], [0.25, 0.28]]) {
+    const at = speaker.currentTime + wait;
+    const wobble = new OscillatorNode(speaker, { frequency: 87 });
+    const depth = new GainNode(speaker, { gain: 137 });
+    wobble.connect(depth);
+    wobble.start(at);
+    wobble.stop(at + 0.14);
+    for (const [times, share, rings] of METAL) {
+      const tone = new OscillatorNode(speaker, { frequency: 1150 * times });
+      const volume = new GainNode(speaker, { gain: 0 });
+      volume.gain.setValueCurveAtTime(FADE.map((part) => part * loud * share), at, rings);
+      depth.connect(tone.frequency);
+      tone.connect(volume).connect(speaker.destination);
+      tone.start(at);
+      tone.stop(at + rings + 0.005);
+    }
+  }
+}
+
+$("comlink").addEventListener("click", () => {
+  const on = $("comlink").ariaPressed !== "true";
+  $("comlink").ariaPressed = String(on);
+  $("comlink").title = on ? "Beeps when a run needs you. Press to mute." : "Muted. Press to hear a beep when a run needs you.";
+  if (on) beep();
+});
 
 function turnPort() {
   twist += (Math.random() < 0.3 ? -1 : 1) * (70 + Math.random() * 80);
@@ -439,19 +628,26 @@ async function showText() {
   if (wanted !== textFor) return;  // something else was picked meanwhile
   $("shown").textContent = unwrap(text);
   $("shown").scrollTop = 0;
-  $("shown-name").textContent = about.show ? called(about.show.name) : "";
-  $("shown").hidden = !text;
-  $("shown-name").hidden = !text || boxes.has(about.show.parameter);  // its box has the name
+  const boxed = about.show && boxes.has(about.show.parameter);
+  $("shown-name").textContent = about.show ? called(boxed ? about.show.parameter : about.show.name) : "";
+  $("request").hidden = !text && !boxed;
+  showHidden();
   if (now.run_id === null) fitAgain();
   else fit();
 }
 
-// What the set decides, to look at. It can't be changed here.
+// What the set decides, to look at. It can't be changed here. It takes the
+// place of the text on the screen while the switch is on.
 function showHidden() {
   const all = Object.entries(now.hidden);
   const list = $("hidden");
-  $("show-hidden").hidden = list.hidden = !all.length;
-  list.classList.toggle("off", !$("hidden-on").checked);
+  const worded = $("shown").textContent !== "";
+  $("show-hidden").hidden = !all.length;
+  list.hidden = !all.length || !$("hidden-on").checked;
+  $("shown").hidden = !worded || !list.hidden;
+  // Its space is kept while it's off, so the switch moves nothing.
+  $("screen").hidden = !worded && !all.length;
+  $("screen").classList.toggle("off", !worded && list.hidden);
   const text = JSON.stringify(all);
   if (list.dataset.text === text) return;
   list.dataset.text = text;
@@ -473,14 +669,12 @@ function showBoxes() {
   if (tick && now.parameters) tick.checked = Boolean(now.parameters[about.tick.parameter]);
   const locked = now.run_id !== null;
   const none = resource === null && boxes.size === 0 && !tick && about.lists_parameters;
-  $("parameters").hidden = none;
-  $("form-top").hidden = none && $("environments").hidden && $("groups").hidden;
   $("no-boxes").hidden = locked || !(now.needs || (none && !about.show));
   showText();
   showHidden();
   $("no-boxes").textContent = now.needs ? `${now.needs}.` : "Nothing to fill in. Press Run.";
   for (const box of [resource, tick, ...boxes.values()].filter(Boolean)) box.disabled = locked;
-  for (const browse of $("fields").querySelectorAll("button")) browse.disabled = locked;
+  for (const browse of document.querySelectorAll("#fields button, #request-box button")) browse.disabled = locked;
 }
 
 function showButtons() {
@@ -496,13 +690,13 @@ function choose(name) {
   for (const row of rows) row.element.hidden = name !== ALL && row.line.who !== name;
   for (const [who, button] of streams) button.setAttribute("aria-pressed", String(who === name));
   // The small screen shows the end of the stream you picked.
-  $("last-lines").replaceChildren(...rows.filter((row) => !row.element.hidden).slice(-11)
+  $("last-lines").replaceChildren(...rows.filter((row) => !row.element.hidden).slice(-8)
     .map(({ line }) => element("span", line.who === RUN ? line.text : `${line.who}: ${line.text}`, LEVELS[line.level])));
   $("log").scrollTop = $("log").scrollHeight;
 }
 
 function addStream(name) {
-  const button = element("button", name);
+  const button = element("button", name, "plain");
   button.type = "button";
   button.addEventListener("click", () => choose(name));
   streams.set(name, button);
@@ -519,6 +713,20 @@ function addLine(line) {
   rows.push({ line, element: row });
   $("log").append(row);
 }
+
+// Every so often, never on a beat, a line rolls down the lower monitor.
+function sweepLater() {
+  setTimeout(() => {
+    if (!document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      $("sweep").animate([{ opacity: 1, transform: "none" },
+        { opacity: 1, transform: `translateY(${$("page-tube").offsetHeight + 34}px)` }],
+      { duration: 1400 + Math.random() * 1400 });
+    }
+    sweepLater();
+  }, 7000 + Math.random() * 18000);
+}
+
+sweepLater();
 
 function showLog(log) {
   const box = $("log");
@@ -563,7 +771,7 @@ async function look() {
     $("state").textContent = STATES[now.state];
     showStages();
     showClock();
-    showPace();
+    showUsage();
     showLights();
     showApproval();
     showOutcome();
@@ -1172,8 +1380,9 @@ addEventListener("resize", fitAgain);
 setInterval(() => {
   if (now === null || now.since === null) return;
   showClock();
-  showPace();
 }, 250);
+
+setInterval(() => { if (!document.hidden) askLimits(); }, LIMITS_EVERY_MS);
 
 const pen = $("snow").getContext("2d");
 const snow = pen.createImageData(150, 100);
@@ -1188,5 +1397,44 @@ letItSnow();
 if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   setInterval(() => { if (!document.hidden) letItSnow(); }, 80);
 }
+
+// The logic display: each square is lit through a colour wheel that turns behind
+// it, so it drifts from one colour to the next. It's quicker while a run is going,
+// red when it fails, and a slow amber pulse when it needs you.
+const DIM = [16, 14, 12];
+const WHEELS = {
+  usual: [[245, 248, 255], [150, 156, 166], DIM, [60, 120, 255], [215, 222, 235], [96, 102, 112], DIM, [245, 248, 255], [120, 126, 138], [36, 78, 220]],
+  bad: [[255, 48, 30], DIM, [150, 20, 12], DIM, [255, 120, 70], DIM],
+  needs: [[255, 176, 46], DIM, [255, 226, 150], [214, 116, 16], DIM, [255, 150, 30]],
+};
+const ACROSS = 40;
+const DOWN = 6;
+const squares = Array.from({ length: ACROSS * DOWN }, (_, at) => ({
+  turn: (at % ACROSS) / ACROSS + Math.random() * 0.5,
+  speed: (0.5 + Math.random()) * (Math.random() < 0.3 ? -1 : 1),
+}));
+const board = $("logic").firstElementChild.getContext("2d");
+let beat = 0;
+function turnWheels(seconds) {
+  const wheel = $("red-light").classList.contains("on") ? WHEELS.bad
+    : $("blue-light").classList.contains("on") ? WHEELS.needs : WHEELS.usual;
+  const pace = now?.state === "running" ? 0.3 : 0.05;  // turns a second
+  beat += seconds;
+  board.globalAlpha = wheel === WHEELS.needs ? 0.65 + 0.35 * Math.cos(beat * 3) : 1;
+  board.clearRect(0, 0, ACROSS * 10, DOWN * 10);
+  squares.forEach((square, at) => {
+    square.turn = (square.turn + square.speed * pace * seconds + 1) % 1;
+    const place = square.turn * wheel.length;
+    const from = wheel[Math.floor(place) % wheel.length];
+    const to = wheel[(Math.floor(place) + 1) % wheel.length];
+    const mixed = from.map((part, i) => Math.round(part + (to[i] - part) * (place % 1)));
+    board.fillStyle = `rgb(${mixed})`;
+    board.fillRect((at % ACROSS) * 10 + 1, Math.floor(at / ACROSS) * 10 + 1, 8, 8);
+  });
+}
+turnWheels(0);
+setInterval(() => {
+  if (!document.hidden) turnWheels(matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 0.08);
+}, 80);
 
 keepLooking();

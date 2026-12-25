@@ -257,6 +257,23 @@ runbook = Runbook("greet", [(Stage("greet"), Greet())], parameters=[
 ])
 ```
 
+**A few choices.** With `choices`, a parameter takes one of those values and nothing else.
+The panel has a button for each, and starts with what the last run had:
+
+```python
+from astromech.models import Choice, Parameter
+
+Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
+    Choice("ClaudeCode", "AN-C2", "Claude Code"),
+    Choice("Codex", "C0-DX", "Codex"),
+))
+```
+
+A run gets the `value`, which is also what you type. The name and the description are for
+the panel. A runbook that lets you pick an AI should call the parameter `models`: the
+panel calls it the Droid hold, and `--models Codex` is short for
+`--parameter models=Codex`, for `run` and `ui`, with a set too.
+
 **What `run` refuses.** For a new run, `run` exits 64 (`bad-request`) if a
 required parameter with no default is missing, or if you give a name the runbook
 does not declare. One message names them all. Giving one parameter two different
@@ -657,7 +674,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window.
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. Press the comlink to mute it, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -670,11 +687,28 @@ program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
 it with `--run-id`; the id is on the left, under what the run is doing.
 
 **Time** is how long the run has really been working. Waiting for a yes doesn't
-count. The graph on the left compares one stage with its last three runs: the one
-that is going, or the next one. Three green blocks is its usual time, yellow is
-slower, and red is about twice as long or more. Under a second over is never
-called slow. The times come from the audit trail, so with `--audit-store file`
-there are no past runs to compare with.
+count.
+
+**Who used the tokens** shows for a runbook with AI agents, such as the build team.
+Each bar is one agent's share of the tokens this job has used, leaving out what came
+from the cache. The colour is the same on every bar: green, then yellow once the
+round has used more than 70% of what it may, and red over 90%. At 100% Build stops
+and asks you.
+
+**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
+is Codex. Pick before you choose **Run**. The two bars are your own limits with that
+AI, for the last 5 hours and for the week, and each light is 5%. The panel asks the
+AI's own tool every few minutes, which uses no tokens. If the tool can't say, the
+panel shows "Not available".
+
+A runbook of your own gets these too:
+
+- **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
+  are `ClaudeCode`, `Codex` or both.
+- **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
+  `{"agents": {"Plan": 12033}, "read": 68263, "cached": 56624, "limit": 3}`.
+  `agents` has each one's new tokens, `cached` is how many of the `read` tokens came
+  from the cache, and `limit` is the percentage of its limit used, or `null`.
 
 - **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
   which it uses without being asked. `--store azure` is refused.
@@ -794,7 +828,8 @@ project's repo, branch and folders in one place. A set only says where they go,
 such as `"parameters": { "repo": "$(Repo)" }`. Use another group, and the same set
 works on another project.
 
-Choose **Variable groups** on the panel to open the library. It works with or
+**Active group** on the panel is the group the set uses. Press the red **Library**
+button beside it to open the library. It works with or
 without a runbook set loaded. Your groups are on the left, and **Search** narrows
 them by group name, variable name or value. The chosen group is on the right.
 

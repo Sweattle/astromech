@@ -1,0 +1,165 @@
+"""How much of your Claude Code and Codex limits is used, from the tools themselves.
+
+Neither question uses any tokens, and neither reads how you signed in. Codex answers
+in JSON. Claude Code answers in words, so if those words change there is no answer:
+the panel says so and never guesses.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+_KEEP_SECONDS = 60  # an answer is used again for this long
+_WAIT_SECONDS = 30
+_WINDOWS = {300: "5 hours", 10080: "Week"}  # minutes, as Codex gives them
+_CLAUDE_LINES = (("5 hours", re.compile(r"^Current session: (\d+)% used(?: · resets (.+))?$", re.M)),
+                 ("Week", re.compile(r"^Current week \(all models\): (\d+)% used(?: · resets (.+))?$",
+                                     re.M)))
+
+Limit = dict[str, Any]  # name, used (percent) and resets (a moment in milliseconds, or None)
+
+
+class Limits:
+    """Asks at most once a minute, however often the page does."""
+
+    def __init__(self, readers: Mapping[str, Callable[[], list[Limit]]] | None = None) -> None:
+        self._readers = readers if readers is not None else READERS
+        self._locks = {name: threading.Lock() for name in self._readers}
+        self._known: dict[str, tuple[float, list[Limit]]] = {}
+
+    def of(self, name: str) -> dict[str, list[Limit]]:
+        """An empty list means nobody knows."""
+        if name not in self._readers:
+            return {"limits": []}
+        with self._locks[name]:
+            asked, limits = self._known.get(name, (None, []))
+            if asked is None or time.monotonic() - asked > _KEEP_SECONDS:
+                try:
+                    limits = self._readers[name]()
+                except (OSError, ValueError, LookupError, TypeError, AttributeError,
+                        subprocess.SubprocessError):
+                    limits = []
+                self._known[name] = time.monotonic(), limits
+            return {"limits": limits}
+
+
+def find_codex() -> tuple[str, ...] | None:
+    """The codex command, or None. Its Windows app doesn't put it on the path."""
+    if found := shutil.which("codex"):
+        return (found,)
+    folder = Path(os.environ.get("LOCALAPPDATA", ""), "OpenAI", "Codex", "bin")
+    if os.name != "nt" or not folder.is_dir():
+        return None
+    newest = sorted(folder.glob("*/codex.exe"), key=lambda path: path.stat().st_mtime)
+    return (str(newest[-1]),) if newest else None
+
+
+def _read_codex() -> list[Limit]:
+    codex = find_codex()
+    return ask_codex(codex) if codex else []
+
+
+def ask_codex(codex: Sequence[str]) -> list[Limit]:
+    """Ask Codex's own server, which is started for this one question."""
+    with subprocess.Popen(
+            [*codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=_environment("OPENAI", "CODEX"), cwd=tempfile.gettempdir(),
+            text=True, encoding="utf-8", errors="replace", **_no_window()) as process:
+        assert process.stdin is not None and process.stdout is not None
+        too_long = threading.Timer(_WAIT_SECONDS, process.kill)
+        too_long.start()
+        try:
+            def send(message: dict[str, Any]) -> None:
+                assert process.stdin is not None
+                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.flush()
+
+            send({"id": 1, "method": "initialize",
+                  "params": {"clientInfo": {"name": "astromech", "version": "1"}}})
+            for line in process.stdout:
+                said = json.loads(line)
+                if said.get("id") == 1:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/rateLimits/read"})
+                elif said.get("id") == 2:
+                    return from_codex(said["result"]["rateLimits"])
+        finally:
+            too_long.cancel()
+            process.kill()
+    return []
+
+
+def from_codex(said: Mapping[str, Any]) -> list[Limit]:
+    limits = []
+    for window in (said.get("primary"), said.get("secondary")):
+        if window and window["windowDurationMins"] in _WINDOWS:
+            resets = window.get("resetsAt")
+            limits.append({"name": _WINDOWS[window["windowDurationMins"]],
+                           "used": round(window["usedPercent"]),
+                           "resets": resets * 1000 if resets else None})
+    return limits
+
+
+def _read_claude() -> list[Limit]:
+    claude = shutil.which("claude")
+    return ask_claude((claude,)) if claude else []
+
+
+def ask_claude(claude: Sequence[str]) -> list[Limit]:
+    """`/usage` is answered by Claude Code itself: no model is asked."""
+    done = subprocess.run(
+        [*claude, "-p", "/usage", "--output-format", "json", "--tools", "",
+         "--strict-mcp-config", "--no-session-persistence"],
+        env=_environment("CLAUDE", "ANTHROPIC"), cwd=tempfile.gettempdir(),
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
+    return from_claude(json.loads(done.stdout)["result"], datetime.now())
+
+
+def from_claude(said: str, now: datetime) -> list[Limit]:
+    limits = []
+    for name, line in _CLAUDE_LINES:
+        if found := line.search(said):
+            limits.append({"name": name, "used": int(found[1]),
+                           "resets": _moment(found[2] or "", now)})
+    return limits
+
+
+def _moment(said: str, now: datetime) -> float | None:
+    """"Dec 25, 4:20pm (America/Los_Angeles)", which is this computer's own time."""
+    day = re.sub(r"\s*\(.*\)$", "", said)
+    for layout in ("%Y %b %d, %I:%M%p", "%Y %b %d, %I%p"):
+        try:
+            at = datetime.strptime(f"{now.year} {day}", layout)
+        except ValueError:
+            continue
+        if at < now - timedelta(days=30):  # it is next year's
+            at = at.replace(year=now.year + 1)
+        return at.timestamp() * 1000
+    return None
+
+
+def _environment(*without: str) -> dict[str, str]:
+    """Without settings that change who is signed in, as the desktop apps set."""
+    return {name: value for name, value in os.environ.items()
+            if name == "CODEX_HOME" or not name.startswith(without)}
+
+
+def _no_window() -> dict[str, Any]:
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+# The AIs the panel has a droid for, by the value a runbook's `models` parameter has.
+READERS: dict[str, Callable[[], list[Limit]]] = {
+    "ClaudeCode": _read_claude, "Codex": _read_codex}

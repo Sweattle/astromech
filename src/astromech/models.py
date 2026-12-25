@@ -90,14 +90,26 @@ def reversibility_of(stage: Stage) -> Reversibility:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """One of the values a parameter can have. `value` is what a run gets and what is
+    typed on the command line. The panel shows `name` and `description` instead."""
+
+    value: str
+    name: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class Parameter:
     """One parameter a runbook declares. Names, values and defaults are all text;
-    a `default` of None means there is none (an empty string is a default)."""
+    a `default` of None means there is none (an empty string is a default).
+    With `choices`, no other value is taken, and the panel has a button for each."""
 
     name: str
     description: str
     required: bool = False
     default: str | None = None
+    choices: tuple[Choice, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
@@ -106,6 +118,11 @@ class Parameter:
             raise ValueError(f"parameter {self.name!r}: the description must be text")
         if self.default is not None and not isinstance(self.default, str):
             raise ValueError(f"parameter {self.name!r}: the default must be text")
+        values = [choice.value for choice in self.choices]
+        if len(set(values)) != len(values) or not all(values):
+            raise ValueError(f"parameter {self.name!r}: each choice needs a value of its own")
+        if values and self.default is not None and self.default not in values:
+            raise ValueError(f"parameter {self.name!r}: the default must be one of its choices")
 
 
 @dataclass(frozen=True)

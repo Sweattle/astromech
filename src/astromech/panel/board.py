@@ -25,6 +25,7 @@ from ..sets import (
 )
 from . import images
 from .driver import Driver, Refused
+from .limits import Limits
 from .picture import Pictures
 
 OpenBook = Callable[[Book], Driver]
@@ -60,6 +61,7 @@ class Board:
         self._broken = ""  # why the groups can't be read, while no set is loaded
         self._lock = threading.RLock()
         self.pictures = Pictures()
+        self.limits = Limits()
 
     @property
     def driver(self) -> Driver:
@@ -388,13 +390,14 @@ class Board:
                 "runbook": None, "fields": [], "lists_parameters": True, "resource": "",
                 "resource_note": "", "resource_by_variable": False,
                 "resource_hidden": False, "show": None, "tick": None, "user": "",
-                "labels": {}, "groups": None,
+                "labels": {}, "groups": None, "droids": None,
             }
             if self._keeps_groups():
                 shown["groups"] = self._shown_groups()
             if not self._drivers:
                 return shown
             shown |= self.driver.about()
+            shown["droids"] = self._droids()
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
@@ -424,6 +427,25 @@ class Board:
                 },
             }
 
+    def _droids(self) -> dict[str, Any] | None:
+        """Which AI does the work. A later runbook shows what the one before it picked."""
+        for driver in reversed(self._drivers[:self._at + 1]):
+            if droids := driver.droids():
+                return droids
+        return next(filter(None, (driver.droids() for driver in self._drivers)), None)
+
+    def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
+        """The tokens this job has used. Before the runbook at `at` has a run, that is
+        what the ones before it used, or else what the last job did, up to its end."""
+        if running:
+            return self._drivers[at].usage()
+        for driver in reversed(self._drivers[:at]):
+            usage = driver.usage()
+            if usage is not None and not usage["last"]:
+                return usage
+        every = [usage for driver in self._drivers if (usage := driver.usage())]
+        return max(every, key=lambda usage: float(usage["written"]), default=None)
+
     def now(self) -> dict[str, Any]:
         """Where the runbook that is showing has got to, and the others' stages."""
         with self._lock:
@@ -438,7 +460,7 @@ class Board:
             now: dict[str, Any] = {
                 "run_id": None, "state": "empty", "message": None, "stage": None, "stages": [],
                 "resource": None, "parameters": None, "buttons": [], "command": None,
-                "for_approval": None, "worked": 0, "since": None, "stage_since": None,
+                "for_approval": None, "worked": 0, "since": None,
             }
             every = [now]
         else:
@@ -455,7 +477,9 @@ class Board:
         link = ({"name": label, "url": left, "your_turn": your_turn,
                  "picture": self.pictures.state(left)}
                 if label and left else None)
+        usage = self._usage(at, now["run_id"] is not None) if drivers else None
         return {**now, "link": link, "needs": needs, "hidden": values, "page": page,
+                "usage": usage,
                 "environment": environment,
                 "locked": any(one["run_id"] is not None for one in every),
                 "boards": [{"state": one["state"], "stage": one["stage"],

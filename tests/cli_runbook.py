@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astromech.models import Parameter, Reversibility, Stage
+from astromech.models import Choice, Parameter, Reversibility, Stage
 from astromech.operations import LongRunningOperation
 from astromech.runner import Runbook, StageContext
 
@@ -86,6 +86,8 @@ adds_defaulted = _declaring(
      Parameter("tier", "Which tier.", required=True, default="basic"),
      Parameter("zone", "Which zone.", default="1")], "7")
 declares_none = _declaring([], "8")
+choosing = _declaring([Parameter("models", "Which AI.", default="ClaudeCode", choices=(
+    Choice("ClaudeCode", "One", "The first."), Choice("Codex", "Two", "The other.")))])
 
 
 def make_deploy() -> Runbook:

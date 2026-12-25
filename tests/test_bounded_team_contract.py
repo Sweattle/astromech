@@ -15,8 +15,8 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 from samples.cli.bounded_team import contract
 from samples.cli.bounded_team.contract import WriteContract, check_plan
-from samples.cli.bounded_team.agent import BadAnswer
-from samples.cli.bounded_team.roles import PLANNER
+from samples.cli.bounded_team.agent import CLAUDE_CODE, BadAnswer
+from samples.cli.bounded_team.roles import CREWS
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
 GOOD: dict[str, Any] = {
@@ -142,7 +142,9 @@ def test_an_agent_that_dies_is_reported_with_its_last_words(bench: Bench) -> Non
 def test_a_planner_that_hangs_is_stopped(
     bench: Bench, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(contract, "PLANNER", replace(PLANNER, minutes=0.02))
+    usual = CREWS[CLAUDE_CODE]
+    monkeypatch.setitem(CREWS, CLAUDE_CODE, replace(
+        usual, planner=replace(usual.planner, minutes=0.02)))
     bench.claude.reply("hang")
     with pytest.raises(PreIssuanceFailure, match="ran past its 0.02 minutes"):
         bench.run()

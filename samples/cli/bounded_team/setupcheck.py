@@ -18,7 +18,8 @@ from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import clean_environment
+from . import codex
+from .agent import CODEX, clean_environment
 from .candidate import set_aside
 from .runlog import Level, RunLog, Speaker
 
@@ -88,7 +89,7 @@ class CheckSetup:
         problems = [
             *_job_problems(ctx.parameters),
             *get_ready(work, state, repo, branch, log),
-            *claude_problems(self._claude),
+            *ai_problems(ctx.parameters.get("models", ""), self._claude),
         ]
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
@@ -99,6 +100,11 @@ class CheckSetup:
 
         commit = head_commit(work)
         ctx.record_output(StageOutput(text=f"work copy at {commit}"))
+
+
+def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
+    """What stops the AI that does the work, whichever that is."""
+    return codex.problems() if models == CODEX else claude_problems(claude)
 
 
 def claude_problems(claude: Sequence[str]) -> list[str]:

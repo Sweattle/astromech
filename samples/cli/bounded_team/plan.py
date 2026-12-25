@@ -8,7 +8,9 @@
 
 It gets the latest code, has the Planner write the contract, then stops for you to
 read it: <run id>.contract.md in the state folder. The repo and the branch go in
-the contract, so Build and Release never ask for them. In a runbook set, keep them in a variable group.
+the contract, so Build and Release never ask for them. In a runbook set, keep them in a
+variable group. `--models Codex` has Codex do the work instead of Claude Code. That goes in
+the contract too, so all three runbooks use the same AI.
 
 Approve it, run the same command again, and the contract is locked:
 
@@ -23,6 +25,7 @@ from astromech.runner import Runbook
 
 from .contract import WriteContract
 from .lock import LockContract
+from .roles import MODELS
 from .setupcheck import STATE, WORK, CheckSetup
 
 runbook = Runbook("bounded-team-plan", [
@@ -36,5 +39,5 @@ runbook = Runbook("bounded-team-plan", [
               required=True),
     Parameter("branch", "The branch to work from, which the pull request goes into",
               required=True),
-    WORK, STATE,
+    MODELS, WORK, STATE,
 ])

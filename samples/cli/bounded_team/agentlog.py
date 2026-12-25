@@ -77,7 +77,7 @@ class AgentLog:
             for block in event["message"]["content"]:
                 if block["type"] == "text":
                     self._said = block["text"].strip()
-                    for what in _CHECKING.findall(self._said):
+                    for what in checking(self._said):
                         self._write(f"CHECKING: {what}")
                 elif block["type"] == "tool_use":
                     if block["name"] in _CHANGES:
@@ -110,6 +110,11 @@ class AgentLog:
 
     def _write(self, message: str, level: Level = Level.INFO) -> None:
         self._log.write(self._speaker, message, level)
+
+
+def checking(said: str) -> list[str]:
+    """What an agent that only reads says it is about to check."""
+    return _CHECKING.findall(said)
 
 
 def _changes(old: str, new: str) -> str:

@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from astromech.models import (
+    Choice,
     OperationState,
+    Parameter,
     Reversibility,
     RunbookDefinition,
     Stage,
@@ -78,3 +80,13 @@ def test_runbook_rejects_empty_and_bad_id() -> None:
         RunbookDefinition("empty", ())
     with pytest.raises(ValueError):
         RunbookDefinition("Bad Id", (PREP,))
+
+
+def test_a_parameter_with_choices_needs_them_to_make_sense() -> None:
+    one, two = Choice("One"), Choice("Two")
+    assert Parameter("size", "How big.", default="Two", choices=(one, two)).default == "Two"
+    for wrong in ({"choices": (one, one)}, {"choices": (Choice(""),)}):
+        with pytest.raises(ValueError, match="a value of its own"):
+            Parameter("size", "How big.", **wrong)
+    with pytest.raises(ValueError, match="one of its choices"):
+        Parameter("size", "How big.", default="Three", choices=(one, two))
