@@ -460,15 +460,16 @@ function showLights() {
   const waiting = now.state === "waiting";
   $("red-light").classList.toggle("on", BAD.includes(now.state));
   $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
-  callOut(waiting ? `${now.run_id} ${now.stage}` : now.link?.your_turn ? `${now.run_id} next` : "");
+  callOut(waiting ? `${now.run_id} ${now.stage} ${now.buttons.includes("approve")}` : now.link?.your_turn ? `${now.run_id} next` : "");
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
   stageShown = stage;
 }
 
-// The comlink beeps once each time a run starts to need you, but not for one that
-// already did when you opened the page or changed to it.
+// The comlink beeps once each time a run starts to need you, and once more if Approve
+// only comes later, such as when checks finish. It doesn't for a run that already
+// needed you when you opened the page or changed to it.
 let needed = null;  // what the run on show needs you for
 let neededOn = null;
 let speaker = null;
