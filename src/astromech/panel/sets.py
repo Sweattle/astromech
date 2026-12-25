@@ -50,7 +50,7 @@ class Book:
     show: Mapping[str, str] = field(default_factory=dict)  # whose file to show the text of
     tick: Mapping[str, str] = field(default_factory=dict)  # a parameter that is a tick box
     labels: Mapping[str, str] = field(default_factory=dict)  # parameter -> what its box is called
-    link: str = ""  # the button for the web address its last stage leaves
+    link: str = ""  # what the web address a stage leaves is for
     hide: frozenset[str] = frozenset()  # what gets no box, because the set decides it
 
 

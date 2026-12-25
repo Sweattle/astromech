@@ -38,6 +38,12 @@ class Ask(Step):
 
 ask = Runbook("ask", [(Stage("look"), Step("looked")), (Stage("open"), Ask("opened"))],
               parameters=PARAMETERS)
+class Idle(Step):
+    def act(self, ctx): ctx.record_output(StageOutput(nothing_to_do=True))
+
+askagain = Runbook("askagain", [
+    (Stage("open"), Ask("opened")), (Stage("again"), Idle("never")),
+    (Stage("merge", gated=True), Step("merged"))], parameters=PARAMETERS)
 change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
 '''
 
@@ -465,12 +471,28 @@ def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     done = _wait(board, "succeeded")
     assert (done["link"]["name"], done["link"]["url"]) == (
         "Open pull request", "https://example.com/pull/7")
+    assert done["link"]["your_turn"]
     now = board.now()
     assert (now["run_id"], now["boards"][1]["state"]) == (done["run_id"], "ready")
     while board.now()["link"]["picture"] == "taking":
         time.sleep(0.01)
     shown = board.pictures.ready()
     assert shown["address"] == done["link"]["url"] and shown["picture"] is not None
+
+
+def test_the_page_shows_while_a_later_stage_waits_and_an_unneeded_stage_stays_dark(
+    open_panel: Open, folder: Path,
+) -> None:
+    ask = {**SET["runbooks"][0], "runbook": "MODULE:askagain", "link": "Open pull request"}
+    board = open_panel(f"--set={_write(folder, runbooks=[ask])}")
+    board.use(_page(board), "Test")
+    board.start(_page(board), {"account": "", "file": ""}, "")
+    waiting = _wait(board, "waiting")
+    assert waiting["link"]["url"] == "https://example.com/pull/7"
+    assert not waiting["link"]["your_turn"]  # the merge is still the run's to do
+    assert [stage["idle"] for stage in waiting["stages"]] == [False, True, False]
+    assert [stage["idle"] for stage in waiting["boards"][0]["stages"]] == [False, True, False]
+    assert waiting["stages"][1]["seconds"] is None  # a quick nothing isn't a usual time
 
 
 def open_panel_with_two(open_panel: Open, folder: Path) -> Board:

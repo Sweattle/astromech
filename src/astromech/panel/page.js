@@ -217,13 +217,14 @@ function fitAgain() {
 }
 
 function showStage(stage, run, small) {
-  const state = stageState(stage, run);
+  // A stage that had nothing to do stays dark, and says it was skipped.
+  const state = stage.idle ? "not-started" : stageState(stage, run);
   const waiting = state === "waiting";
   const item = element("li", "", state);
-  const says = element("span", waiting ? "Needs your OK" : STAGES[state] ?? state);
+  const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : STAGES[state] ?? state);
   const asks = stage.gated && !stage.approved_by && !waiting;
   // A small tile's own light says it hasn't started.
-  if (small && state === "not-started") says.className = "unseen";
+  if (small && state === "not-started" && !stage.idle) says.className = "unseen";
   item.append(element("b", stage.id), says);
   if (asks) item.append(element("span", "Asks first"));
   if (stage.approved_by) item.append(element("span", `Approved by ${stage.approved_by}`, small ? "unseen" : ""));
@@ -311,7 +312,7 @@ const BAD = ["failed", "stopped", "changed", "unknown"];
 function showLights() {
   const waiting = now.state === "waiting";
   $("red-light").classList.toggle("on", BAD.includes(now.state));
-  $("blue-light").classList.toggle("on", waiting || Boolean(now.link));
+  $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
   if (stage !== null && stage !== stageShown) turnPort();
@@ -364,11 +365,11 @@ function screenWords() {
   return BAD.includes(state) ? "Something went wrong" : "";
 }
 
-// The small monitor says what matters now, or shows the web page the run left,
-// or has the logo.
+// The small monitor shows the web page the run left, or says what matters now,
+// or has the logo. Trouble comes before the page; a question is on the panel anyway.
 function showPage() {
   const link = now.link;
-  const words = screenWords() || (link?.url ?? "");
+  const words = (link && now.state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
   const open = $("open-page");
   const pictured = link?.picture === "ready" && pictureOf === link.url;
   $("page-logo").hidden = Boolean(words);

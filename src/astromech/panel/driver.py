@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
+from ..runner import NOTHING_TO_DO
 from ..scomp.reader import LogLine, News, read_news
 from .times import LOOK_BACK, past_times, read_times
 
@@ -194,14 +195,17 @@ class Driver:
         # Moments, not a count that changes on every look.
         moment = {name: at.timestamp() * 1000 if at else None
                   for name, at in (("since", times.since), ("stage_since", times.stage_since))}
-        left = None
-        if now["state"] == "succeeded":
-            last = [one.record.after_state or "" for one in trail
-                    if one.record.stage and one.record.stage.value == self._stages[-1]["id"]]
-            found = _WEB.findall(" ".join(last))
-            left = found[-1] if found else None
-        return {**now, "left": left, "worked": times.worked, **moment,
+        done = [(one.record.stage.value, one.record.after_state or "") for one in trail
+                if one.record.stage and one.record.action == "stage-completed"]
+        idle = {stage for stage, after in done if after.endswith(NOTHING_TO_DO)}
+        found = _WEB.findall(" ".join(after for _, after in done))
+        left = found[-1] if found else None
+        # Left by the last stage, it is a person's turn. Else the run dealt with it.
+        your_turn = now["state"] == "succeeded" and any(
+            stage == self._stages[-1]["id"] and _WEB.search(after) for stage, after in done)
+        return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, **moment,
                 "stages": [{**stage, "seconds": times.stages.get(stage["id"]),
+                            "idle": stage["id"] in idle,
                             "past": past.get(stage["id"], [])} for stage in now["stages"]]}
 
     def last_finished(self, *, earlier: bool) -> str | None:

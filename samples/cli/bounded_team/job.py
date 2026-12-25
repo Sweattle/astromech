@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, NoReturn, TypeVar
 
 from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
-from astromech.runner import StageContext
+from astromech.runner import StageContext, StageOutput
 
 from .agent import AgentStopped, BadAnswer, ask
 from .candidate import bring_back, changed_files, ignored_files, tree_id
@@ -20,6 +20,9 @@ from .runlog import Level, Speaker
 from .setupcheck import open_log, path_parameter
 
 T = TypeVar("T")
+
+# For a stage that wasn't needed: the panel says it was skipped.
+NOT_NEEDED = StageOutput(nothing_to_do=True)
 
 
 class Job:

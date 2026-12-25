@@ -245,7 +245,7 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               "", "## Pull request", "",
               f"- In {literal(contract['publish']['repo'])}, from branch "
               f"{contract['publish']['branch']} into {literal(contract['publish']['into'])}",
-              "- You approve again before anything is pushed. Merging is always yours",
+              "- You approve again before anything is pushed, and once more before it is merged",
               "", "## Facts", "",
               f"- Starting commit: {contract['commit']}",
               f"- Written by: {contract['planner']}",

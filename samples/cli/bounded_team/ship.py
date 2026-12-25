@@ -5,6 +5,7 @@
     verdict    the Release Manager goes through its list
     prepare    make the commit, and write the pull request for you to read
     open-pr    you approve, then the branch is pushed and the pull request opened
+    merge      its checks pass and you approve, then it is merged
 
 If the Release Manager says HOLD, the run ends. It doesn't go back to Build by
 itself: you decide what happens next.
@@ -16,6 +17,7 @@ import hashlib
 import json
 import re
 import textwrap
+import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -26,7 +28,7 @@ from .azuredevops import AzureDevOps, read_address
 from .candidate import difference, make_commit, push, tree_of
 from .contract import write_whole
 from .github import GitHub
-from .hosts import Host
+from .hosts import Host, Standing
 from .job import Job, JobStage
 from .manager import (
     CHECKLIST_FORMAT, HOLD, RELEASE_FORMAT, check_checklist, check_verdict, checklist_prompt,
@@ -243,8 +245,52 @@ class OpenPullRequest(JobStage):
         else:
             title, body = _split(text)
             url = host.create(branch=branch, into=release.into, title=title, body=body)
-        release.say(f"The pull request is open: {url}. Merging it is up to you")
+        record.url = url
+        release.save()
+        release.say(f"The pull request is open: {url}")
         ctx.record_output(StageOutput(digests=(record.commit,), text=url))
+
+
+class MergePullRequest(JobStage):
+    """Merge the pull request, once its checks have passed and the owner says so."""
+
+    def __init__(self, gh: Sequence[str] = _GH, az: Sequence[str] = _AZ) -> None:
+        self._gh = tuple(gh)
+        self._az = tuple(az)
+        self._seen: tuple[str, float, Standing] | None = None
+
+    def for_approval(self, ctx: StageContext) -> str:
+        """The panel asks every second, so the host is only asked now and then."""
+        release = Release(ctx)
+        url, now = release.record.url, time.monotonic()
+        if self._seen is None or self._seen[0] != url or now > self._seen[1]:
+            try:
+                standing = self._host(release).standing(url, release.record.commit)
+            except PreIssuanceFailure as error:
+                standing = Standing(problem=str(error), waiting=True)
+            self._seen = url, now + (10 if standing.waiting else 60), standing
+        standing = self._seen[2]
+        if standing.problem:
+            raise PreIssuanceFailure(standing.problem)
+        about = "It is already merged." if standing.merged else standing.checks
+        return (f"Merge this pull request into {release.into}:\n\n"
+                f"{release.record.result['title']}\n{url}\n\n{about}")
+
+    def act(self, ctx: StageContext) -> None:
+        release = Release(ctx)
+        url, commit = release.record.url, release.record.commit
+        host = self._host(release)
+        standing = host.standing(url, commit)  # it may have changed since the owner looked
+        if standing.problem:
+            release.stop(f"{standing.problem}. Nothing was merged")
+        ctx.ensure_lease()
+        if not standing.merged:
+            host.merge(url, commit)
+        release.say(f"Merged into {release.into}")
+        ctx.record_output(StageOutput(digests=(commit,)))
+
+    def _host(self, release: Release) -> Host:
+        return host_for(release.repo, release.work, self._gh, self._az)
 
 
 def _as_written(release: Release) -> str:
