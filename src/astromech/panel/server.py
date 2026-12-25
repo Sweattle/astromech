@@ -28,6 +28,7 @@ _MOST_BYTES = 1_000_000
 _PAGES = {
     "/": ("page.html", "text/html; charset=utf-8"),
     "/page.css": ("page.css", "text/css; charset=utf-8"),
+    "/hologram.js": ("hologram.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", "image/webp")
        for part in (_HERE / "parts").glob("*.webp")},

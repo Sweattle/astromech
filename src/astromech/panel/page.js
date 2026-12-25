@@ -627,6 +627,8 @@ let made = 0;       // tells one new group or new image from the next
 let saving = false;
 let holoKey = null; // what the hologram is showing, or is about to
 let holoTimer = 0;
+let holoImage;      // the picture it shows, null for the name, or undefined until it is known
+const hologram = Hologram.on($("hologram"));
 
 function libraryTrouble(message) {
   $("library-trouble").textContent = message ?? "";
@@ -817,39 +819,40 @@ function showHologram() {
   if (!draft) {
     holoKey = null;
     clearTimeout(holoTimer);
-    $("hologram").hidden = $("beam").hidden = true;
+    hologram.off();
     return;
   }
-  const name = $("group-name").value.trim() || "New group";
-  $("holo-name").textContent = name;
-  $("holo-name").classList.toggle("long", name.length > 24);
   const wanted = JSON.stringify([draft.key, draft.mark, draft.token]);
-  if (wanted === holoKey) return;
+  if (wanted === holoKey) {
+    if (holoImage === null) hologram.show(null, holoName());  // it is being typed
+    return;
+  }
   holoKey = wanted;
+  holoImage = undefined;
   clearTimeout(holoTimer);
-  $("hologram").hidden = true;
-  $("beam").hidden = false;
+  hologram.empty();
   const { image, preview, token, from } = draft;
   holoTimer = setTimeout(() => project(wanted, image, preview, token, from), STILL.matches ? 0 : 120);
 }
 
+function holoName() {
+  return $("group-name").value.trim() || "New group";
+}
+
 async function project(wanted, image, preview, token, from) {
-  let source = image?.data ? preview : null;
+  let source = image?.data ? preview : null, picture = null;
   try {
     if (!image?.data && !image?.remove && token) source = (await ask(`image?id=${from}`)).image;
     if (source) {
-      const picture = new Image();
+      picture = new Image();
       picture.src = source;
       await picture.decode();
     }
   } catch {
-    source = null;  // the name stands in for it
+    picture = null;  // the name stands in for it
   }
   if (wanted !== holoKey) return;  // another group was chosen meanwhile
-  if (source) $("holo-image").src = source;
-  $("holo-image").hidden = !source;
-  $("holo-name").hidden = Boolean(source);
-  $("hologram").hidden = false;
+  holoImage = hologram.show(picture, holoName()) ? picture : null;
 }
 
 function typeOf(bytes) {
