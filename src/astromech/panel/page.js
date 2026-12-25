@@ -376,8 +376,10 @@ function screenWords() {
 // The small monitor shows the web page the run left, or says what matters now,
 // or has the logo. Trouble comes before the page; a question is on the panel anyway.
 function showPage() {
-  const link = now.link;
-  const words = (link && now.state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
+  const { state } = now;
+  const hidePage = state === "running" || (state === "succeeded" && !now.link?.your_turn);
+  const link = hidePage ? null : now.link;
+  const words = (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
   const open = $("open-page");
   const pictured = link?.picture === "ready" && pictureOf === link.url;
   $("page-logo").hidden = Boolean(words);
