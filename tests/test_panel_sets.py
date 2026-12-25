@@ -33,7 +33,8 @@ check = Runbook("check", [(Stage("look"), Step("looked"))], parameters=PARAMETER
 class Ask(Step):
     def act(self, ctx):
         super().act(ctx)
-        ctx.record_output(StageOutput(text="https://example.com/pull/7"))
+        ctx.record_output(StageOutput(
+            digests=("first", "abc123"), text="https://example.com/pull/7"))
 
 ask = Runbook("ask", [(Stage("look"), Step("looked")), (Stage("open"), Ask("opened"))],
               parameters=PARAMETERS)
@@ -139,6 +140,8 @@ def test_a_variable_with_no_value_is_not_filled_in(folder: Path) -> None:
     ({"environments": {"Test": {"Account": " "}}}, r"Test has no \$\(Account\)"),
     ({"environments": {}}, r"Failover has no \$\(Account\)"),
     ({"runbooks": [{"runbook": "a:b", "resource": "$(Gone.run)"}]}, "no runbook here has that name"),
+    ({"runbooks": [{"runbook": "a:b", "resource": "$(Gone.fingerprint)"}]},
+     "no runbook here has that name"),
     ({"variables": {"Region": 5}}, "text values"),
     ({"enviroments": {}}, "enviroments"),
     ({"runbooks": []}, "at least one"),
@@ -332,6 +335,36 @@ def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     board.start(_page(board), {"account": "a"}, "")
     now = _wait(board, "waiting")
     assert now["parameters"]["file"] == now["hidden"]["file"] == f"out/{run}.json"
+
+
+def test_a_run_hands_its_fingerprint_to_the_next_runbook(open_panel: Open, folder: Path) -> None:
+    check, change = SET["runbooks"]
+    ask = {**check, "name": "Ask", "runbook": "MODULE:ask"}
+    change = {**change, "hide": ["file"],
+              "parameters": {"account": "a", "file": "$(Ask.fingerprint)"}}
+    path = _write(folder, runbooks=[ask, change], environments={},
+                  variables={"Region": "west", "Account": "db"})
+    board = open_panel(f"--set={path}")
+    board.choose(_page(board), 1)
+    assert board.now()["needs"] == "Finish Ask first"
+    board.choose(_page(board), 0)
+    board.start(_page(board), {"account": "", "file": ""}, "")
+    _wait(board, "succeeded")
+    # Nothing is left to fill in, so the next one starts by itself.
+    assert _wait(board, "waiting")["parameters"]["file"] == "abc123"
+
+
+def test_a_run_that_recorded_no_fingerprint_is_said(open_panel: Open, folder: Path) -> None:
+    check, change = SET["runbooks"]
+    change = {**change, "hide": ["file"],
+              "parameters": {"account": "a", "file": "$(Check.fingerprint)"}}
+    path = _write(folder, runbooks=[check, change], environments={},
+                  variables={"Region": "west", "Account": "db"})
+    board = open_panel(f"--set={path}")
+    board.start(_page(board), {"account": "", "file": ""}, "")
+    _wait(board, "succeeded")
+    board.choose(_page(board), 1)
+    assert board.now()["needs"] == "Check's last run left no fingerprint"
 
 
 def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path) -> None:

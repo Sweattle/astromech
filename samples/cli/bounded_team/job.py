@@ -4,7 +4,6 @@ agent, running the checks, and how to stop."""
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
@@ -19,7 +18,7 @@ from .lock import load_locked
 from .record import RunRecord
 from .roles import approved_role
 from .runlog import Level, Speaker
-from .setupcheck import head_commit, open_log, path_parameter
+from .setupcheck import head_commit, open_log, path_parameter, tools_parameter
 
 T = TypeVar("T")
 
@@ -38,10 +37,7 @@ class Job:
         self.log = open_log(ctx)
         self.work = path_parameter(ctx.parameters, "work")
         self.state = path_parameter(ctx.parameters, "state")
-        # Not resolved: in a virtual environment that could lead to the Python
-        # it was made from, which doesn't have the test tools.
-        path_parameter(ctx.parameters, "python")
-        self.python = Path(os.path.abspath(ctx.parameters["python"].strip()))
+        self.tools = tools_parameter(ctx.parameters)
         self.contract_path = path_parameter(ctx.parameters, "contract")
         self.fingerprint = ctx.parameters.get("fingerprint", "").strip().lower()
         self.contract = load_locked(self.contract_path, self.fingerprint)
@@ -110,7 +106,7 @@ class Job:
         """Run the tests, then make sure they didn't touch the contract, the record or Git."""
         before = self.path.read_bytes()
         settings = git_settings(self.work)
-        problem = run_checks(self.contract["checks"], self.python, self.work,
+        problem = run_checks(self.contract["checks"], self.tools, self.work,
                              self.contract["limits"]["check_minutes"])
         load_locked(self.contract_path, self.fingerprint)
         if not self.path.exists() or self.path.read_bytes() != before:

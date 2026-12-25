@@ -79,7 +79,7 @@ class ReleaseRun:
             "commit": git(self.work, "rev-parse", "HEAD"),
             "files": [{"path": FILE, "new": False, "controls_checks": False}],
             "not_in_scope": [], "suggestions": ["Rename x to y"], "questions": [],
-            **terms("plan-1"), "checks": [[FILE]]}
+            **terms("plan-1", str(self.server), "main", [["python", FILE]])}
         locked = self.state / "plan-1.locked.json"
         locked.write_text(json.dumps(contract), encoding="utf-8")
         self.fingerprint = hashlib.sha256(locked.read_bytes()).hexdigest()
@@ -94,7 +94,7 @@ class ReleaseRun:
 
         self.parameters = {"work": self.work, "state": self.state, "contract": locked,
                            "fingerprint": self.fingerprint, "build": self.build_file,
-                           "python": sys.executable}
+                           "tools": Path(sys.executable).parent}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.release:runbook",
                         "--run-id", "release-1"]
@@ -166,6 +166,17 @@ def test_nothing_is_public_until_the_owner_approves(waiting: ReleaseRun) -> None
     assert waiting.text.read_text(encoding="utf-8") == f"# Set x to 2\n\n{body}"
     assert waiting.run() == DONE  # asking again opens nothing new
     assert git(waiting.server, "rev-parse", "main") != head  # and nothing is merged
+
+
+def test_the_owner_is_shown_exactly_what_would_be_public(waiting: ReleaseRun) -> None:
+    waiting._main("status", "--json")
+    written = waiting.text.read_bytes()
+    assert json.loads(waiting.printed)["for_approval"] == {
+        "text": written.decode("utf-8"), "problem": None}
+    waiting.text.write_bytes(written + b"more")
+    waiting._main("status", "--json")
+    shown = json.loads(waiting.printed)["for_approval"]
+    assert shown["text"] is None and "has changed since" in shown["problem"]
 
 
 def test_the_pull_request_keeps_ai_words_in_code_blocks(waiting: ReleaseRun) -> None:
@@ -306,6 +317,15 @@ def test_a_branch_used_for_something_else_is_left_alone(waiting: ReleaseRun, how
     assert waiting.run() == FAILED
     assert "already been used for something else" in waiting.printed
     assert waiting.pushed == before
+
+
+def test_nothing_is_sent_to_another_repo(waiting: ReleaseRun, tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "--bare", "elsewhere")
+    git(waiting.work, "remote", "set-url", "origin", str(tmp_path / "elsewhere"))
+    waiting.approve()
+    assert waiting.run() == FAILED
+    assert "check the work and repo parameters" in waiting.printed
+    assert git(tmp_path / "elsewhere", "for-each-ref") == ""
 
 
 def test_main_moving_on_is_only_a_warning(waiting: ReleaseRun) -> None:

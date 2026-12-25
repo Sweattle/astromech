@@ -755,10 +755,16 @@ a parameter like `state/$(Plan.run).json`. If its newest run hasn't finished, th
 no value. With environments, only runs started since the panel opened count, so
 Prod can't pick up a run from Test.
 
+`$(Plan.fingerprint)` is the last fingerprint (`StageOutput` digest) that run
+recorded. Use it to hand on something a person approved: the next runbook can check
+that the file it was given is still the one with that fingerprint. It is read from
+the audit trail, so changing the file doesn't change it.
+
 Folders are found from where the set's file is.
 
 You can start any runbook. When it finishes, the next one starts by itself, while
-the page is open. It stops for an approval, a failure or an empty box, and it
+the page is open. So when everything it needs comes from the one before, approving
+that one starts it. It stops for an approval, a failure or an empty box, and it
 leaves a run that still needs you alone. Gate a stage that shouldn't run unasked.
 
 Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's

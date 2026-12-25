@@ -40,7 +40,9 @@ class Bench:
 
     @property
     def parameters(self) -> dict[str, str]:
-        return {"work": str(self.work), "state": str(self.state), "job": str(self.job)}
+        return {"work": str(self.work), "state": str(self.state), "job": str(self.job),
+                "repo": "me/tool", "branch": "main",
+                "checks": "python -m pytest -q; python -m mypy"}
 
     def run(self) -> None:
         WriteContract(self.claude.command).act(StageContext(
@@ -79,11 +81,14 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
     assert bench.outputs[0].digests == (fingerprint,)
 
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
-    assert saved["publish"] == {"branch": "bounded-team/plan-1", "into": "main"}
+    assert saved["publish"] == {
+        "repo": "me/tool", "branch": "bounded-team/plan-1", "into": "main"}
+    assert saved["checks"] == [["python", "-m", "pytest", "-q"], ["python", "-m", "mypy"]]
     for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py (change)\n",
                  "- tests/test_new.py (new file)\n",
                  "- Tidy the names", fingerprint,
                  "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
+                 "- In me/tool, from branch bounded-team/plan-1 into main",
                  "- Attempts at the job: 3", "- python -m pytest -q",
                  "5.8 hours and $49 at list price"):
         assert part in readable

@@ -16,6 +16,8 @@ from itertools import combinations
 from pathlib import Path
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+# $(Plan.run) and $(Plan.fingerprint) are what the set's Plan runbook last left.
+LEFT = ("run", "fingerprint")
 _LONGEST = 100  # characters in a group's name
 
 
@@ -102,8 +104,9 @@ def _checked(pairs: Sequence[tuple[str, str]]) -> dict[str, str]:
         if not _NAME.fullmatch(name):
             raise GroupError(f"{name or 'A value with no name'} can't be used. A name starts "
                              "with a letter and has no spaces.")
-        if name.endswith(".run"):
-            raise GroupError(f"{name} can't be used: names ending in .run are for run ids.")
+        if name.rpartition(".")[2] in LEFT and "." in name:
+            raise GroupError(f"{name} can't be used: names ending in .run or .fingerprint are "
+                             "for what a runbook left.")
         if name.casefold() in {one.casefold() for one in variables}:
             raise GroupError(f"{name} is there twice.")
         if not value:

@@ -213,6 +213,15 @@ class Driver:
         status = self._read_status(run_id) if run_id is not None else None
         return run_id if status is not None and status["outcome"] == "succeeded" else None
 
+    def last_fingerprint(self, *, earlier: bool) -> str | None:
+        """The last fingerprint a stage of that run recorded. It comes from the audit
+        trail, so it is what the run left, not what a file says now."""
+        run_id = self.last_finished(earlier=earlier)
+        for one in reversed(self._read_trail(run_id) if run_id else []):
+            if one.record.action == "stage-completed" and one.record.artifact_digests:
+                return one.record.artifact_digests[-1]
+        return None
+
     def _past_times(self, run_id: str | None) -> dict[str, list[float]]:
         """How long the stages took in runs before this one. They don't change
         while it goes, so they are worked out once."""

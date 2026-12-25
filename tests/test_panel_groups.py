@@ -154,7 +154,8 @@ def test_a_panel_for_one_runbook_has_no_groups(tmp_path: Path) -> None:
     ("new", [("", "x")], "no name"),
     ("new", [("my repo", "x")], "no spaces"),
     ("new", [("Repo", "x"), ("repo", "y")], "twice"),
-    ("new", [("Plan.run", "x")], "run ids"),
+    ("new", [("Plan.run", "x")], "what a runbook left"),
+    ("new", [("Plan.fingerprint", "x")], "what a runbook left"),
     ("new", [("Repo", "$(Other)")], "another variable"),
 ])
 def test_a_group_that_would_not_work_is_refused(

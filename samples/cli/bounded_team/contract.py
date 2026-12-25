@@ -22,10 +22,11 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import AgentStopped, BadAnswer, Role, ask
 from .answers import list_in, tidy
+from .checks import read_checks
 from .roles import PLANNER, RETRIES, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
-    git_ignores, git_problems, head_commit, open_log, path_parameter, read_job,
+    git_ignores, git_problems, head_commit, open_log, path_parameter, read_job, text_parameter,
 )
 
 _TEXTS = {"type": "array", "items": {"type": "string"}}
@@ -51,8 +52,8 @@ ANSWER_FORMAT: dict[str, Any] = {
 # may need to change one, but the owner should notice when it is on the list.
 _CONTROLS_CHECKS = {
     "agents.md", "claude.md", "conftest.py", ".gitattributes", ".gitignore",
-    "mypy.ini", "pyproject.toml", "pytest.ini", "setup.cfg", "setup.py",
-    "sitecustomize.py", "tox.ini",
+    "makefile", "mypy.ini", "package.json", "pyproject.toml", "pytest.ini", "setup.cfg",
+    "setup.py", "sitecustomize.py", "tox.ini",
 }
 
 # Characters that can make a Markdown viewer hide or strike out text.
@@ -98,10 +99,12 @@ class WriteContract:
 
     def act(self, ctx: StageContext) -> None:
         work = path_parameter(ctx.parameters, "work")
+        repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
+        checks = read_checks(ctx.parameters.get("checks", ""))
         log = open_log(ctx)
         job = read_job(ctx.parameters)
         # The setup check may have passed days ago, so look again.
-        _stop_if(git_problems(work), log)
+        _stop_if(git_problems(work, branch), log)
         commit = head_commit(work)
 
         try:
@@ -111,14 +114,14 @@ class WriteContract:
             raise  # not reached: _stop_if always stops when given a problem
 
         # The Planner has no tool that writes. Check anyway.
-        if git_problems(work) or head_commit(work) != commit:
+        if git_problems(work, branch) or head_commit(work) != commit:
             _stop_if(["the work copy changed while the Planner was reading it"], log)
         if plan["questions"]:
             _stop_if([f"the Planner needs an answer: {question}"
                       for question in plan["questions"]], log)
 
         contract = {"job": job, "commit": commit, "planner": _describe(PLANNER),
-                    **plan, **terms(ctx.run_id)}
+                    **plan, **terms(ctx.run_id, repo, branch, checks)}
         data = (json.dumps(contract, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         fingerprint = hashlib.sha256(data).hexdigest()
 
@@ -210,22 +213,26 @@ def _controls_checks(path: str) -> bool:
             or folders[:1] == [".github"] or ".claude" in folders)
 
 
-def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
+def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = False) -> str:
     """The contract, laid out for a person to read.
 
     The Planner's words are shown exactly as written, so a Markdown viewer
-    can't hide part of what the owner is approving.
+    can't hide part of what the owner is approving. `plain` is for a page that
+    shows it as it is, where nothing can be hidden.
     """
+    literal = str if plain else _literal
+
     def bullets(items: Sequence[str]) -> list[str]:
-        return [f"- {_literal(item)}" for item in items] or ["- None"]
+        return [f"- {literal(item)}" for item in items] or ["- None"]
 
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]
     for item in contract["requirements"]:
-        lines += [f"{item['id']}. {_literal(item['must'])}",
-                  f"   - Proof: {_literal(item['proof'])}"]
-    lines += ["", "## Files the Coder may change", "", *map(_file_line, contract["files"]),
+        lines += [f"{item['id']}. {literal(item['must'])}",
+                  f"   - Proof: {literal(item['proof'])}"]
+    lines += ["", "## Files the Coder may change", "",
+              *(_file_line(file, literal(file["path"])) for file in contract["files"]),
               "", "## Must be left alone", "", *bullets(contract["not_in_scope"]),
               "", "## Ideas you did not ask for (not part of the job)", "",
               *bullets(contract["suggestions"]),
@@ -234,7 +241,7 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
                 f"{member['minutes']:g} minutes and ${member['dollars']:g} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
               "", "## Checks", "",
-              *(f"- python {_literal(' '.join(check))}" for check in contract["checks"]),
+              *(f"- {literal(' '.join(check))}" for check in contract["checks"]),
               "", "## Limits", "",
               f"- Attempts at the job: {contract['limits']['attempts']}",
               f"- Unusable answers asked for again: {contract['limits']['retries']}",
@@ -242,8 +249,8 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str) -> str:
               f"- At the very most: {contract['limits']['most_minutes'] / 60:.1f} hours "
               f"and ${contract['limits']['most_dollars']:g} at list price",
               "", "## Pull request", "",
-              f"- From branch {contract['publish']['branch']} "
-              f"into {contract['publish']['into']}",
+              f"- In {literal(contract['publish']['repo'])}, from branch "
+              f"{contract['publish']['branch']} into {literal(contract['publish']['into'])}",
               "- You approve again before anything is pushed. Merging is always yours",
               "", "## Facts", "",
               f"- Starting commit: {contract['commit']}",
@@ -257,10 +264,10 @@ def _literal(text: str) -> str:
     return _MARKDOWN.sub(lambda mark: "\\" + mark.group(), text)
 
 
-def _file_line(file: Mapping[str, Any]) -> str:
+def _file_line(file: Mapping[str, Any], path: str) -> str:
     kind = "new file" if file["new"] else "change"
     warning = ". **Controls the checks**" if file["controls_checks"] else ""
-    return f"- {_literal(file['path'])} ({kind}){warning}"
+    return f"- {path} ({kind}){warning}"
 
 
 def _describe(role: Role) -> str:

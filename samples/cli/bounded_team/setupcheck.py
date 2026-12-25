@@ -1,22 +1,33 @@
 """The setup check: is everything ready before any AI is called?
 
-It only looks. It changes nothing, and it lists every problem at once, each
-with what to do about it. Fix them and run the same command again.
+It brings a clean work copy up to date, and changes nothing else. It lists every
+problem at once, each with what to do about it. Fix them and run the same
+command again.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .agent import clean_environment
+from .checks import check_problems, read_checks
 from .runlog import Level, RunLog, Speaker
+
+# The parameters that all three runbooks have.
+TOOLS = Parameter("tools", "The folder with the programs the checks use. Leave it empty if "
+                           "they are on this computer's PATH", default="")
+WORK = Parameter("work", "The agents' own copy of the project", required=True)
+STATE = Parameter("state", "The folder for the team's files: specs, records and logs",
+                  required=True)
 
 # Where this code is running from.
 _THIS_FILE = Path(__file__).resolve()
@@ -28,6 +39,20 @@ def path_parameter(parameters: Mapping[str, str], name: str) -> Path:
     if not value:
         raise PreIssuanceFailure(f"start a new run with --parameter {name}=<path>")
     return Path(value).resolve()
+
+
+def text_parameter(parameters: Mapping[str, str], name: str) -> str:
+    """The text given as `--parameter name=...`."""
+    value = parameters.get(name, "").strip()
+    if not value:
+        raise PreIssuanceFailure(f"start a new run with --parameter {name}=<something>")
+    return value
+
+
+def tools_parameter(parameters: Mapping[str, str]) -> str:
+    """The tools folder, or nothing if there isn't one."""
+    tools = parameters.get("tools", "").strip()
+    return os.path.abspath(tools) if tools else ""
 
 
 def open_log(ctx: StageContext) -> RunLog:
@@ -65,13 +90,17 @@ class CheckSetup:
     def act(self, ctx: StageContext) -> None:
         work = path_parameter(ctx.parameters, "work")
         state = path_parameter(ctx.parameters, "state")
+        repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
+        checks = read_checks(ctx.parameters.get("checks", ""))
         log = open_log(ctx)
         log.write(Speaker.ASTROMECH, "Checking the setup")
 
+        wrong_place = [*folder_problems(work, state), *repo_problems(work, repo)]
         problems = [
             *_job_problems(ctx.parameters),
-            *folder_problems(work, state),
-            *git_problems(work),
+            *(wrong_place or get_latest(work, branch)),
+            *git_problems(work, branch),
+            *check_problems(checks, tools_parameter(ctx.parameters), work),
             *claude_problems(self._claude),
         ]
         for problem in problems:
@@ -126,8 +155,36 @@ def on_server(work: Path, branch: str) -> str:
     return _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], work).split("\t")[0]
 
 
-def git_problems(work: Path) -> list[str]:
-    """What stops the work copy from being a clean copy of main."""
+def repo_problems(work: Path, repo: str) -> list[str]:
+    """Whether the work copy is a copy of some other project."""
+    if not (work / ".git").exists():
+        return []  # git_problems says so
+    origin = _run(["git", "remote", "get-url", "origin"], work)
+    given, wanted = (text.replace("\\", "/").rstrip("/").removesuffix(".git").lower()
+                     for text in (origin, repo))
+    if given == wanted or given.endswith((f"/{wanted}", f":{wanted}")):
+        return []
+    return [f"the work copy is a copy of {origin or 'nothing'}, not of {repo}: check the work "
+            "and repo parameters"]
+
+
+def get_latest(work: Path, branch: str) -> list[str]:
+    """Bring a clean work copy up to date. It only ever moves forward, so a commit
+    that isn't in the branch is never left behind."""
+    if not (work / ".git").exists() or _run(["git", "status", "--porcelain"], work):
+        return []  # git_problems says so
+    latest = f"refs/remotes/origin/{branch}"
+    if not _worked(["git", "fetch", "--quiet", "origin",
+                    f"+refs/heads/{branch}:{latest}"], work):
+        return [f"could not get the latest {branch}: check the branch parameter and the network"]
+    if (head_commit(work) != _run(["git", "rev-parse", "--verify", latest], work)
+            and _worked(["git", "merge-base", "--is-ancestor", "HEAD", latest], work)):
+        _worked(["git", "switch", "--quiet", "--detach", latest], work)
+    return []  # if it didn't move, git_problems says so
+
+
+def git_problems(work: Path, branch: str) -> list[str]:
+    """What stops the work copy from being a clean copy of the branch."""
     if not (work / ".git").exists():
         return [f"{work} is not a Git copy: check the work parameter"]
 
@@ -136,10 +193,10 @@ def git_problems(work: Path) -> list[str]:
         problems.append("the work copy has changes that aren't committed: "
                         "commit them or put them aside")
     head = head_commit(work)
-    main = _run(["git", "rev-parse", "--verify", "origin/main"], work)
-    if not head or head != main:
-        problems.append("the work copy is not at the latest main it has downloaded: "
-                        "switch it to origin/main")
+    latest = _run(["git", "rev-parse", "--verify", f"refs/remotes/origin/{branch}"], work)
+    if not head or head != latest:
+        problems.append(f"the work copy is not at the latest {branch} it has downloaded: "
+                        f"switch it to origin/{branch}")
     if not _run(["git", "config", "--local", "user.email"], work):
         problems.append("the work copy has no Git identity of its own, so commits "
                         "would use this computer's default: set user.name and "
@@ -163,11 +220,22 @@ def git_ignores(work: Path, path: str) -> bool:
 
 def _run(command: Sequence[str], folder: Path | None = None) -> str:
     """What the command printed, or nothing if it could not be run."""
+    done = _finish(command, folder)
+    return done.stdout.strip() if done else ""
+
+
+def _worked(command: Sequence[str], folder: Path) -> bool:
+    done = _finish(command, folder)
+    return done is not None and done.returncode == 0
+
+
+def _finish(
+    command: Sequence[str], folder: Path | None,
+) -> subprocess.CompletedProcess[str] | None:
     try:
-        done = subprocess.run(
-            command, cwd=folder, env=clean_environment(), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60, check=False)
+        return subprocess.run(
+            command, cwd=folder, env={**clean_environment(), "GIT_TERMINAL_PROMPT": "0"},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return done.stdout.strip()
+        return None
