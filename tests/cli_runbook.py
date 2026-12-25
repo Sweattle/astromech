@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from astromech.models import Input, Reversibility, Stage
+from astromech.models import Parameter, Reversibility, Stage
 from astromech.operations import LongRunningOperation
 from astromech.runner import Runbook, StageContext
 
@@ -19,14 +19,14 @@ class Step:
         return STATE.get(self.key, "unset")
 
     def desired(self, ctx: StageContext) -> str | None:
-        return ctx.inputs.get(self.key, "done")
+        return ctx.parameters.get(self.key, "done")
 
     def act(self, ctx: StageContext) -> LongRunningOperation | None:
         ACTS[self.key] = ACTS.get(self.key, 0) + 1
         error = ERRORS.get(self.key)
         if error is not None:
             raise error
-        STATE[self.key] = ctx.inputs.get(self.key, "done")
+        STATE[self.key] = ctx.parameters.get(self.key, "done")
         return None
 
 
@@ -44,47 +44,47 @@ deploy_v2 = Runbook("deploy", [
 ], version="2")
 
 
-SEEN: dict[str, str] = {}  # the inputs the last stage to act was given
+SEEN: dict[str, str] = {}  # the parameters the last stage to act was given
 
 
 class Recording(Step):
     def act(self, ctx: StageContext) -> LongRunningOperation | None:
         SEEN.clear()
-        SEEN.update(ctx.inputs)
+        SEEN.update(ctx.parameters)
         ACTS[self.key] = ACTS.get(self.key, 0) + 1
-        STATE[self.key] = ctx.inputs.get(self.key, "done")
+        STATE[self.key] = ctx.parameters.get(self.key, "done")
         return None
 
 
-def _declaring(inputs: list[Input], version: str | None = None) -> Runbook:
+def _declaring(parameters: list[Parameter], version: str | None = None) -> Runbook:
     return Runbook("deploy", [
         (Stage("prep"), Recording("prep")),
         (Stage("apply", Reversibility.IRREVERSIBLE, gated=True), Recording("apply")),
         (Stage("cleanup"), Recording("cleanup")),
-    ], inputs=inputs, version=version)
+    ], parameters=parameters, version=version)
 
 
-_REGION = Input("region", "Where to deploy.", required=True)
-_OWNER = Input("owner", "Who owns it.", required=True)
-_SIZE = Input("size", "How big.", required=True, default="small")
-_COLOUR = Input("colour", "What colour.", default="")
-_NOTE = Input("note", "Anything else.")
+_REGION = Parameter("region", "Where to deploy.", required=True)
+_OWNER = Parameter("owner", "Who owns it.", required=True)
+_SIZE = Parameter("size", "How big.", required=True, default="small")
+_COLOUR = Parameter("colour", "What colour.", default="")
+_NOTE = Parameter("note", "Anything else.")
 
 declared = _declaring([_REGION, _OWNER, _SIZE, _COLOUR, _NOTE])
 new_default = _declaring(
-    [_REGION, _OWNER, Input("size", "How big.", default="large"), _COLOUR, _NOTE], "2")
+    [_REGION, _OWNER, Parameter("size", "How big.", default="large"), _COLOUR, _NOTE], "2")
 no_default = _declaring(
-    [_REGION, _OWNER, Input("size", "How big."), _COLOUR, _NOTE], "3")
+    [_REGION, _OWNER, Parameter("size", "How big."), _COLOUR, _NOTE], "3")
 adds_required = _declaring(
     [_REGION, _OWNER, _SIZE, _COLOUR, _NOTE,
-     Input("team", "Which team.", required=True)], "4")
+     Parameter("team", "Which team.", required=True)], "4")
 removes_one = _declaring([_REGION, _SIZE, _COLOUR, _NOTE], "5")
 renames_one = _declaring(
-    [_REGION, Input("holder", "Who owns it."), _SIZE, _COLOUR, _NOTE], "6")
+    [_REGION, Parameter("holder", "Who owns it."), _SIZE, _COLOUR, _NOTE], "6")
 adds_defaulted = _declaring(
     [_REGION, _OWNER, _SIZE, _COLOUR, _NOTE,
-     Input("tier", "Which tier.", required=True, default="basic"),
-     Input("zone", "Which zone.", default="1")], "7")
+     Parameter("tier", "Which tier.", required=True, default="basic"),
+     Parameter("zone", "Which zone.", default="1")], "7")
 declares_none = _declaring([], "8")
 
 

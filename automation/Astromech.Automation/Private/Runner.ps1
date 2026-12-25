@@ -95,7 +95,7 @@ function Write-AstroAudit {
         # What was asked for, so the record stands alone.
         request_claims      = ConvertTo-AstroJson @{
             resource_id       = $Run.resource_id
-            inputs            = $Run.inputs
+            parameters        = $Run.parameters
             runbook_version   = $Run.runbook_version
             astromech_version = "Astromech.Automation/$script:AstroVersion"
         }
@@ -739,7 +739,7 @@ function Invoke-AstroStep {
             RunId        = $run.run_id
             ResourceId   = $run.resource_id
             StageId      = $Stage.Id
-            Inputs       = $run.inputs
+            Parameters   = $run.parameters
             FencingToken = $token
             _Context     = $ctx
             _Keeper      = $S.Keeper

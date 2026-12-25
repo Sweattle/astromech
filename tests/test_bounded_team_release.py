@@ -92,9 +92,9 @@ class ReleaseRun:
         self.build_file = self.state / "build-1.build.json"
         self.built.save(self.build_file)
 
-        self.inputs = {"work": self.work, "state": self.state, "contract": locked,
-                       "fingerprint": self.fingerprint, "build": self.build_file,
-                       "python": sys.executable}
+        self.parameters = {"work": self.work, "state": self.state, "contract": locked,
+                           "fingerprint": self.fingerprint, "build": self.build_file,
+                           "python": sys.executable}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.release:runbook",
                         "--run-id", "release-1"]
@@ -106,9 +106,9 @@ class ReleaseRun:
         return code
 
     def run(self) -> int:
-        inputs = [part for name, value in self.inputs.items()
-                  for part in ("--input", f"{name}={value}")]
-        return self._main("run", "--resource", "demo", *inputs)
+        parameters = [part for name, value in self.parameters.items()
+                      for part in ("--parameter", f"{name}={value}")]
+        return self._main("run", "--resource", "demo", *parameters)
 
     def approve(self) -> int:
         return self._main("approve", "--stage", "open-pr", "--by", "The Owner")

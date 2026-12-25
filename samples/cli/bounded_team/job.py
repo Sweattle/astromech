@@ -1,4 +1,4 @@
-"""What the Build and Release runbooks share: the inputs, the contract, asking an
+"""What the Build and Release runbooks share: the parameters, the contract, asking an
 agent, running the checks, and how to stop."""
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from .lock import load_locked
 from .record import RunRecord
 from .roles import approved_role
 from .runlog import Level, Speaker
-from .setupcheck import head_commit, open_log, path_input
+from .setupcheck import head_commit, open_log, path_parameter
 
 T = TypeVar("T")
 
 
 class Job:
-    """One run's inputs and record. The contract is checked again each time.
+    """One run's parameters and record. The contract is checked again each time.
 
     Each runbook adds its own record, and `path`, the file it is kept in.
     """
@@ -36,14 +36,14 @@ class Job:
     def __init__(self, ctx: StageContext) -> None:
         self._ctx = ctx
         self.log = open_log(ctx)
-        self.work = path_input(ctx.inputs, "work")
-        self.state = path_input(ctx.inputs, "state")
+        self.work = path_parameter(ctx.parameters, "work")
+        self.state = path_parameter(ctx.parameters, "state")
         # Not resolved: in a virtual environment that could lead to the Python
         # it was made from, which doesn't have the test tools.
-        path_input(ctx.inputs, "python")
-        self.python = Path(os.path.abspath(ctx.inputs["python"].strip()))
-        self.contract_path = path_input(ctx.inputs, "contract")
-        self.fingerprint = ctx.inputs.get("fingerprint", "").strip().lower()
+        path_parameter(ctx.parameters, "python")
+        self.python = Path(os.path.abspath(ctx.parameters["python"].strip()))
+        self.contract_path = path_parameter(ctx.parameters, "contract")
+        self.fingerprint = ctx.parameters.get("fingerprint", "").strip().lower()
         self.contract = load_locked(self.contract_path, self.fingerprint)
 
     def same_contract(self) -> None:

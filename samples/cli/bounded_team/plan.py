@@ -2,8 +2,8 @@
 
     astromech run --store sqlite --runbook samples.cli.bounded_team.plan:runbook \\
         --run-id plan-1 --resource astromech \\
-        --input work=<the agents' copy> --input state=<the state folder> \\
-        --input job=<a text file describing the job>
+        --parameter work=<the agents' copy> --parameter state=<the state folder> \\
+        --parameter job=<a text file describing the job>
 
 It checks the setup, has the Planner write the contract, then stops for you to
 read it. Approve it, run the same command again, and the contract is locked:

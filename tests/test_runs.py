@@ -29,7 +29,7 @@ def _log(store: object | None = None) -> tuple[RunLog, FakeClock]:
 
 def _open(log: RunLog, **kw: object) -> RunRecord:
     args: dict[str, object] = dict(
-        runbook_id="deploy", run_id="42", resource_id="/r", inputs={"a": "1"},
+        runbook_id="deploy", run_id="42", resource_id="/r", parameters={"a": "1"},
         started_by="pipeline",
     )
     args.update(kw)
@@ -50,7 +50,7 @@ def test_open_creates_then_returns_the_same_run() -> None:
     assert first.state is RunState.RUNNING and first.version == 0
     assert _open(log) == first
     with pytest.raises(RunMismatchError):
-        _open(log, inputs={"a": "2"})
+        _open(log, parameters={"a": "2"})
     with pytest.raises(RunMismatchError):
         _open(log, resource_id="/other")
 
@@ -81,10 +81,21 @@ def test_table_run_store_round_trips_and_is_version_checked() -> None:
                         last_error="unknown")
     loaded = store.get(rec.key)
     assert loaded == rec
-    assert dict(loaded.inputs) == {"a": "1"}
+    assert dict(loaded.parameters) == {"a": "1"}
     assert store.update(rec, expected_version=rec.version - 1) is False
     assert store.put_if_absent(rec) is False
     assert store.get("deploy|missing") is None
+
+
+def test_a_run_saved_before_inputs_became_parameters_still_loads() -> None:
+    backend = FakeTableBackend()
+    store = AzureTableRunStore(backend)
+    rec = _open(_log(store)[0])
+    row, etag = backend.get_entity(store._partition(rec.key), "run")
+    row["inputs"] = row.pop("parameters")
+    backend.replace_entity(
+        {**row, "PartitionKey": store._partition(rec.key), "RowKey": "run"}, etag=etag)
+    assert store.get(rec.key) == rec
 
 
 def test_run_rows_and_ledger_rows_can_share_one_table() -> None:

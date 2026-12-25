@@ -21,7 +21,7 @@ _LIT = ("id", "state", "gated", "approved_by")  # what a stage's light shows
 
 
 def _missing(hidden: Mapping[str, Value]) -> str:
-    """What stops a hidden input from having its value, if anything does."""
+    """What stops a hidden parameter from having its value, if anything does."""
     return next((value.note for value in hidden.values() if value.text is None), "")
 
 
@@ -76,10 +76,10 @@ class Board:
                 names = {field["name"] for field in driver.about()["fields"]}
                 mine = {name: value for name, value in (given or {}).items() if name in names}
                 unused = {name: value for name, value in unused.items() if name not in mine}
-                books.append(replace(book, inputs={**book.inputs, **mine},
+                books.append(replace(book, parameters={**book.parameters, **mine},
                                      resource=resource or book.resource))
             if unused:
-                raise Refused(f"No runbook in this set has the input(s) {', '.join(unused)}.")
+                raise Refused(f"No runbook in this set has the parameter(s) {', '.join(unused)}.")
             self._set, self._drivers = replace(loaded, books=tuple(books)), drivers
             self._at, self._environment = 0, None
             self._page += 1
@@ -111,7 +111,7 @@ class Board:
             self._environment = environment
             self._page += 1
 
-    def start(self, page: int, inputs: Mapping[str, str], resource: str) -> None:
+    def start(self, page: int, parameters: Mapping[str, str], resource: str) -> None:
         """Start a run. An empty box gets its variable's value back."""
         with self._lock:
             self._check_page(page)
@@ -120,23 +120,25 @@ class Board:
                 if self._set.environments and self._environment is None:
                     raise Refused(f"Pick {' or '.join(self._set.environments)} first.")
                 book = self._set.books[self._at]
-                if hidden := sorted(book.hide.intersection(inputs)):
+                if hidden := sorted(book.hide.intersection(parameters)):
                     raise Refused(f"The set decides {', '.join(hidden)}.")
                 if needs := _missing(self._hidden()):
                     raise Refused(f"{needs}.")
-                inputs = {**{name: "" for name in book.inputs}, **inputs,
-                          **{name: book.inputs[name] for name in book.hide if name in book.inputs}}
-                inputs = {name: self._filled(book.inputs.get(name, ""), text)
-                          for name, text in inputs.items()}
-                if book.tick and inputs.get(book.tick["input"]):  # only ever the set's value
+                parameters = {**{name: "" for name in book.parameters}, **parameters,
+                                  **{name: book.parameters[name]
+                                     for name in book.hide if name in book.parameters}}
+                parameters = {name: self._filled(book.parameters.get(name, ""), text)
+                              for name, text in parameters.items()}
+                # Ticked, it is only ever the set's value.
+                if book.tick and parameters.get(book.tick["parameter"]):
                     ticked = self._value(book.tick["value"])
                     if ticked.text is None:
                         raise Refused(f"{ticked.note}.")
-                    inputs[book.tick["input"]] = ticked.text
+                    parameters[book.tick["parameter"]] = ticked.text
                 if "resource" in book.hide:
                     resource = book.resource
                 resource = self._filled(book.resource, resource)
-            driver.start(inputs, resource)
+            driver.start(parameters, resource)
 
     def _filled(self, template: str, typed: str) -> str:
         assert self._set is not None
@@ -161,7 +163,7 @@ class Board:
         if self._set is None:
             return {}
         book = self._set.books[self._at]
-        texts = {"resource": book.resource, **book.inputs}
+        texts = {"resource": book.resource, **book.parameters}
         return {name: self._value(text) for name, text in texts.items() if name in book.hide}
 
     def _locked(self) -> bool:
@@ -178,7 +180,7 @@ class Board:
         with self._lock:
             shown: dict[str, Any] = {
                 "page": self._page, "set": None, "can_pick": self._folder is not None,
-                "runbook": None, "fields": [], "lists_inputs": True, "resource": "",
+                "runbook": None, "fields": [], "lists_parameters": True, "resource": "",
                 "resource_note": "", "resource_by_variable": False,
                 "resource_hidden": False, "show": None, "tick": None, "user": "",
                 "labels": {},
@@ -190,11 +192,11 @@ class Board:
                 return shown
             book = self._set.books[self._at]
             shown["fields"] = [field for field in shown["fields"]
-                               if field["name"] not in {*book.hide, book.tick.get("input")}]
+                               if field["name"] not in {*book.hide, book.tick.get("parameter")}]
             for field in shown["fields"]:
                 field |= {"note": "", "by_variable": False}
-                if field["name"] in book.inputs:
-                    value = self._value(book.inputs[field["name"]])
+                if field["name"] in book.parameters:
+                    value = self._value(book.parameters[field["name"]])
                     field |= {"value": value.text or "", "note": value.note,
                               "by_variable": value.by_variable}
                 field["browse"] = field["name"] in book.browse
@@ -203,10 +205,11 @@ class Board:
                 **shown, "resource": place.text or "", "resource_note": place.note,
                 "resource_by_variable": place.by_variable,
                 "resource_hidden": "resource" in book.hide, "labels": dict(book.labels),
-                "tick": {name: book.tick[name] for name in ("input", "label")}
+                "tick": {name: book.tick[name] for name in ("parameter", "label")}
                 if book.tick else None,
-                "show": {"input": book.show["input"],
-                         "name": book.show.get("part", book.show["input"])} if book.show else None,
+                "show": {"parameter": book.show["parameter"],
+                         "name": book.show.get("part", book.show["parameter"])}
+                if book.show else None,
                 "set": {
                     "name": self._set.name, "at": self._at,
                     "runbooks": [one.name for one in self._set.books],
@@ -226,7 +229,7 @@ class Board:
         if not drivers:
             now: dict[str, Any] = {
                 "run_id": None, "state": "empty", "message": None, "stage": None, "stages": [],
-                "resource": None, "inputs": None, "buttons": [], "command": None,
+                "resource": None, "parameters": None, "buttons": [], "command": None,
                 "for_approval": None, "worked": 0, "since": None, "stage_since": None,
             }
             every = [now]
@@ -236,7 +239,7 @@ class Board:
             self._move_on(page, every)
         if now["run_id"] is not None:
             needs = ""
-            ran = {**(now["inputs"] or {}), "resource": now["resource"]}
+            ran = {**(now["parameters"] or {}), "resource": now["resource"]}
             values = {name: ran.get(name) or "" for name in values}
         elif needs:
             now = {**now, "buttons": []}
@@ -273,9 +276,9 @@ class Board:
                 self._at = new[-1] + 1
                 self._page += 1
                 about = self.about()
-                given = self._set.books[self._at].inputs
+                given = self._set.books[self._at].parameters
                 needed = [box["value"] for box in about["fields"] if box["required"]
-                          or (box["name"] in given and not about["lists_inputs"])]
+                          or (box["name"] in given and not about["lists_parameters"])]
                 if not about["resource_hidden"]:
                     needed.append(about["resource"])
                 if all(value.strip() for value in needed):
@@ -301,17 +304,17 @@ class Board:
 
     def shown(self, typed: str) -> dict[str, str]:
         """The text the set says to show, such as the request a run works from.
-        `typed` is what its box holds. Once there is a run, its own input counts."""
+        `typed` is what its box holds. Once there is a run, its own parameter counts."""
         with self._lock:
             book = self._set.books[self._at] if self._set else None
             if book is None or not book.show:
                 return {"text": ""}
-            name = book.show["input"]
+            name = book.show["parameter"]
             now = self.driver.now()
             if now["run_id"] is not None:
-                place = (now["inputs"] or {}).get(name, "")
+                place = (now["parameters"] or {}).get(name, "")
             elif name in book.hide:
-                place = self._value(book.inputs[name]).text or ""
+                place = self._value(book.parameters[name]).text or ""
             else:
                 place = typed
         path = Path(place.strip())
@@ -326,7 +329,7 @@ class Board:
         return {"text": text[:_MOST] if isinstance(text, str) else ""}
 
     def files(self, name: str) -> dict[str, Any]:
-        """The files an input can be, newest first."""
+        """The files a parameter can be, newest first."""
         with self._lock:
             folder = self._set.books[self._at].browse.get(name) if self._set else None
         if folder is None:

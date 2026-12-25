@@ -22,11 +22,11 @@ from .runlog import Level, RunLog, Speaker
 _THIS_FILE = Path(__file__).resolve()
 
 
-def path_input(inputs: Mapping[str, str], name: str) -> Path:
-    """The file or folder given as `--input name=...`."""
-    value = inputs.get(name, "").strip()
+def path_parameter(parameters: Mapping[str, str], name: str) -> Path:
+    """The file or folder given as `--parameter name=...`."""
+    value = parameters.get(name, "").strip()
     if not value:
-        raise PreIssuanceFailure(f"start a new run with --input {name}=<path>")
+        raise PreIssuanceFailure(f"start a new run with --parameter {name}=<path>")
     return Path(value).resolve()
 
 
@@ -35,12 +35,12 @@ def open_log(ctx: StageContext) -> RunLog:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", ctx.run_id):
         raise PreIssuanceFailure(
             "start a new run with only letters, digits, - and _ in its --run-id")
-    return RunLog(path_input(ctx.inputs, "state") / f"{ctx.run_id}.log")
+    return RunLog(path_parameter(ctx.parameters, "state") / f"{ctx.run_id}.log")
 
 
-def read_job(inputs: Mapping[str, str]) -> str:
+def read_job(parameters: Mapping[str, str]) -> str:
     """The job, in the owner's own words, from the file given as `job`."""
-    path = path_input(inputs, "job")
+    path = path_parameter(parameters, "job")
     try:
         job = path.read_text(encoding="utf-8-sig").strip()
     except (OSError, UnicodeDecodeError) as error:
@@ -63,13 +63,13 @@ class CheckSetup:
         return None  # nothing is changed, so there is nothing to look for afterwards
 
     def act(self, ctx: StageContext) -> None:
-        work = path_input(ctx.inputs, "work")
-        state = path_input(ctx.inputs, "state")
+        work = path_parameter(ctx.parameters, "work")
+        state = path_parameter(ctx.parameters, "state")
         log = open_log(ctx)
         log.write(Speaker.ASTROMECH, "Checking the setup")
 
         problems = [
-            *_job_problems(ctx.inputs),
+            *_job_problems(ctx.parameters),
             *folder_problems(work, state),
             *git_problems(work),
             *claude_problems(self._claude),
@@ -95,9 +95,9 @@ def claude_problems(claude: Sequence[str]) -> list[str]:
     return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
 
 
-def _job_problems(inputs: Mapping[str, str]) -> list[str]:
+def _job_problems(parameters: Mapping[str, str]) -> list[str]:
     try:
-        read_job(inputs)
+        read_job(parameters)
     except PreIssuanceFailure as error:
         return [str(error)]
     return []
@@ -129,7 +129,7 @@ def on_server(work: Path, branch: str) -> str:
 def git_problems(work: Path) -> list[str]:
     """What stops the work copy from being a clean copy of main."""
     if not (work / ".git").exists():
-        return [f"{work} is not a Git copy: check the work input"]
+        return [f"{work} is not a Git copy: check the work parameter"]
 
     problems = []
     if _run(["git", "status", "--porcelain"], work):

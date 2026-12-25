@@ -75,9 +75,9 @@ BeforeAll {
     }
 
     function Invoke-ChildRun {
-        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Inputs = @{ region = 'westeurope' })
+        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Parameters = @{ region = 'westeurope' })
         return Invoke-AstroRunbook -Context $Ctx -Runbook $Runbook -RunId $RunId -ResourceId '/subs/1/rg/demo' `
-            -Inputs $Inputs -NoHeartbeat -PassThru
+            -Parameters $Parameters -NoHeartbeat -PassThru
     }
 
     # The record of a stage in the ledger, read the way the runner reads it.
@@ -133,7 +133,7 @@ Describe 'New-AstroRunbookStage: running a child job' {
         $ctx = New-ChildContext $azure
         $rb = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
             New-AstroRunbookStage -Id 'child' -Runbook 'Child-Py' -AutomationAccountId $script:Account -RunOn 'linux-workers' `
-                -Parameters @{ region = { $args[0].Inputs['region'] }; count = 3; dry = $false }
+                -Parameters @{ region = { $args[0].Parameters['region'] }; count = 3; dry = $false }
         )
         $result = Invoke-ChildRun $ctx $rb
         $result.outcome | Should -Be 'succeeded'
@@ -353,7 +353,7 @@ Describe 'New-AstroRunbookStage: when creating the job goes wrong' {
             New-AstroRunbookStage -Id 'child' -Irreversible -Runbook 'Child' -AutomationAccountId $script:Account
         )
         (Invoke-ChildRun $ctx $rb).outcome | Should -Be 'failed'
-        Reset-AstroStage -Context $ctx -RunbookId 'parent' -RunId 'run1' -StageId 'child' -By 'alice' -Reason 'fixed the input' -ConfirmIrreversible | Out-Null
+        Reset-AstroStage -Context $ctx -RunbookId 'parent' -RunId 'run1' -StageId 'child' -By 'alice' -Reason 'fixed the parameter' -ConfirmIrreversible | Out-Null
         $azure.Status = { param($job, $reads) 'Completed' }
         (Invoke-ChildRun $ctx $rb).outcome | Should -Be 'succeeded'
         $azure.Jobs.Count | Should -Be 2

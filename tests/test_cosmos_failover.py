@@ -154,7 +154,7 @@ def _priorities(state: dict[str, Any]) -> list[str]:
             for p in sorted(state["failoverPolicies"], key=lambda p: p["failoverPriority"])]
 
 
-INPUTS = {"group": "rg", "account": "db"}
+PARAMETERS = {"group": "rg", "account": "db"}
 
 
 @pytest.mark.parametrize("module,shell", SAMPLES)
@@ -170,7 +170,7 @@ def test_failover_waits_at_the_gate_then_moves_the_write_region(
     # First run: preflight passes, then the run stops at the approval gate
     # and nothing has been failed over yet. "West US" (with a space) checks
     # that region names are compared the same way everywhere.
-    first = _run(env, rb, **INPUTS, region="West US")
+    first = _run(env, rb, **PARAMETERS, region="West US")
     assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL, first.message
     assert first.stage == "failover"
     preflight = _record(env, "stage-completed", "preflight")
@@ -180,7 +180,7 @@ def test_failover_waits_at_the_gate_then_moves_the_write_region(
     # Approve, run again: exactly one failover, West US now first and writing,
     # the other regions kept in their old order, and verify saw the result.
     _approve(env, rb, "failover")
-    second = _run(env, rb, **INPUTS, region="West US")
+    second = _run(env, rb, **PARAMETERS, region="West US")
     assert second.outcome is RunOutcome.SUCCEEDED, second.message
     after = _state(state)
     assert after["failovers"] == 1
@@ -209,7 +209,7 @@ def test_preflight_stops_the_run_before_anything_changes(
 
     # The run fails at preflight with exit 1 and the reason in its output,
     # before the approval gate, and the account is never touched.
-    result = _run(env, rb, **INPUTS, region=region)
+    result = _run(env, rb, **PARAMETERS, region=region)
     assert result.outcome is RunOutcome.FAILED, result.message
     assert result.stage == "preflight"
     failed = _record(env, "stage-failed", "preflight")
@@ -230,9 +230,9 @@ def test_an_account_already_writing_in_the_region_is_not_failed_over(
 
     # The account already writes in East US. The run still stops for approval,
     # but once approved the check sees East US and skips the failover script.
-    assert _run(env, rb, **INPUTS, region="eastus").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    assert _run(env, rb, **PARAMETERS, region="eastus").outcome is RunOutcome.WAITING_FOR_APPROVAL
     _approve(env, rb, "failover")
-    result = _run(env, rb, **INPUTS, region="eastus")
+    result = _run(env, rb, **PARAMETERS, region="eastus")
     assert result.outcome is RunOutcome.SUCCEEDED, result.message
     assert _state(state)["failovers"] == 0
 
@@ -281,7 +281,7 @@ def _rerun(env: Env, rb: Runbook, sleep: Any) -> RunResult:
         sleep=sleep,
     )
     return runner.run(rb, run_id="1", resource_id="demo", started_by="pipeline",
-                      inputs={**INPUTS, "region": "West US"})
+                      parameters={**PARAMETERS, "region": "West US"})
 
 
 @pytest.mark.parametrize("module,shell", SAMPLES)
@@ -293,7 +293,7 @@ def test_a_rerun_waits_for_a_failover_azure_is_still_working_on(
     state = fake_az(shell)
     rb = _sample(module)
     env = Env()
-    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    assert _run(env, rb, **PARAMETERS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
     _approve(env, rb, "failover")
     _dead_worker_mid_failover(env, rb)
     # Azure took the request before the worker died and is still working on
@@ -335,7 +335,7 @@ def test_a_rerun_pauses_while_azure_is_still_working(
     state = fake_az(shell, provisioningState="Succeeded")
     rb = _sample(module)
     env = Env()
-    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    assert _run(env, rb, **PARAMETERS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
     _approve(env, rb, "failover")
     _dead_worker_mid_failover(env, rb)
     account = _state(state)
@@ -358,7 +358,7 @@ def test_a_rerun_needs_a_person_when_azure_is_idle_and_nothing_moved(
     state = fake_az(shell)  # healthy, still writing in East US
     rb = _sample(module)
     env = Env()
-    assert _run(env, rb, **INPUTS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
+    assert _run(env, rb, **PARAMETERS, region="West US").outcome is RunOutcome.WAITING_FOR_APPROVAL
     _approve(env, rb, "failover")
     _dead_worker_mid_failover(env, rb)
 

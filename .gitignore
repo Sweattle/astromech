@@ -38,10 +38,10 @@ local.settings.json
 .DS_Store
 Thumbs.db
 
-# Written by the sample runbooks when no path input is given
+# Written by the sample runbooks when no path parameter is given
 script-demo.json
 
-# The local SQLite store (--store sqlite): run inputs and audit trail
+# The local SQLite store (--store sqlite): run parameters and audit trail
 .astromech/
 
 # The local audit trail (--audit-store file), under its default name

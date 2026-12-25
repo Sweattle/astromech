@@ -31,18 +31,18 @@ from astromech.scripts import (
     ScriptStage,
     find_interpreter,
     WITHHELD_VARIABLES,
-    from_input,
+    from_parameter,
     inherited_environment,
-    input_variable,
+    parameter_variable,
 )
 from tests.test_runner import Env
 
 RESOURCE = "demo"
 
 
-def _run(env: Env, rb: Runbook, run_id: str = "1", **inputs: str) -> RunResult:
+def _run(env: Env, rb: Runbook, run_id: str = "1", **parameters: str) -> RunResult:
     return env.runner().run(rb, run_id=run_id, resource_id=RESOURCE,
-                            started_by="pipeline", inputs=inputs)
+                            started_by="pipeline", parameters=parameters)
 
 
 def _approve(env: Env, rb: Runbook, stage: str, run_id: str = "1") -> None:
@@ -97,15 +97,15 @@ def test_sample_runbook_waits_at_the_gate_then_finishes(
     rb = _sample(module)
     env = Env()
     data = tmp_path / "demo.json"
-    inputs = {"path": str(data), "value": "on"}
+    parameters = {"path": str(data), "value": "on"}
 
-    first = _run(env, rb, **inputs)
+    first = _run(env, rb, **parameters)
     assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL
     assert first.stage == "apply"
     assert json.loads(data.read_text(encoding="utf-8")) == {"prepared": "yes"}
 
     _approve(env, rb, "apply")
-    second = _run(env, rb, **inputs)
+    second = _run(env, rb, **parameters)
     assert second.outcome is RunOutcome.SUCCEEDED, second.message
     assert json.loads(data.read_text(encoding="utf-8")) == {
         "prepared": "yes", "setting": "on"}
@@ -129,7 +129,7 @@ def test_the_pwsh_sample_scripts_run_under_windows_powershell(tmp_path: Path) ->
     rb = Runbook("script-powershell", [
         (Stage("apply", Reversibility.IRREVERSIBLE),
          ScriptStage(scripts / "Set-Key.ps1", shell="powershell", args=["setting"],
-                     check=scripts / "Get-Key.ps1", want=from_input("value"))),
+                     check=scripts / "Get-Key.ps1", want=from_parameter("value"))),
     ])
     data = tmp_path / "demo.json"
     result = _run(Env(), rb, path=str(data), value="on")
@@ -208,7 +208,7 @@ def test_a_nonzero_exit_fails_the_stage_with_its_code_and_stderr(tmp_path: Path)
     assert _run(env, rb).outcome is RunOutcome.FAILED
 
 
-def test_inputs_and_run_details_reach_the_script(tmp_path: Path) -> None:
+def test_parameters_and_run_details_reach_the_script(tmp_path: Path) -> None:
     out = tmp_path / "env.json"
     _write(tmp_path, "dump.py", "import json, os, sys\n"
            "keys = [k for k in os.environ if k.startswith('ASTROMECH_')]\n"
@@ -218,9 +218,9 @@ def test_inputs_and_run_details_reach_the_script(tmp_path: Path) -> None:
     assert _run(Env(), rb, **{"target-db": "prod 1", "value": "x"}).outcome \
         is RunOutcome.SUCCEEDED
     seen = json.loads(out.read_text(encoding="utf-8"))
-    assert seen[input_variable("target-db")] == "prod 1"
-    assert input_variable("target-db") == "ASTROMECH_INPUT_TARGET_DB"
-    assert seen["ASTROMECH_INPUT_VALUE"] == "x"
+    assert seen[parameter_variable("target-db")] == "prod 1"
+    assert parameter_variable("target-db") == "ASTROMECH_PARAMETER_TARGET_DB"
+    assert seen["ASTROMECH_PARAMETER_VALUE"] == "x"
     assert seen["ASTROMECH_RUN_ID"] == "1"
     assert seen["ASTROMECH_STAGE"] == "go"
     assert seen["ASTROMECH_RESOURCE_ID"] == RESOURCE
@@ -334,10 +334,10 @@ def test_a_script_that_exits_0_but_misses_the_wanted_state_fails(tmp_path: Path)
     assert "post-condition" in (result.message or "")
 
 
-def test_want_can_come_from_a_run_input(tmp_path: Path) -> None:
+def test_want_can_come_from_a_run_parameter(tmp_path: Path) -> None:
     _counter(tmp_path)
     rb = _book(Stage("go"), ScriptStage("set.py", shell="python", args=["blue"],
-                                        check="get.py", want=from_input("colour"),
+                                        check="get.py", want=from_parameter("colour"),
                                         base=tmp_path))
     assert _run(Env(), rb, colour="blue").outcome is RunOutcome.SUCCEEDED
     assert _run(Env(), rb, run_id="2", colour="red").outcome is RunOutcome.FAILED
@@ -468,7 +468,7 @@ def _busy_stage(folder: Path, body: str) -> tuple[ScriptStage, StageContext]:
     # Working out the version pins the scripts, as a real run does first.
     _book(stage, handler).version
     ctx = StageContext(runbook_id="scripts", run_id="1", resource_id=RESOURCE,
-                       stage=stage, inputs={}, fencing_token=1, _guard=lambda: None)
+                       stage=stage, parameters={}, fencing_token=1, _guard=lambda: None)
     return handler, ctx
 
 
@@ -492,7 +492,7 @@ def test_a_stage_with_no_busy_check_cannot_tell(tmp_path: Path) -> None:
     stage = Stage("go")
     _book(stage, handler).version
     ctx = StageContext(runbook_id="scripts", run_id="1", resource_id=RESOURCE,
-                       stage=stage, inputs={}, fencing_token=1, _guard=lambda: None)
+                       stage=stage, parameters={}, fencing_token=1, _guard=lambda: None)
     assert handler.busy(ctx) is None  # not "idle": it simply does not know
 
 

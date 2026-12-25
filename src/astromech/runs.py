@@ -1,7 +1,7 @@
 """Run record: one durable row per run, so a caller can ask "how is run X doing?".
 
 The ledger records each stage's operation; the run record records the run as a
-whole: which runbook, which resource and inputs, who started it, the overall
+whole: which runbook, which resource and parameters, who started it, the overall
 state, the stage it is on, the last error, and the fingerprint of the runbook's
 code when the run began (see `versioning`). It is keyed ``runbook_id | run_id``. Approvals are kept apart, in `approvals.ApprovalLog`,
 so the identity that runs a runbook cannot approve its own gates.
@@ -35,7 +35,7 @@ class RunError(Exception):
 
 
 class RunMismatchError(RunError):
-    """A `run_id` was reused with a different resource or different inputs."""
+    """A `run_id` was reused with a different resource or different parameters."""
 
 
 class RunConflictError(RunError):
@@ -77,7 +77,7 @@ class RunRecord:
     resource_id: str
     started_by: str
     state: RunState
-    inputs: Mapping[str, str] = field(default_factory=dict)
+    parameters: Mapping[str, str] = field(default_factory=dict)
     current_stage: str | None = None
     last_error: str | None = None
     fencing_token: int = 0
@@ -94,7 +94,7 @@ class RunRecord:
     pause_asked_by: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
+        object.__setattr__(self, "parameters", MappingProxyType(dict(self.parameters)))
         object.__setattr__(
             self, "runbook_sources", MappingProxyType(dict(self.runbook_sources))
         )
@@ -145,7 +145,7 @@ class RunLog:
         runbook_id: str,
         run_id: str,
         resource_id: str,
-        inputs: Mapping[str, str],
+        parameters: Mapping[str, str],
         started_by: str,
         runbook_version: str | None = None,
         runbook_label: str | None = None,
@@ -156,12 +156,12 @@ class RunLog:
         A new run is pinned to `runbook_version`. An existing run keeps the pin
         it has: comparing it with the runbook as it is now is the Runner's job.
 
-        A re-run must target the same resource with the same inputs: a `run_id`
+        A re-run must target the same resource with the same parameters: a `run_id`
         names one piece of work, and silently reusing it for different work would
         let the ledger treat new work as already done.
 
         Raises:
-            RunMismatchError: If the run exists with a different resource or inputs.
+            RunMismatchError: If the run exists with a different resource or parameters.
         """
         now = self._clock.now()
         record = RunRecord(
@@ -170,7 +170,7 @@ class RunLog:
             resource_id=resource_id,
             started_by=started_by,
             state=RunState.RUNNING,
-            inputs=inputs,
+            parameters=parameters,
             created_at=now,
             updated_at=now,
             runbook_version=runbook_version,
@@ -182,10 +182,10 @@ class RunLog:
         existing = self._store.get(record.key)
         if existing is None:  # vanished between insert and read; very unlikely
             raise RunConflictError(f"run {record.key} contended")
-        if existing.resource_id != resource_id or dict(existing.inputs) != dict(inputs):
+        if existing.resource_id != resource_id or dict(existing.parameters) != dict(parameters):
             raise RunMismatchError(
                 f"run {record.key} already exists for resource "
-                f"{existing.resource_id!r} with different inputs; use a new run_id"
+                f"{existing.resource_id!r} with different parameters; use a new run_id"
             )
         return existing
 

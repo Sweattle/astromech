@@ -9,7 +9,7 @@ in an Azure Automation account as its own job and waits for that job to end:
         (Stage("rotate", Reversibility.IRREVERSIBLE, gated=True),
          AutomationRunbookStage(
              "Rotate-Key-Py", account_id=ACCOUNT,
-             parameters={"vault": from_input("vault")})),
+             parameters={"vault": from_parameter("vault")})),
     ])
 
 Why: the child can be any runbook type Automation runs (PowerShell 7.x or
@@ -116,7 +116,7 @@ class AutomationRunbookStage:
             variable, read when the stage runs if it is not set yet.
         parameters: The child runbook's parameters. Each value is text (or a
             number or bool, sent as text), or a function of the stage context
-            such as `scripts.from_input("region")`.
+            such as `scripts.from_parameter("region")`.
         run_on: A Hybrid Runbook Worker group to run the job on; None runs it
             in Azure.
         check: A function of the stage context that reports the state of the
@@ -246,7 +246,7 @@ class AutomationRunbookStage:
                     "created again")
 
         # 3. Create it. Parameters given as functions are worked out now,
-        #    from the run's own inputs. Every value goes as text.
+        #    from the run's own parameters. Every value goes as text.
         values = {key: (value(ctx) if callable(value) else str(value))
                   for key, value in sorted(self.parameters.items())}
         body = json.dumps({"properties": {

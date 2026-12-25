@@ -19,25 +19,25 @@ from astromech.panel.sets import list_sets, load_set
 
 RUNBOOK = '''
 from pathlib import Path
-from astromech.models import Input, Stage
+from astromech.models import Parameter, Stage
 from astromech.runner import Runbook, StageOutput
 
 class Step:
     def __init__(self, name): self.name = name
     def observe(self, ctx): return "yes" if Path(self.name).exists() else "no"
     def desired(self, ctx): return "yes"
-    def act(self, ctx): Path(self.name).write_text(ctx.inputs["account"], encoding="utf-8")
+    def act(self, ctx): Path(self.name).write_text(ctx.parameters["account"], encoding="utf-8")
 
-INPUTS = [Input("account", "Which account.", required=True), Input("file", "A file.")]
-check = Runbook("check", [(Stage("look"), Step("looked"))], inputs=INPUTS)
+PARAMETERS = [Parameter("account", "Which account.", required=True), Parameter("file", "A file.")]
+check = Runbook("check", [(Stage("look"), Step("looked"))], parameters=PARAMETERS)
 class Ask(Step):
     def act(self, ctx):
         super().act(ctx)
         ctx.record_output(StageOutput(text="https://example.com/pull/7"))
 
 ask = Runbook("ask", [(Stage("look"), Step("looked")), (Stage("open"), Ask("opened"))],
-              inputs=INPUTS)
-change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], inputs=INPUTS)
+              parameters=PARAMETERS)
+change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
 '''
 
 SET: dict[str, Any] = {
@@ -45,9 +45,9 @@ SET: dict[str, Any] = {
     "environments": {"Test": {"Account": "test-db"}, "Prod": {"Account": "prod-db"}},
     "runbooks": [
         {"name": "Check", "runbook": "MODULE:check", "resource": "$(Account)",
-         "inputs": {"account": "$(Account)-$(Region)"}, "browse": {"file": "plans"}},
+         "parameters": {"account": "$(Account)-$(Region)"}, "browse": {"file": "plans"}},
         {"name": "Change", "runbook": "MODULE:change", "resource": "$(Account)",
-         "inputs": {"account": "$(Account)"}, "variables": {"Account": "own-db"}},
+         "parameters": {"account": "$(Account)"}, "variables": {"Account": "own-db"}},
     ],
 }
 
@@ -143,13 +143,15 @@ def test_a_variable_with_no_value_is_not_filled_in(folder: Path) -> None:
     ({"enviroments": {}}, "enviroments"),
     ({"runbooks": []}, "at least one"),
     ({"runbooks": [{"name": "x"}]}, "which \"runbook\""),
-    ({"runbooks": [{"runbook": "a:b", "input": {}}]}, "\"input\""),
+    ({"runbooks": [{"runbook": "a:b", "parameter": {}}]}, "\"parameter\""),
     ({"runbooks": [{"runbook": "a:b", "hide": ["x"]}]}, "hides x, but doesn't give it a value"),
-    ({"runbooks": [{"runbook": "a:b", "show": {"part": "x"}}]}, "\"show\" takes an \"input\""),
-    ({"runbooks": [{"runbook": "a:b", "show": {"input": "x"}}]}, "needs a \"browse\" folder"),
-    ({"runbooks": [{"runbook": "a:b", "tick": {"input": "x"}}]}, "\"tick\" needs an \"input\""),
-    ({"runbooks": [{"runbook": "a:b", "inputs": {"x": "1"},
-                    "tick": {"input": "x", "label": "X", "value": "2"}}]},
+    ({"runbooks": [{"runbook": "a:b", "show": {"part": "x"}}]}, "\"show\" takes a \"parameter\""),
+    ({"runbooks": [{"runbook": "a:b", "show": {"parameter": "x"}}]}, "needs a \"browse\" folder"),
+    ({"runbooks": [{"runbook": "a:b", "inputs": {}}]}, "\"inputs\" is now \"parameters\""),
+    ({"runbooks": [{"runbook": "a:b", "tick": {"parameter": "x"}}]},
+     "\"tick\" needs a \"parameter\""),
+    ({"runbooks": [{"runbook": "a:b", "parameters": {"x": "1"},
+                    "tick": {"parameter": "x", "label": "X", "value": "2"}}]},
      "nothing else can set it"),
     ({"runbooks": [{"runbook": "a:b", "hide": "x"}]}, "\"hide\" must be a list"),
     ({"runbooks": [{"runbook": "a:b", "resource": 5}]}, "\"resource\" must be text"),
@@ -214,7 +216,7 @@ def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: P
     assert about["fields"][0]["value"] == "test-db-west" and about["resource"] == "test-db"
     board.start(about["page"], {"account": " ", "file": ""}, "")  # emptied boxes
     done = _wait(board, "succeeded")
-    assert done["inputs"] == {"account": "test-db-west"} and done["resource"] == "test-db"
+    assert done["parameters"] == {"account": "test-db-west"} and done["resource"] == "test-db"
     assert (done["environment"], done["locked"], [one["state"] for one in done["boards"]]) == (
         "Test", True, ["succeeded", "ready"])
     with pytest.raises(Refused, match="has a run in Test"):
@@ -224,7 +226,7 @@ def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: P
     assert board.now()["state"] == "ready"
     board.start(_page(board), {"account": "typed", "file": ""}, "other")
     waiting = _wait(board, "waiting")
-    assert waiting["inputs"] == {"account": "typed"}
+    assert waiting["parameters"] == {"account": "typed"}
     assert waiting["boards"][0]["state"] == "succeeded"
     board.choose(_page(board), 0)  # its run is still there
     assert board.now()["run_id"] == done["run_id"]
@@ -235,7 +237,7 @@ def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: P
 def _with_run(folder: Path, **changes: Any) -> Path:
     check, change = SET["runbooks"]
     return _write(folder, runbooks=[
-        check, {**change, "inputs": {**change["inputs"], "file": "out/$(Check.run).json"}},
+        check, {**change, "parameters": {**change["parameters"], "file": "out/$(Check.run).json"}},
     ], **changes)
 
 
@@ -280,7 +282,7 @@ def test_one_environment_never_uses_a_run_from_another(open_panel: Open, folder:
 def test_an_unfinished_run_is_not_passed_over_for_an_older_one() -> None:
     outcomes = {"new": "waiting-for-approval", "old": "succeeded"}
     driver = Driver(
-        runbook_id="demo", version="1", stages=[], fields=[], lists_inputs=True, resource="",
+        runbook_id="demo", version="1", stages=[], fields=[], lists_parameters=True, resource="",
         user="", folder=Path(), commands=Commands([], [], {}, lambda *words: ""),
         read_status=lambda run_id: {"outcome": outcomes[run_id]},
         recent_runs=lambda most: ["new", "old"][:most])
@@ -290,9 +292,9 @@ def test_an_unfinished_run_is_not_passed_over_for_an_older_one() -> None:
     assert driver.last_finished(earlier=False) is None
 
 
-def test_a_hidden_input_gets_no_box_but_is_still_used(open_panel: Open, folder: Path) -> None:
+def test_a_hidden_parameter_gets_no_box_but_is_still_used(open_panel: Open, folder: Path) -> None:
     check = {**SET["runbooks"][0], "hide": ["account", "file", "resource"],
-             "inputs": {"account": "$(Account)", "file": "plain.txt"}}
+             "parameters": {"account": "$(Account)", "file": "plain.txt"}}
     board = open_panel(f"--set={_write(folder, runbooks=[check])}")
     board.use(_page(board), "Test")
     assert board.about()["fields"] == [] and board.about()["resource_hidden"]
@@ -300,16 +302,16 @@ def test_a_hidden_input_gets_no_box_but_is_still_used(open_panel: Open, folder: 
         board.start(_page(board), {"account": "mine"}, "")
     board.start(_page(board), {}, "")
     done = _wait(board, "succeeded")
-    assert done["inputs"] == {"account": "test-db", "file": "plain.txt"}
+    assert done["parameters"] == {"account": "test-db", "file": "plain.txt"}
     assert done["resource"] == "test-db"
 
 
-def test_a_hidden_input_that_has_no_value_yet_keeps_run_off(
+def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     open_panel: Open, folder: Path,
 ) -> None:
     check, change = SET["runbooks"]
     change = {**change, "hide": ["file"],
-              "inputs": {"account": "a", "file": "out/$(Check.run).json"}}
+              "parameters": {"account": "a", "file": "out/$(Check.run).json"}}
     path = _write(folder, runbooks=[check, change], environments={},
                   variables={"Region": "west", "Account": "db"})
     board = open_panel(f"--set={path}")
@@ -329,20 +331,20 @@ def test_a_hidden_input_that_has_no_value_yet_keeps_run_off(
     assert now["hidden"] == {"file": f"out/{run}.json"}
     board.start(_page(board), {"account": "a"}, "")
     now = _wait(board, "waiting")
-    assert now["inputs"]["file"] == now["hidden"]["file"] == f"out/{run}.json"
+    assert now["parameters"]["file"] == now["hidden"]["file"] == f"out/{run}.json"
 
 
 def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     path = _write(folder, environments={}, variables={"Region": "west", "Account": "db"}, runbooks=[
-        {**check, "show": {"input": "file"}},
-        {**change, "inputs": {"account": "a", "file": str(folder / "$(Check.run).json")},
-         "hide": ["file"], "show": {"input": "file", "part": "asked"}}])
+        {**check, "show": {"parameter": "file"}},
+        {**change, "parameters": {"account": "a", "file": str(folder / "$(Check.run).json")},
+         "hide": ["file"], "show": {"parameter": "file", "part": "asked"}}])
     (folder / "plans").mkdir()
     asked = folder / "plans" / "ask.txt"
     asked.write_text("Say hello.\n\nTwice.\n", encoding="utf-8")
     board = open_panel(f"--set={path}")
-    assert board.about()["show"] == {"input": "file", "name": "file"}
+    assert board.about()["show"] == {"parameter": "file", "name": "file"}
     assert board.shown(str(asked)) == {"text": "Say hello.\n\nTwice.\n"}
     for other in ("", str(path), str(folder / "plans" / ".." / path.name), "nothing.txt"):
         assert board.shown(other) == {"text": ""}
@@ -366,14 +368,14 @@ def test_a_tick_box_gives_the_sets_value_or_nothing(
     check, _ = SET["runbooks"]
     path = _write(folder, environments={}, variables={"Region": "west", "Account": "db"}, runbooks=[
         {**check, "browse": {},
-         "tick": {"input": "file", "label": "Use a file", "value": value}}])
+         "tick": {"parameter": "file", "label": "Use a file", "value": value}}])
     for sent, got in (("yes", "west.txt"), ("C:/elsewhere", "west.txt"), ("", "")):
         board = open_panel(f"--set={path}")
         about = board.about()
-        assert about["tick"] == {"input": "file", "label": "Use a file"}
+        assert about["tick"] == {"parameter": "file", "label": "Use a file"}
         assert "file" not in [field["name"] for field in about["fields"]]
         board.start(_page(board), {"account": "", "file": sent}, "")
-        assert _wait(board, "succeeded")["inputs"].get("file", "") == got
+        assert _wait(board, "succeeded")["parameters"].get("file", "") == got
 
 
 def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Path) -> None:
@@ -383,7 +385,7 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
     board.start(_page(board), {"account": "", "file": ""}, "")
     first = _wait(board, "succeeded")["run_id"]
     waiting = _wait(board, "waiting")  # Change needs an approval
-    assert board.about()["set"]["at"] == 1 and waiting["inputs"] == {"account": "own-db"}
+    assert board.about()["set"]["at"] == 1 and waiting["parameters"] == {"account": "own-db"}
     board.choose(_page(board), 0)  # going back to look stays there
     assert board.now()["run_id"] == board.now()["run_id"] == first
 
@@ -408,7 +410,7 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
 
 def test_the_next_runbook_waits_if_a_box_is_empty(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
-    board = open_panel(f"--set={_write(folder, runbooks=[check, {**change, 'inputs': {}}])}")
+    board = open_panel(f"--set={_write(folder, runbooks=[check, {**change, 'parameters': {}}])}")
     board.use(_page(board), "Test")
     board.start(_page(board), {"account": "", "file": ""}, "")
     _wait(board, "succeeded")
@@ -467,7 +469,7 @@ def test_a_set_that_does_not_load_leaves_the_last_one(open_panel: Open, folder: 
     board = open_panel(f"--set={_write(folder)}")
     gone = [{"name": "Gone", "runbook": "no_such_module:x"}]
     _write(folder, "gone", runbooks=gone)
-    strange = [{**SET["runbooks"][0], "inputs": {"acount": "x"}}]
+    strange = [{**SET["runbooks"][0], "parameters": {"acount": "x"}}]
     _write(folder, "strange", runbooks=strange)
     for name, why in (("gone.json", "no_such_module"), ("strange.json", "acount"),
                       ("../secret.json", "isn't in the folder")):
@@ -476,7 +478,7 @@ def test_a_set_that_does_not_load_leaves_the_last_one(open_panel: Open, folder: 
     assert board.about()["set"]["name"] == "Failover"
 
 
-def test_files_are_picked_from_the_inputs_own_folder(
+def test_files_are_picked_from_the_parameters_own_folder(
     open_panel: Open, folder: Path,
 ) -> None:
     board = open_panel(f"--set={_write(folder)}")
@@ -491,7 +493,7 @@ def test_files_are_picked_from_the_inputs_own_folder(
 
 
 def test_values_can_be_given_when_it_opens(open_panel: Open, folder: Path) -> None:
-    board = open_panel(f"--set={_write(folder)}", "--input=file=plan.txt", "--resource=mine")
+    board = open_panel(f"--set={_write(folder)}", "--parameter=file=plan.txt", "--resource=mine")
     about = board.about()
     assert (about["fields"][1]["value"], about["resource"]) == ("plan.txt", "mine")
     assert board.now()["run_id"] is None
@@ -504,8 +506,8 @@ def test_what_the_command_refuses(
     for argv, why in [
         (["--runbook=a:b", f"--set={path}"], "not both"),
         ([f"--set={path}", "--run-id=7"], "--runbook"),
-        ([f"--set={path}", "--input=nope=1"], "nope"),
-        (["--input=file=1"], "need --runbook or --set"),
+        ([f"--set={path}", "--parameter=nope=1"], "nope"),
+        (["--parameter=file=1"], "need --runbook or --set"),
         ([f"--set={folder / 'none.json'}"], "none.json"),
         (["--sets=nowhere"], "nowhere"),
     ]:

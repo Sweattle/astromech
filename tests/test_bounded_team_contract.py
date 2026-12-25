@@ -39,13 +39,13 @@ class Bench:
         self.outputs: list[StageOutput] = []
 
     @property
-    def inputs(self) -> dict[str, str]:
+    def parameters(self) -> dict[str, str]:
         return {"work": str(self.work), "state": str(self.state), "job": str(self.job)}
 
     def run(self) -> None:
         WriteContract(self.claude.command).act(StageContext(
             runbook_id="bounded-team-plan", run_id="plan-1", resource_id="demo",
-            stage=Stage("write-contract"), inputs=self.inputs, fencing_token=1,
+            stage=Stage("write-contract"), parameters=self.parameters, fencing_token=1,
             _guard=lambda: None, _record=self.outputs.append))
 
     @property

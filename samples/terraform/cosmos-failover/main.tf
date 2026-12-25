@@ -114,7 +114,7 @@ resource "azapi_resource" "failover" {
         { name = "DS_STORAGE_ACCOUNT", value = var.storage_account_name },
         { name = "DS_STORAGE_CONTAINER", value = var.storage_container_name },
         { name = "DS_BUNDLE_BLOB", value = var.bundle_blob_name },
-        # The runbook's inputs.
+        # The runbook's parameters.
         { name = "DS_COSMOS_RESOURCE_GROUP", value = var.cosmos_resource_group },
         { name = "DS_COSMOS_ACCOUNT", value = var.cosmos_account_name },
         { name = "DS_TARGET_REGION", value = var.target_region },

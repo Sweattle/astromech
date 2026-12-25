@@ -117,10 +117,10 @@ class Start(JobStage):
             problems.append(f"the contract does not allow exactly {ATTEMPTS} attempts")
         for name, path in (("contract", build.contract_path), ("python", build.python)):
             if path.is_relative_to(build.work):
-                problems.append(f"the {name} input is inside the work copy, where the "
+                problems.append(f"the {name} parameter is inside the work copy, where the "
                                 "agents could change it")
         if not build.python.is_file():
-            problems.append(f"there is no Python at {build.python}: check the python input")
+            problems.append(f"there is no Python at {build.python}: check the python parameter")
         if problems:
             build.stop("; ".join(problems))
         hidden = ignored_files(build.work)

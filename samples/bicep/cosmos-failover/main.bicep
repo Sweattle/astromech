@@ -152,7 +152,7 @@ resource failover 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       { name: 'DS_STORAGE_ACCOUNT', value: storageAccountName }
       { name: 'DS_STORAGE_CONTAINER', value: storageContainerName }
       { name: 'DS_BUNDLE_BLOB', value: bundleBlobName }
-      // The runbook's inputs.
+      // The runbook's parameters.
       { name: 'DS_COSMOS_RESOURCE_GROUP', value: cosmosResourceGroup }
       { name: 'DS_COSMOS_ACCOUNT', value: cosmosAccountName }
       { name: 'DS_TARGET_REGION', value: targetRegion }

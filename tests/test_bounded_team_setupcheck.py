@@ -34,8 +34,8 @@ def _check(work: Path, state: Path, *, claude: tuple[str, ...] = SIGNED_IN,
     kept: list[StageOutput] = [] if outputs is None else outputs
     CheckSetup(claude).act(StageContext(
         runbook_id="bounded-team-plan", run_id=run_id, resource_id="demo",
-        stage=Stage("check-setup"), inputs={"work": str(work), "state": str(state),
-                                             "job": str(state.parent / "job.txt")},
+        stage=Stage("check-setup"), parameters={"work": str(work), "state": str(state),
+                                                 "job": str(state.parent / "job.txt")},
         fencing_token=1, _guard=lambda: None, _record=kept.append))
 
 

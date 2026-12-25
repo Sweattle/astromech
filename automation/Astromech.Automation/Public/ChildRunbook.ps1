@@ -82,7 +82,7 @@ function New-AstroRunbookStage {
     .PARAMETER Parameters
     The child runbook's parameters. Each value is a string (or a number or
     $true/$false, sent as text), or a script block given the stage context,
-    whose result is sent as text: { $args[0].Inputs['region'] }.
+    whose result is sent as text: { $args[0].Parameters['region'] }.
 
     .PARAMETER RunOn
     A Hybrid Runbook Worker group to run the child job on. Leave it out to
@@ -99,9 +99,9 @@ function New-AstroRunbookStage {
     # A Python 3 runbook that rotates a key, gated and irreversible.
     New-AstroRunbookStage -Id 'rotate' -Gated -Irreversible -Runbook 'Rotate-Key-Py' `
         -AutomationAccountId $accountId `
-        -Parameters @{ vault = { $args[0].Inputs['vault'] } } `
+        -Parameters @{ vault = { $args[0].Parameters['vault'] } } `
         -Observe { (Get-AzKeyVaultKey -VaultName $vault -Name app).Version } `
-        -Desired { $args[0].Inputs['expected_version'] }
+        -Desired { $args[0].Parameters['expected_version'] }
     #>
     [CmdletBinding(DefaultParameterSetName = 'Reversible')]
     param(
@@ -222,7 +222,7 @@ function Start-AstroChildJob {
     }
 
     # 3. Create it. Parameters given as script blocks are worked out now,
-    #    from the run's own inputs. Every value goes as text.
+    #    from the run's own parameters. Every value goes as text.
     $values = [ordered]@{}
     foreach ($key in $child.Params.Keys) {
         $value = $child.Params[$key]

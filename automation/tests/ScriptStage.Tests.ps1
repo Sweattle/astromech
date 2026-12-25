@@ -41,9 +41,9 @@ BeforeAll {
     }
 
     function Invoke-ScriptRun {
-        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Inputs = @{})
+        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Parameters = @{})
         return Invoke-AstroRunbook -Context $Ctx -Runbook $Runbook -RunId $RunId -ResourceId 'demo' `
-            -Inputs $Inputs -NoHeartbeat -PassThru
+            -Parameters $Parameters -NoHeartbeat -PassThru
     }
 
     function Get-Stage {
@@ -94,17 +94,17 @@ Describe 'New-AstroScriptStage: running a script' {
         $state = Join-Path $TestDrive 'state.txt'
         $set = New-TestScript 'set.ps1' @'
 param($Value)
-Set-Content -Path $env:ASTROMECH_INPUT_STATE_FILE -Value "$Value from $env:ASTROMECH_RUN_ID/$env:ASTROMECH_STAGE token $env:ASTROMECH_FENCING_TOKEN"
+Set-Content -Path $env:ASTROMECH_PARAMETER_STATE_FILE -Value "$Value from $env:ASTROMECH_RUN_ID/$env:ASTROMECH_STAGE token $env:ASTROMECH_FENCING_TOKEN"
 "set to $Value"
 '@
         $get = New-TestScript 'get.ps1' @'
-if (Test-Path $env:ASTROMECH_INPUT_STATE_FILE) { "noise"; (Get-Content $env:ASTROMECH_INPUT_STATE_FILE).Split(' ')[0] } else { 'unset' }
+if (Test-Path $env:ASTROMECH_PARAMETER_STATE_FILE) { "noise"; (Get-Content $env:ASTROMECH_PARAMETER_STATE_FILE).Split(' ')[0] } else { 'unset' }
 '@
         $ctx = New-ScriptContext
         $rb = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(
-            New-AstroScriptStage -Id 'apply' -Irreversible -Shell pwsh -Script $set -Arguments 'on' -Check $get -Want { $args[0].Inputs['want'] }
+            New-AstroScriptStage -Id 'apply' -Irreversible -Shell pwsh -Script $set -Arguments 'on' -Check $get -Want { $args[0].Parameters['want'] }
         )
-        $result = Invoke-ScriptRun $ctx $rb -Inputs @{ 'state-file' = $state; want = 'on' }
+        $result = Invoke-ScriptRun $ctx $rb -Parameters @{ 'state-file' = $state; want = 'on' }
         $result.outcome | Should -Be 'succeeded'
         Get-Content $state | Should -BeExactly 'on from run1/apply token 1'
         # The check's LAST line is the state ("noise" is ignored).
@@ -252,10 +252,10 @@ Describe 'New-AstroScriptStage: the CLI''s sample scripts, in each language' {
         $minutes = if ($Shell -eq 'dotnet') { 10 } else { 2 }
         $rb = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(
             New-AstroScriptStage -Id 'apply' -Irreversible -Shell $Shell -MaxMinutes $minutes `
-                -Script (Join-Path $root $Set) -Arguments 'setting' -Check (Join-Path $root $Get) -Want { $args[0].Inputs['value'] }
+                -Script (Join-Path $root $Set) -Arguments 'setting' -Check (Join-Path $root $Get) -Want { $args[0].Parameters['value'] }
             New-AstroScriptStage -Id 'verify' -ReadOnly -Shell $Shell -MaxMinutes $minutes -Script (Join-Path $root $Get) -Arguments 'setting'
         )
-        $result = Invoke-ScriptRun $ctx $rb -Inputs @{ path = $file; value = 'on' }
+        $result = Invoke-ScriptRun $ctx $rb -Parameters @{ path = $file; value = 'on' }
         $result.outcome | Should -Be 'succeeded'
         (Get-Content $file -Raw | ConvertFrom-Json).setting | Should -BeExactly 'on'
     }

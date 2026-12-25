@@ -393,8 +393,8 @@ def _on_sqlite(
 
 def test_hello_runs_to_its_gate_is_approved_finishes_and_audits(folder: Path) -> None:
     target = folder / "hello-world.json"
-    run = ("run", "--resource", "demo", "--input", f"path={target}",
-           "--input", "value=on")
+    run = ("run", "--resource", "demo", "--parameter", f"path={target}",
+           "--parameter", "value=on")
     code, text = _on_sqlite(*run)
     assert code == 2, text
     assert "waiting for approval at stage apply" in text
@@ -427,11 +427,11 @@ def test_hello_runs_to_its_gate_is_approved_finishes_and_audits(folder: Path) ->
     assert json.loads(text)["records"] == trail["records"]
 
 
-def test_refused_inputs_create_no_sqlite_file_or_folder(folder: Path) -> None:
+def test_refused_parameters_create_no_sqlite_file_or_folder(folder: Path) -> None:
     code, text = _cli("run", "--runbook", "tests.cli_runbook:declared", "--run-id", "1",
                       "--resource", "r", "--store", "sqlite")
     assert code == EXIT_USAGE, text
-    assert "missing required input(s): region, owner" in text
+    assert "missing required parameter(s): region, owner" in text
     assert list(folder.iterdir()) == []
 
 
@@ -446,11 +446,11 @@ def test_hello_runs_to_the_end_on_its_defaults(folder: Path) -> None:
         "prepared": "yes", "setting": "on", "verified": "yes"}
 
 
-def test_hello_declares_its_two_inputs(folder: Path) -> None:
+def test_hello_declares_its_two_parameters(folder: Path) -> None:
     code, text = _cli("plan", "--runbook", HELLO, "--json")
     assert code == 0, text
     assert [(i["name"], i["required"], i["default"])
-            for i in json.loads(text)["inputs"]] == [
+            for i in json.loads(text)["parameters"]] == [
         ("path", False, "hello-world.json"), ("value", False, "on")]
 
 

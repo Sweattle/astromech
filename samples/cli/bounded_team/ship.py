@@ -31,7 +31,7 @@ from .manager import (
 )
 from .record import Record, ReleaseRecord, load_record, load_release
 from .runlog import Level, Speaker
-from .setupcheck import claude_problems, folder_problems, head_commit, on_server, path_input
+from .setupcheck import claude_problems, folder_problems, head_commit, on_server, path_parameter
 
 _MANAGER = Speaker.RELEASE_MANAGER
 
@@ -45,7 +45,7 @@ class Release(Job):
         super().__init__(ctx)
         self.path = self.state / f"{ctx.run_id}.release.json"
         self.text_path = self.state / f"{ctx.run_id}.pr.md"
-        self.build_path = path_input(ctx.inputs, "build")
+        self.build_path = path_parameter(ctx.parameters, "build")
         self.branch, self.into = (self.contract["publish"][name] for name in ("branch", "into"))
         if self.path.exists():
             self.record = load_release(self.path)
@@ -59,7 +59,7 @@ class Release(Job):
     def built(self) -> Record:
         """Build's record, if it ended with accepted code for this contract."""
         if not self.build_path.is_file():
-            self.stop(f"there is no Build record at {self.build_path}: check the build input")
+            self.stop(f"there is no Build record at {self.build_path}: check the build parameter")
         built = load_record(self.build_path)
         if built.contract != self.fingerprint:
             self.stop("that Build run was for a different contract")
@@ -89,10 +89,10 @@ class Start(JobStage):
         for name, path in (("contract", release.contract_path), ("build", release.build_path),
                            ("python", release.python)):
             if path.is_relative_to(release.work):
-                problems.append(f"the {name} input is inside the work copy, where the "
+                problems.append(f"the {name} parameter is inside the work copy, where the "
                                 "agents could change it")
         if not release.python.is_file():
-            problems.append(f"there is no Python at {release.python}: check the python input")
+            problems.append(f"there is no Python at {release.python}: check the python parameter")
         if not github.signed_in(self._gh, release.work):
             problems.append("GitHub is signed out: run `gh auth login`")
         if problems:

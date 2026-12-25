@@ -13,7 +13,7 @@ that runs it. `runbook.definition` is the frozen view of its stages
 (`RunbookDefinition`, §1) that the ledger, approvals and CLI read. See
 `samples/cli/hello/runbook.py`.
 
-`Runner.run(runbook, run_id=..., resource_id=..., started_by=..., inputs=...)`
+`Runner.run(runbook, run_id=..., resource_id=..., started_by=..., parameters=...)`
 owns the whole loop, so no author has to wire the parts below:
 
 1. open or reload the **run record** (`runs.py`),
@@ -113,10 +113,10 @@ reads that were not listed in `sources`. A finished run is never checked.
 
 ## 0b. Run record — `runs.py`
 
-One row per run, keyed `runbook_id | run_id`: runbook, resource, inputs, who
+One row per run, keyed `runbook_id | run_id`: runbook, resource, parameters, who
 started it, state (`RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`,
 `INDETERMINATE`, `PAUSED`), current stage, last error, who asked for a pause. Re-using a `run_id` with a
-different resource or inputs is refused. State writes are fenced by the lease
+different resource or parameters is refused. State writes are fenced by the lease
 token, so a worker that lost its lease cannot overwrite the new holder's status.
 
 ## 1. Vocabulary — `models.py`

@@ -1,7 +1,7 @@
 # Runs.ps1 - the run record and the approvals.
 #
 # The run record is one row per run: which runbook, which resource, the
-# inputs, who started it, the overall state, the stage it is on, the last
+# parameters, who started it, the overall state, the stage it is on, the last
 # error, and the fingerprint of the runbook code it began with (the "pin").
 #   PartitionKey = encode("runbook_id|run_id")   RowKey = 'run'
 # It shares the state table with the ledger and the lease.
@@ -33,8 +33,8 @@ function ConvertTo-AstroRunEntity {
         resource_id   = $Run.resource_id
         started_by    = $Run.started_by
         state         = $Run.state
-        # Inputs are kept as one JSON string, written the way Python writes it.
-        inputs        = ConvertTo-AstroJson $Run.inputs
+        # Parameters are kept as one JSON string, written the way Python writes it.
+        parameters    = ConvertTo-AstroJson $Run.parameters
         fencing_token = [int]$Run.fencing_token
         version       = [int]$Run.version
     }
@@ -54,7 +54,9 @@ function ConvertFrom-AstroRunEntity {
         'current_stage', 'last_error', 'created_at', 'updated_at', 'runbook_version', 'runbook_label') {
         $run[$name] = $Entity[$name]
     }
-    $run.inputs = ConvertFrom-AstroJson ([string]$Entity.inputs)
+    # Runs saved before the rename have them under "inputs".
+    $saved = if ($Entity.ContainsKey('parameters')) { $Entity['parameters'] } else { $Entity['inputs'] }
+    $run.parameters = ConvertFrom-AstroJson ([string]$saved)
     $run.runbook_sources = if ($Entity.runbook_sources) { ConvertFrom-AstroJson ([string]$Entity.runbook_sources) } else { @{} }
     $run.key = Get-AstroRunKey $run.runbook_id $run.run_id
     return $run
@@ -68,8 +70,8 @@ function Get-AstroRun {
     return ConvertFrom-AstroRunEntity $row.Entity
 }
 
-function Test-AstroSameInputs {
-    # True if two input maps hold the same names and values.
+function Test-AstroSameParameters {
+    # True if two parameter maps hold the same names and values.
     param($A, $B)
     return (ConvertTo-AstroJson $A -Compact) -ceq (ConvertTo-AstroJson $B -Compact)
 }
@@ -77,9 +79,9 @@ function Test-AstroSameInputs {
 function Open-AstroRun {
     # Create the run record, or return the existing one for a re-run.
     # A run id names ONE piece of work. Re-using it for another resource or
-    # other inputs would let the ledger treat new work as already done, so
+    # other parameters would let the ledger treat new work as already done, so
     # that is refused.
-    param($Context, [string]$RunbookId, [string]$RunId, [string]$ResourceId, [hashtable]$Inputs, [string]$StartedBy, $Version)
+    param($Context, [string]$RunbookId, [string]$RunId, [string]$ResourceId, [hashtable]$Parameters, [string]$StartedBy, $Version)
     $now = Get-AstroNow $Context
     $run = @{
         runbook_id      = $RunbookId
@@ -87,7 +89,7 @@ function Open-AstroRun {
         resource_id     = $ResourceId
         started_by      = $StartedBy
         state           = 'running'
-        inputs          = $Inputs
+        parameters      = $Parameters
         fencing_token   = 0
         version         = 0
         created_at      = $now
@@ -102,9 +104,9 @@ function Open-AstroRun {
     }
     $existing = Get-AstroRun $Context $RunbookId $RunId
     if ($null -eq $existing) { throw (New-AstroException 'RunConflict' "run $RunbookId|$RunId contended") }
-    if ($existing.resource_id -cne $ResourceId -or -not (Test-AstroSameInputs $existing.inputs $Inputs)) {
+    if ($existing.resource_id -cne $ResourceId -or -not (Test-AstroSameParameters $existing.parameters $Parameters)) {
         throw (New-AstroException 'RunMismatch' ("run $RunbookId|$RunId already exists for resource " +
-            "'$($existing.resource_id)' with different inputs; use a new run id"))
+            "'$($existing.resource_id)' with different parameters; use a new run id"))
     }
     return $existing
 }

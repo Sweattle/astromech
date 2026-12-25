@@ -61,7 +61,7 @@ for action, who, st in (("run-started", "pipeline", None),
                         ("approval-recorded", "alice é \"quoted\"", stage),
                         ("stage-completed", "alice", stage)):
     emitter.emit(runbook_id="deploy", run_id="run/7", stage=st, action=action,
-                 request_claims='{"inputs": {}}', human_identity=who,
+                 request_claims='{"parameters": {}}', human_identity=who,
                  workload_identity="mi", approval_ref="", fencing_token=1,
                  before_state=None, after_state="line1\nline2\ttab",
                  rpo_snapshot=None, artifact_digests=("abc",),
@@ -86,7 +86,7 @@ for action, who, st in (("run-started", "pipeline", None),
             New-AstroStage -Id 'apply' -Gated -Irreversible -Act { }
         )
         [void](Approve-AstroStage -Context $ctx -RunbookId 'deploy' -RunId 'run/7' -StageId 'apply' -By 'alice' -Evidence 'https://example/approval/1')
-        $result = Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/x' -Inputs @{ value = 'v' } -NoHeartbeat -PassThru
+        $result = Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/x' -Parameters @{ value = 'v' } -NoHeartbeat -PassThru
         $result.outcome | Should -Be 'succeeded'
 
         # ...save the blob exactly as stored, and have Python check it.

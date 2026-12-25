@@ -273,7 +273,7 @@ function Get-AstroRunStatus {
         CurrentStage   = $run.current_stage
         LastError      = $run.last_error
         StartedBy      = $run.started_by
-        Inputs         = $run.inputs
+        Parameters     = $run.parameters
         RunbookVersion = $run.runbook_version
         RunbookLabel   = $run.runbook_label
         CreatedAt      = $run.created_at

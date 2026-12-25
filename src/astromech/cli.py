@@ -17,7 +17,7 @@ Commands:
 - ``astromech audit``    print a run's audit trail and check its hash chain
   (exit 0 intact, 1 broken or incomplete).
 - ``astromech ui``       run a runbook, or a set of them, from a page in the browser:
-  fill in its inputs, run it, approve it and watch its log. ``--store sqlite`` only.
+  fill in its parameters, run it, approve it and watch its log. ``--store sqlite`` only.
 - ``astromech scomp``    Scomp Trace: watch a live log in the browser. Read only,
   and it needs no runbook or store.
 
@@ -106,13 +106,13 @@ from .ledger import LedgerError, OperationLedger
 from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
 from .runner import (
-    InputError,
+    ParameterError,
     RunOutcome,
     Runbook,
     Runner,
     StageEvent,
     StageEventKind,
-    check_inputs,
+    check_parameters,
     format_duration,
     read_for_approval,
 )
@@ -788,7 +788,7 @@ def _run_row(run: RunRecord, svc: Services) -> dict[str, Any]:
         "state": run.state.value,
         "current_stage": run.current_stage,
         "last_error": run.last_error,
-        "inputs": dict(run.inputs),
+        "parameters": dict(run.parameters),
         "runbook_version": run.runbook_version,
         "runbook_label": run.runbook_label,
         "approvals": {
@@ -863,10 +863,10 @@ def _require_run(services: Services, runbook: Runbook, run_id: str) -> RunRecord
     return run
 
 
-def _parse_inputs(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
-    """The inputs given. Later ones win, unless `strict`: then two different
+def _parse_parameters(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
+    """The parameters given. Later ones win, unless `strict`: then two different
     values for one name are refused."""
-    inputs: dict[str, str] = {}
+    parameters: dict[str, str] = {}
     clashes: dict[str, None] = {}  # an ordered set
 
     def merge(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -877,29 +877,29 @@ def _parse_inputs(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
             found[key] = value
         return found
 
-    if args.inputs_file:
+    if args.parameters_file:
         try:
-            with open(args.inputs_file, encoding="utf-8") as handle:
+            with open(args.parameters_file, encoding="utf-8") as handle:
                 raw = json.load(handle, object_pairs_hook=merge)
         except (OSError, ValueError) as exc:
-            raise UsageError(f"cannot read --inputs-file: {exc}") from exc
+            raise UsageError(f"cannot read --parameters-file: {exc}") from exc
         if not isinstance(raw, dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
         ):
-            raise UsageError("--inputs-file must hold a JSON object of string values")
-        inputs.update(raw)
-    for item in args.input or ():
+            raise UsageError("--parameters-file must hold a JSON object of string values")
+        parameters.update(raw)
+    for item in args.parameter or ():
         key, sep, value = item.partition("=")
         if not sep or not key:
-            raise UsageError(f"--input must look like key=value, got {item!r}")
-        if key in inputs and inputs[key] != value:
+            raise UsageError(f"--parameter must look like key=value, got {item!r}")
+        if key in parameters and parameters[key] != value:
             clashes[key] = None
-        inputs[key] = value
+        parameters[key] = value
     if strict and clashes:
         raise UsageError(
-            f"input(s) {', '.join(clashes)} given two different values; "
+            f"parameter(s) {', '.join(clashes)} given two different values; "
             "give each one once")
-    return inputs
+    return parameters
 
 
 def cmd_plan(
@@ -932,14 +932,14 @@ def cmd_plan(
     gated = [r["id"] for r in rows if r["gated"]]
     if gated and run is None:
         out.line(f"A run stops before {', '.join(gated)} until it is approved.")
-    if runbook.declares_inputs:
-        payload["inputs"] = [
+    if runbook.declares_parameters:
+        payload["parameters"] = [
             {"name": d.name, "description": d.description,
              "required": bool(d.required), "default": d.default}
-            for d in runbook.inputs
+            for d in runbook.parameters
         ]
-        out.line("Inputs:" if runbook.inputs else "Inputs: none")
-        for d in runbook.inputs:
+        out.line("Parameters:" if runbook.parameters else "Parameters: none")
+        for d in runbook.parameters:
             notes = "required" if d.required else "optional"
             if d.default is not None:
                 notes += f', default "{d.default}"'
@@ -963,11 +963,11 @@ def cmd_run(
         raise UsageError("say which run: --run-id (defaults to BUILD_BUILDID in a pipeline)")
     if not args.resource:
         raise UsageError("say what the run acts on: --resource (or ASTROMECH_RESOURCE)")
-    inputs = _parse_inputs(args, strict=runbook.declares_inputs)
+    parameters = _parse_parameters(args, strict=runbook.declares_parameters)
     svc = services()
     try:  # before anything is created or written
-        check_inputs(runbook, args.run_id, inputs, runs=svc.runs, approvals=svc.approvals)
-    except InputError as exc:
+        check_parameters(runbook, args.run_id, parameters, runs=svc.runs, approvals=svc.approvals)
+    except ParameterError as exc:
         raise UsageError(str(exc)) from exc
     svc.ensure_storage()
     _check_runner_cannot_approve(args, svc, out)
@@ -982,9 +982,9 @@ def cmd_run(
     try:
         result = runner.run(
             runbook, run_id=args.run_id, resource_id=args.resource,
-            started_by=args.started_by, inputs=inputs,
+            started_by=args.started_by, parameters=parameters,
         )
-    except (InputError, RunMismatchError) as exc:
+    except (ParameterError, RunMismatchError) as exc:
         raise UsageError(str(exc)) from exc
 
     payload: dict[str, Any] = {
@@ -1454,7 +1454,7 @@ def _audit(
     svc.audit.emit(
         runbook_id=run.runbook_id, run_id=run.run_id, stage=stage, action=action,
         request_claims=json.dumps(
-            {"resource_id": run.resource_id, "inputs": dict(run.inputs),
+            {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,
              "astromech_version": __version__},
             sort_keys=True,
@@ -1476,13 +1476,13 @@ def cmd_ui(
 
     if args.store != "sqlite":
         raise UsageError("the panel only works with --store sqlite for now")
-    given = _parse_inputs(args, strict=True)
+    given = _parse_parameters(args, strict=True)
     if args.runbook and args.set:
         raise UsageError("give --runbook or --set, not both")
     if args.run_id and not args.runbook:
         raise UsageError("--run-id opens a run of one runbook, so say which: --runbook")
     if args.run_id and given:
-        raise UsageError("a run keeps the inputs it began with: leave --input off "
+        raise UsageError("a run keeps the parameters it began with: leave --parameter off "
                          "to open a run with --run-id")
     if args.log_folder is not None and not args.log_folder.is_dir():
         raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
@@ -1504,7 +1504,7 @@ def cmd_ui(
             except Refused as exc:
                 raise UsageError(str(exc)) from exc
         elif given or args.resource:
-            raise UsageError("--input and --resource need --runbook or --set")
+            raise UsageError("--parameter and --resource need --runbook or --set")
     try:
         serve(board, args.port, not args.no_browser, out.line)
     except (OSError, OverflowError) as exc:  # the port is taken
@@ -1526,17 +1526,17 @@ def _open_book(
         if not in_set:
             raise
         raise SetError(f"{book.name} didn't load: {exc}") from exc
-    if runbook.declares_inputs:
-        names = {declared.name for declared in runbook.inputs}
-        unknown = [name for name in {**book.inputs, **book.browse} if name not in names]
+    if runbook.declares_parameters:
+        names = {declared.name for declared in runbook.parameters}
+        unknown = [name for name in {**book.parameters, **book.browse} if name not in names]
         if unknown:
-            problem = f"unknown input(s): {', '.join(unknown)}"
+            problem = f"unknown parameter(s): {', '.join(unknown)}"
             raise SetError(f"{book.name}: {problem}") if in_set else UsageError(problem)
         fields = [Field(d.name, d.description, bool(d.required), d.default,
-                        book.inputs.get(d.name, d.default or "")) for d in runbook.inputs]
+                        book.parameters.get(d.name, d.default or "")) for d in runbook.parameters]
     else:
-        fields = [Field(name, value=book.inputs.get(name, ""))
-                  for name in {**book.inputs, **book.browse}]
+        fields = [Field(name, value=book.parameters.get(name, ""))
+                  for name in {**book.parameters, **book.browse}]
     if run_id:
         _require_run(svc, runbook, run_id)
     log_folder = book.log_folder or args.log_folder
@@ -1577,7 +1577,7 @@ def _open_book(
     return Driver(
         runbook_id=runbook.runbook_id, version=runbook.version.fingerprint,
         stages=_stage_rows(runbook, None, None), fields=fields,
-        lists_inputs=runbook.declares_inputs, resource=book.resource,
+        lists_parameters=runbook.declares_parameters, resource=book.resource,
         user=getpass.getuser(), folder=Path(database).parent / "panel",
         commands=Commands(
             program=[sys.executable, "-m", "astromech"],
@@ -1715,9 +1715,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     run.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
                      help="what the run acts on (one lease per resource) "
                           "[ASTROMECH_RESOURCE]")
-    run.add_argument("--input", action="append", metavar="KEY=VALUE",
-                     help="a run input; repeat for more")
-    run.add_argument("--inputs-file", help="JSON object of string inputs")
+    run.add_argument("--parameter", action="append", metavar="KEY=VALUE",
+                     help="a run parameter; repeat for more")
+    run.add_argument("--parameters-file", help="JSON object of string parameters")
     run.add_argument("--started-by",
                      default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
                      or env("USER") or "astromech-cli",
@@ -1784,9 +1784,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     ui.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
                     help="what the run acts on; you can change it on the page "
                          "[ASTROMECH_RESOURCE]")
-    ui.add_argument("--input", action="append", metavar="KEY=VALUE",
+    ui.add_argument("--parameter", action="append", metavar="KEY=VALUE",
                     help="fill in a box; repeat for more. Nothing starts by itself")
-    ui.add_argument("--inputs-file", help="JSON object of string inputs to fill in")
+    ui.add_argument("--parameters-file", help="JSON object of string parameters to fill in")
     ui.add_argument("--log-folder", type=Path, metavar="FOLDER",
                     help="where the runbook writes a log of its own, named "
                          "<run id>.log, to show who said what")
@@ -1822,6 +1822,10 @@ def cmd_scomp(args: argparse.Namespace, stream: IO[str]) -> int:
     return 0
 
 
+# Options that have a new name. The old one is refused, saying what to use.
+_RENAMED = {"--input": "--parameter", "--inputs-file": "--parameters-file"}
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1834,6 +1838,9 @@ def main(
     stream = sys.stdout if stdout is None else stdout
     parser = build_parser(environ)
     try:
+        for word in sys.argv[1:] if argv is None else argv:
+            if new := _RENAMED.get(word.partition("=")[0]):
+                parser.error(f"{word.partition('=')[0]} is now {new}")
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed why
         return 0 if exc.code == 0 else EXIT_USAGE

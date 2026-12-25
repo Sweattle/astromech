@@ -28,9 +28,9 @@ const $ = (id) => document.getElementById(id) ?? flyout?.document.getElementById
 const buttons = { start: $("start"), approve: $("approve"), "carry-on": $("carry-on"), pause: $("pause"), "keep-going": $("keep-going"), new: $("new") };
 const MIDDLE = ["start", "carry-on", "pause", "keep-going"];  // these share the middle of the port
 
-let about = null;      // the runbook, its inputs and who you are
+let about = null;      // the runbook, its parameters and who you are
 let now = null;        // where the run is
-let boxes = new Map(); // input name -> its box
+let boxes = new Map(); // parameter name -> its box
 let textFor = null;    // what the text on show is for
 let tick = null;       // the runbook's tick box, if its set gives it one
 let resource = null;   // the "acts on" box
@@ -68,7 +68,7 @@ function element(name, text, className = "") {
   return made;
 }
 
-// What an input is called on the page: the set's words for it, or its own name.
+// What a parameter is called on the page: the set's words for it, or its own name.
 function called(name) {
   const plain = name === "resource" ? "Acts on" : name.replace(/[-_]+/g, " ");
   return about.labels[name] ?? plain.charAt(0).toUpperCase() + plain.slice(1);
@@ -100,7 +100,7 @@ function addBrowse(name, box) {
   browse.setAttribute("aria-label", `Browse for ${called(name)}`);
   browse.addEventListener("click", (event) => {
     event.preventDefault();  // it sits in the box's label
-    openPicker(`Pick a file for ${called(name)}`, `files?input=${encodeURIComponent(name)}`,
+    openPicker(`Pick a file for ${called(name)}`, `files?parameter=${encodeURIComponent(name)}`,
       (path) => {
         box.value = box.title = path;
         showText();
@@ -118,7 +118,7 @@ function build() {
   resource = null;
   $("runbook").textContent = set?.name ?? about.runbook ?? "No set loaded";
   document.title = `${set?.name ?? about.runbook ?? "Pick a set"} - Astromech`;
-  $("no-list").hidden = about.lists_inputs;
+  $("no-list").hidden = about.lists_parameters;
   $("set").hidden = !about.can_pick;
   $("set").classList.toggle("on", set !== null);
   $("set-name").textContent = set?.name ?? "Pick a runbook set";
@@ -332,7 +332,7 @@ function showApproval() {
   $("read").textContent = now.for_approval ?? "";
   $("read").hidden = now.for_approval === null;
   const facts = [...(now.environment ? [["Environment", now.environment]] : []), ["Undo", UNDO[stage.reversibility] ?? stage.reversibility], [called("resource"), now.resource],
-    ...Object.entries(now.inputs).map(([name, value]) => [called(name), value]), ["Approved as", about.user]];
+    ...Object.entries(now.parameters).map(([name, value]) => [called(name), value]), ["Approved as", about.user]];
   $("what").replaceChildren(...facts.flatMap(([name, value]) => [element("dt", name), element("dd", value)]));
 }
 
@@ -412,8 +412,8 @@ function unwrap(text) {
 
 // The text the set says to show, word for word: the request a run works from.
 async function showText() {
-  if (now.run_id !== null && !now.inputs) return;  // its records are on their way
-  const typed = about.show && boxes.get(about.show.input)?.value || "";
+  if (now.run_id !== null && !now.parameters) return;  // its records are on their way
+  const typed = about.show && boxes.get(about.show.parameter)?.value || "";
   const wanted = JSON.stringify([about.page, now.run_id, now.needs, typed]);
   if (wanted === textFor) return;
   textFor = wanted;
@@ -429,7 +429,7 @@ async function showText() {
   $("shown").scrollTop = 0;
   $("shown-name").textContent = about.show ? called(about.show.name) : "";
   $("shown").hidden = !text;
-  $("shown-name").hidden = !text || boxes.has(about.show.input);  // its box has the name
+  $("shown-name").hidden = !text || boxes.has(about.show.parameter);  // its box has the name
   if (now.run_id === null) fitAgain();
   else fit();
 }
@@ -451,17 +451,17 @@ $("hidden-on").addEventListener("change", showHidden);
 
 function showBoxes() {
   if (about.runbook === null) return;
-  if (now.inputs) {
+  if (now.parameters) {
     if (resource) resource.value = resource.title = now.resource;
     for (const [name, box] of boxes) {
-      if (box.value === (now.inputs[name] ?? "")) continue;
-      box.value = box.title = now.inputs[name] ?? "";
+      if (box.value === (now.parameters[name] ?? "")) continue;
+      box.value = box.title = now.parameters[name] ?? "";
     }
   }
-  if (tick && now.inputs) tick.checked = Boolean(now.inputs[about.tick.input]);
+  if (tick && now.parameters) tick.checked = Boolean(now.parameters[about.tick.parameter]);
   const locked = now.run_id !== null;
-  const none = resource === null && boxes.size === 0 && !tick && about.lists_inputs;
-  $("inputs").hidden = none;
+  const none = resource === null && boxes.size === 0 && !tick && about.lists_parameters;
+  $("parameters").hidden = none;
   $("form-top").hidden = none && $("environments").hidden;
   $("no-boxes").hidden = locked || !(now.needs || (none && !about.show));
   showText();
@@ -603,9 +603,9 @@ async function press(path, body) {
 
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const inputs = Object.fromEntries([...boxes].map(([name, box]) => [name, box.value]));
-  if (tick) inputs[about.tick.input] = tick.checked ? "yes" : "";
-  press("start", { page: about.page, inputs, resource: resource?.value ?? "" });
+  const parameters = Object.fromEntries([...boxes].map(([name, box]) => [name, box.value]));
+  if (tick) parameters[about.tick.parameter] = tick.checked ? "yes" : "";
+  press("start", { page: about.page, parameters, resource: resource?.value ?? "" });
 });
 buttons.approve.addEventListener("click", () => press("approve", { run_id: now.run_id, stage: now.stage, read: now.for_approval }));
 for (const name of ["carry-on", "pause", "keep-going", "new"]) {

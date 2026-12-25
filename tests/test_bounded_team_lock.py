@@ -30,7 +30,7 @@ class PlanRun:
         self.job = folder / "job.txt"
         self.claude = PretendClaude(folder)
         self.printed = ""
-        self._inputs = {"work": make_work_copy(folder), "state": self.state, "job": self.job}
+        self._parameters = {"work": make_work_copy(folder), "state": self.state, "job": self.job}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.plan:runbook",
                         "--run-id", "plan-1"]
@@ -42,9 +42,9 @@ class PlanRun:
         return code
 
     def run(self) -> int:
-        inputs = [part for name, value in self._inputs.items()
-                  for part in ("--input", f"{name}={value}")]
-        return self._main("run", "--resource", "demo", *inputs)
+        parameters = [part for name, value in self._parameters.items()
+                      for part in ("--parameter", f"{name}={value}")]
+        return self._main("run", "--resource", "demo", *parameters)
 
     def approve(self) -> int:
         return self._main("approve", "--stage", "lock-contract", "--by", "The Owner")

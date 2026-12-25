@@ -25,7 +25,7 @@ from .answers import list_in, tidy
 from .roles import PLANNER, RETRIES, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
-    git_ignores, git_problems, head_commit, open_log, path_input, read_job,
+    git_ignores, git_problems, head_commit, open_log, path_parameter, read_job,
 )
 
 _TEXTS = {"type": "array", "items": {"type": "string"}}
@@ -97,9 +97,9 @@ class WriteContract:
         return None  # a second Planner would word it differently, so nothing to compare
 
     def act(self, ctx: StageContext) -> None:
-        work = path_input(ctx.inputs, "work")
+        work = path_parameter(ctx.parameters, "work")
         log = open_log(ctx)
-        job = read_job(ctx.inputs)
+        job = read_job(ctx.parameters)
         # The setup check may have passed days ago, so look again.
         _stop_if(git_problems(work), log)
         commit = head_commit(work)
@@ -123,7 +123,7 @@ class WriteContract:
         fingerprint = hashlib.sha256(data).hexdigest()
 
         ctx.ensure_lease()  # still our run? Then it is safe to write.
-        state = path_input(ctx.inputs, "state")
+        state = path_parameter(ctx.parameters, "state")
         readable = state / f"{ctx.run_id}.contract.md"
         write_whole(state / f"{ctx.run_id}.contract.json", data)
         write_whole(readable, as_markdown(contract, fingerprint).encode("utf-8"))

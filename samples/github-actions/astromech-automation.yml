@@ -106,7 +106,7 @@ jobs:
         uses: azure/powershell@f5b8adcfff1904872c7b98d4012d4914d74b1a82 # v3.0.0
         with:
           azPSVersion: latest
-          # Inputs reach the script through env, never pasted into its text.
+          # The workflow's inputs reach the script through env, never pasted into its text.
           # The keys are the runbook's own parameters.
           inlineScript: |
             $parameters = @{
@@ -193,7 +193,7 @@ jobs:
         uses: azure/powershell@f5b8adcfff1904872c7b98d4012d4914d74b1a82 # v3.0.0
         with:
           azPSVersion: latest
-          # The same run id and inputs: finished stages are skipped and the
+          # The same run id and parameters: finished stages are skipped and the
           # gated stage runs.
           inlineScript: |
             $parameters = @{

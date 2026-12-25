@@ -51,7 +51,7 @@ _WEB = re.compile(r"https://[^\s\"'<>]+")  # a web address a stage left
 
 @dataclass(frozen=True)
 class Field:
-    """One input box."""
+    """One parameter box."""
 
     name: str
     description: str = ""
@@ -78,7 +78,7 @@ class Driver:
 
     def __init__(
         self, *, runbook_id: str, version: str, stages: Sequence[Mapping[str, Any]],
-        fields: Sequence[Field], lists_inputs: bool, resource: str, user: str,
+        fields: Sequence[Field], lists_parameters: bool, resource: str, user: str,
         folder: Path, commands: Commands, read_status: StatusReader,
         run_id: str | None = None, log_folder: Path | None = None,
         read_trail: TrailReader = lambda run_id: [],
@@ -88,7 +88,7 @@ class Driver:
         self._version = version
         self._stages = [dict(stage) for stage in stages]
         self._fields = tuple(fields)
-        self._lists_inputs = lists_inputs
+        self._lists_parameters = lists_parameters
         self._resource = resource
         self._user = user
         self._folder = folder
@@ -108,23 +108,23 @@ class Driver:
 
     # -- the buttons ---------------------------------------------------- #
 
-    def start(self, inputs: Mapping[str, str], resource: str) -> None:
+    def start(self, parameters: Mapping[str, str], resource: str) -> None:
         """Start a new run. Boxes left empty are left off, so defaults apply."""
         with self._one_press():
             if self._run_id is not None:
                 raise Refused("There is already a run here. Choose New run first.")
-            unknown = set(inputs) - {field.name for field in self._fields}
+            unknown = set(parameters) - {field.name for field in self._fields}
             if unknown:
-                raise Refused(f"There is no input called {', '.join(sorted(unknown))}.")
+                raise Refused(f"There is no parameter called {', '.join(sorted(unknown))}.")
             if not resource.strip():
                 raise Refused("Say what this run acts on.")
             self._check_same_code()
-            given = {name: value for name, value in inputs.items() if value != ""}
+            given = {name: value for name, value in parameters.items() if value != ""}
             run_id = f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
             self._launch(run_id, resource.strip(), given)
 
     def carry_on(self, run_id: str) -> None:
-        """Run the same run again, with the inputs it began with."""
+        """Run the same run again, with the parameters it began with."""
         with self._one_press():
             now = self._expect(run_id, "carry-on")
             self._relaunch(now)
@@ -178,7 +178,7 @@ class Driver:
         return {
             "runbook": self._runbook_id,
             "fields": [asdict(field) for field in self._fields],
-            "lists_inputs": self._lists_inputs,
+            "lists_parameters": self._lists_parameters,
             "resource": self._resource,
             "user": self._user,
         }
@@ -187,7 +187,7 @@ class Driver:
         """Where the run is, which buttons make sense, and how long it has taken."""
         now = self._now()
         run_id, going = now["run_id"], now["state"] == "running"
-        begun = now["inputs"] is not None  # until then it has no records
+        begun = now["parameters"] is not None  # until then it has no records
         trail = self._read_trail(run_id) if begun else []
         times = read_times(trail, going=going)
         past = self._past_times(run_id)
@@ -228,7 +228,7 @@ class Driver:
             run_id, process, problem = self._run_id, self._process, self._problem
         nothing: dict[str, Any] = {
             "run_id": None, "state": "ready", "message": problem, "stage": None,
-            "stages": self._stages, "resource": None, "inputs": None,
+            "stages": self._stages, "resource": None, "parameters": None,
             "buttons": ["start"], "command": None, "for_approval": None,
         }
         if run_id is None:
@@ -254,7 +254,7 @@ class Driver:
 
         now = {
             "run_id": run_id, "stage": status["stage"], "stages": status["stages"],
-            "resource": status["resource_id"], "inputs": status["run"]["inputs"],
+            "resource": status["resource_id"], "parameters": status["run"]["parameters"],
             "message": status["message"], "buttons": [], "command": None,
             "for_approval": None,
         }
@@ -374,15 +374,15 @@ class Driver:
             raise Refused(f"astromech {command} could not be run: {error}") from error
 
     def _relaunch(self, now: Mapping[str, Any]) -> None:
-        self._launch(now["run_id"], now["resource"], now["inputs"])
+        self._launch(now["run_id"], now["resource"], now["parameters"])
 
-    def _launch(self, run_id: str, resource: str, inputs: Mapping[str, str]) -> None:
+    def _launch(self, run_id: str, resource: str, parameters: Mapping[str, str]) -> None:
         log = self._log_for(run_id)
         result = _result_file(log)
         line = self._commands.line(
             "run", f"--run-id={run_id}", f"--resource={resource}",
             f"--started-by={self._user}", f"--result-file={result}",
-            *(f"--input={name}={value}" for name, value in inputs.items()))
+            *(f"--parameter={name}={value}" for name, value in parameters.items()))
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
             result.unlink(missing_ok=True)  # the last attempt's

@@ -21,16 +21,16 @@ Every caller does the same four things:
    tool, record it with the approver identity, and run again.
 4. If it is **6, paused**: run again. Nothing is wrong.
 
-Running again always means **the same run id and the same inputs**. Finished
+Running again always means **the same run id and the same parameters**. Finished
 stages are skipped, and nothing irreversible is done twice.
 
-## Inputs
+## Parameters
 
 | What | CLI | Automation runbook |
 | --- | --- | --- |
 | Run id | `--run-id` or `ASTROMECH_RUN_ID` | `-RunId` |
 | What the run acts on (one run at a time per resource) | `--resource` or `ASTROMECH_RESOURCE` | `-ResourceId` (most samples set it from their own parameters) |
-| The runbook's own inputs | `--input key=value`, repeated, or `--inputs-file` | The runbook's parameters |
+| The runbook's own parameters | `--parameter key=value`, repeated, or `--parameters-file` | The runbook's parameters |
 | Who asked for the run | `--started-by` | `-StartedBy` |
 | Where state lives | `--table-endpoint` or `ASTROMECH_TABLE_ENDPOINT` | `-StorageAccount` |
 | How to sign in | `--credential managed-identity`, `azure-pipelines` or `github-actions` | The Automation account's managed identity |
@@ -135,22 +135,22 @@ Any shell-based tool can follow the loop like this:
 # CI tool, so a rerun of this pipeline run resumes the same Astromech run.
 export ASTROMECH_RUN_ID="$CI_RUN_ID"
 
-astromech run --resource my-resource --input value=on --result-file result.json
+astromech run --resource my-resource --parameter value=on --result-file result.json
 code=$?
 
 if [ "$code" -eq 2 ]; then
   # 1. Wait for a person in your CI tool's own approval step.
   # 2. Read who approved from that tool's record, then, as the approver identity:
   astromech approve --stage "$(jq -r .stage result.json)" --by "$APPROVER" --evidence "$RUN_URL"
-  # 3. As the runner identity again, the same run id and inputs:
-  astromech run --resource my-resource --input value=on --result-file result.json
+  # 3. As the runner identity again, the same run id and parameters:
+  astromech run --resource my-resource --parameter value=on --result-file result.json
   code=$?
 fi
 
 # 6 means paused: run again with the same run id until it isn't.
 while [ "$code" -eq 6 ]; do
   sleep 60
-  astromech run --resource my-resource --input value=on --result-file result.json
+  astromech run --resource my-resource --parameter value=on --result-file result.json
   code=$?
 done
 

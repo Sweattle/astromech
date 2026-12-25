@@ -1,6 +1,6 @@
 """Check that the account writes in the run's `region` and is healthy. Read-only.
 
-Exits 1 if not. Inputs: `group`, `account`, `region`.
+Exits 1 if not. Parameters: `group`, `account`, `region`.
 
 Run by the `verify` stage of samples/cli/cosmos_failover_python/runbook.py, after the
 failover. The failover stage already checked the write region; this stage also
@@ -15,11 +15,11 @@ import subprocess
 import sys
 
 
-def run_input(name: str) -> str:
-    # Run inputs arrive as ASTROMECH_INPUT_<NAME> environment variables.
-    value = os.environ.get(f"ASTROMECH_INPUT_{name.upper()}", "")
+def run_parameter(name: str) -> str:
+    # Run parameters arrive as ASTROMECH_PARAMETER_<NAME> environment variables.
+    value = os.environ.get(f"ASTROMECH_PARAMETER_{name.upper()}", "")
     if not value:
-        sys.exit(f"set the run input {name}=<...>")
+        sys.exit(f"set the run parameter {name}=<...>")
     return value
 
 
@@ -28,7 +28,8 @@ def norm(region: str) -> str:
     return region.replace(" ", "").lower()
 
 
-group, account, target = run_input("group"), run_input("account"), norm(run_input("region"))
+group, account = run_parameter("group"), run_parameter("account")
+target = norm(run_parameter("region"))
 az = shutil.which("az") or sys.exit("az is not on PATH")
 # Read-only: a fresh look at the account after the failover.
 shown = subprocess.run([az, "cosmosdb", "show", "--resource-group", group, "--name", account,

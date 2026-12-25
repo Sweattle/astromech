@@ -4,8 +4,8 @@ The same failover as `samples.cli.cosmos_failover_python`, with the scripts in
 samples/cli/cosmos_failover_pwsh/scripts. Needs `pwsh` and `az` on PATH and `az login`:
 
     astromech run --runbook samples.cli.cosmos_failover_pwsh:runbook --run-id cf-1 \
-        --resource my-account --input group=my-group --input account=my-account \
-        --input region=westus
+        --resource my-account --parameter group=my-group --parameter account=my-account \
+        --parameter region=westus
 
 `preflight` and `verify` only read. `failover` is gated and irreversible; its
 check reads the write region, so a run that finds it already moved does nothing.
@@ -19,13 +19,13 @@ from astromech.scripts import ScriptStage
 
 
 def target_region(ctx: StageContext) -> str:
-    """The run's `region` input, as the check script prints region names."""
+    """The run's `region` parameter, as the check script prints region names."""
     # The check script prints the write region as "westus" (no spaces, lower
-    # case). The run's input may say "West US", so it is put in the same form
+    # case). The run's parameter may say "West US", so it is put in the same form
     # here, or the two would never match and the stage would always fail.
     # (Each Cosmos sample has its own copy, so every sample folder stands
     # alone and is pinned as one unit.)
-    return ctx.inputs.get("region", "").replace(" ", "").lower()
+    return ctx.parameters.get("region", "").replace(" ", "").lower()
 
 
 # needs_az=True on every stage: before each script (and its check) runs,
