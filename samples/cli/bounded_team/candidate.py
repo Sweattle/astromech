@@ -93,6 +93,56 @@ def put_back(work: Path, paths: Iterable[str], tree: str) -> None:
                 _git(work, "checkout-index", "--force", "--", path, env=env)
 
 
+def begin_work(work: Path, commit: str) -> None:
+    """Note that agents start changing this clean copy now, so what is found in it
+    later is theirs, not a person's."""
+    _note(work).write_text(commit, encoding="utf-8")
+
+
+def set_aside(work: Path) -> str:
+    """Clear away what the last job left, and return the branch that keeps it.
+
+    Returns nothing if there is nothing to clear, or if a person may have made the
+    changes: those are never touched. The branch stays in this copy.
+    """
+    head = _text(_git(work, "rev-parse", "--verify", "HEAD"))
+    note = _note(work)
+    if not note.exists() or note.read_text(encoding="utf-8") != head:
+        return ""
+    clean, left = tree_of(work, head), tree_id(work)
+    branch = ""
+    if left != clean:
+        commit = make_commit(work, left, head, "What the bounded team left here")
+        branch = f"set-aside/{commit[:12]}"
+        _git(work, "branch", "--no-track", branch, commit)
+        _git(work, "reset", "--quiet")
+        try:
+            put_back(work, changed_files(work, clean, left), clean)
+        except OSError as error:
+            raise PreIssuanceFailure(f"could not clear the work copy: {error}. What was in it "
+                                     f"is kept on its branch {branch}") from error
+    note.unlink()
+    return branch
+
+
+def bring_back(work: Path, commit: str, tree: str) -> bool:
+    """Put a job's code back, if the copy was cleared for another job since. A copy
+    with anything else in it is left alone. Returns whether it did."""
+    head = _text(_git(work, "rev-parse", "--verify", "HEAD"))
+    now = tree_id(work)
+    if now != tree_of(work, head) or (head, now) == (commit, tree):
+        return False
+    _git(work, "switch", "--quiet", "--detach", commit)
+    put_back(work, changed_files(work, commit, tree), tree)
+    begin_work(work, commit)
+    return True
+
+
+def _note(work: Path) -> Path:
+    """Where `begin_work` writes: Git's own folder, which the agents can't change."""
+    return work / _text(_git(work, "rev-parse", "--git-dir")) / "bounded-team-began-at"
+
+
 @contextmanager
 def _own_index(work: Path, tree: str) -> Iterator[dict[str, str]]:
     """Settings that give Git a staging area of our own, filled from `tree`."""

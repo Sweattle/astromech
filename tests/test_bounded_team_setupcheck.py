@@ -11,6 +11,7 @@ from astromech.models import Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 from samples.cli.bounded_team import setupcheck
+from samples.cli.bounded_team.candidate import begin_work
 from samples.cli.bounded_team.checks import read_checks
 from samples.cli.bounded_team.setupcheck import CheckSetup, repo_problems
 from tests.bounded_team import commit, git, make_work_copy
@@ -77,6 +78,43 @@ def test_a_work_copy_with_changes_is_left_where_it_is(work: Path, tmp_path: Path
     with pytest.raises(PreIssuanceFailure, match="changes that aren't committed"):
         _check(work, tmp_path / "state")
     assert git(work, "rev-parse", "HEAD") == before
+
+
+def _left_by_a_job(work: Path) -> None:
+    begin_work(work, git(work, "rev-parse", "HEAD"))
+    (work / "src" / "cli.py").write_text("x = 2\n", encoding="utf-8")
+    (work / "new").mkdir()
+    (work / "new" / "file.py").write_text("y = 1\n", encoding="utf-8")
+
+
+def test_what_the_last_job_left_is_kept_and_cleared(work: Path, tmp_path: Path) -> None:
+    _left_by_a_job(work)
+    commit(tmp_path / "original", "something new")
+    _check(work, tmp_path / "state")
+    assert git(work, "status", "--porcelain") == ""
+    assert git(work, "rev-parse", "HEAD") == git(tmp_path / "original", "rev-parse", "main")
+    branch = git(work, "for-each-ref", "--format=%(refname:short)", "refs/heads/set-aside")
+    assert git(work, "show", f"{branch}:src/cli.py") == "x = 2"
+    assert git(work, "show", f"{branch}:new/file.py") == "y = 1"
+    assert branch in (tmp_path / "state" / "plan-1.log").read_text(encoding="utf-8")
+
+
+def test_changes_made_after_the_copy_was_cleared_are_a_persons(
+    work: Path, tmp_path: Path,
+) -> None:
+    _left_by_a_job(work)
+    _check(work, tmp_path / "state")
+    (work / "mine.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(PreIssuanceFailure, match="changes that aren't committed"):
+        _check(work, tmp_path / "state")
+    assert (work / "mine.txt").exists()
+
+
+def test_nothing_is_cleared_in_a_copy_of_another_repo(work: Path, tmp_path: Path) -> None:
+    _left_by_a_job(work)
+    with pytest.raises(PreIssuanceFailure, match="not of someone/else"):
+        _check(work, tmp_path / "state", changes={"repo": "someone/else"})
+    assert (work / "new" / "file.py").exists()
 
 
 def test_the_team_works_from_the_branch_it_is_given(work: Path, tmp_path: Path) -> None:

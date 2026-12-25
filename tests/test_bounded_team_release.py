@@ -17,7 +17,7 @@ from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import azuredevops, release, ship
 from samples.cli.bounded_team.azuredevops import AzureDevOps, read_address
 from samples.cli.bounded_team.agent import BadAnswer
-from samples.cli.bounded_team.candidate import tree_id
+from samples.cli.bounded_team.candidate import begin_work, set_aside, tree_id
 from samples.cli.bounded_team.manager import check_checklist, check_verdict
 from samples.cli.bounded_team.record import JUDGES, Attempt, Record, Verdict
 from samples.cli.bounded_team.roles import terms
@@ -168,6 +168,21 @@ def test_nothing_is_public_until_the_owner_approves(waiting: ReleaseRun) -> None
     assert waiting.text.read_text(encoding="utf-8") == f"# Set x to 2\n\n{body}"
     assert waiting.run() == DONE  # asking again opens nothing new
     assert git(waiting.server, "rev-parse", "main") != head  # and nothing is merged
+
+
+def test_accepted_code_can_be_released_after_the_copy_was_cleared(run: ReleaseRun) -> None:
+    begin_work(run.work, git(run.work, "rev-parse", "HEAD"))
+    assert set_aside(run.work)
+    commit(run.server, "something new")
+    git(run.work, "pull", "-q")  # as a new Plan would
+    run.manager()
+    assert run.run() == WAITING, run.printed
+    assert tree_id(run.work) == run.built.attempts[-1].tree
+    # Even cleared again, what was approved is what goes out.
+    assert set_aside(run.work)
+    run.approve()
+    assert run.run() == DONE, run.printed
+    assert git(run.server, "rev-parse", f"{run.pushed}^{{tree}}") == run.built.attempts[-1].tree
 
 
 def test_the_owner_is_shown_exactly_what_would_be_public(waiting: ReleaseRun) -> None:

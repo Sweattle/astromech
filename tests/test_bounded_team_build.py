@@ -15,7 +15,7 @@ import pytest
 from astromech.cli import main
 from samples.cli.bounded_team import attempt, build
 from samples.cli.bounded_team.agent import BadAnswer
-from samples.cli.bounded_team.candidate import tree_id
+from samples.cli.bounded_team.candidate import set_aside, tree_id
 from samples.cli.bounded_team.roles import terms
 from samples.cli.bounded_team.verdict import check_enforcer
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
@@ -124,6 +124,29 @@ def test_accepted_first_time(run: BuildRun) -> None:
     assert git(run.work, "diff", "--cached", "--name-only") == ""
     assert run.run() == DONE  # asking again asks nobody anything
     assert len(run.claude.prompts) == 3
+
+
+def test_a_new_build_can_start_after_a_finished_one(run: BuildRun) -> None:
+    for number in (1, 2):
+        run.code(GOOD_CODE)
+        run.enforcer()
+        run.reviewer()
+        run._common[-1] = f"build-{number}"
+        assert run.run() == DONE, run.printed
+    assert "set-aside/" in (run.state / "build-2.log").read_text(encoding="utf-8")
+
+
+def test_a_build_gets_its_code_back_after_another_job(run: BuildRun) -> None:
+    run.code(GOOD_CODE)
+    run.claude.fail("success", "You've hit your limit")
+    assert run.run() == FAILED
+    assert set_aside(run.work)
+    assert git(run.work, "status", "--porcelain") == ""
+    run.enforcer()
+    run.reviewer()
+    assert run.run() == DONE, run.printed
+    assert run.verdicts == [ALL_PASS]
+    assert "Put this job's code back" in run.log
 
 
 def test_what_each_agent_is_told(run: BuildRun) -> None:
