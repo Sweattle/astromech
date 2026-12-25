@@ -56,11 +56,18 @@ class Stage:
     embed in ledger keys (the `|` separator can never appear). `gated` means the
     stage needs upstream approval before it may run. `reversibility` decides whether
     an issued operation may ever be re-issued.
+
+    `light` is for a stage that may be done again, such as a second try: in the panel,
+    stages with the same `light` share one, and `light_says` is a few words on it,
+    such as "Round 2". Neither changes how the stage runs.
     """
 
     value: str
     reversibility: Reversibility = Reversibility.REVERSIBLE
     gated: bool = False
+    # Only for show, so a stage read back from storage is still the same stage.
+    light: str = field(default="", compare=False)
+    light_says: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         if not _STAGE_ID.match(self.value):

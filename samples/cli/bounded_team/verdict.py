@@ -7,9 +7,9 @@ rejection: it is a bad answer, and is asked for again.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .agent import BadAnswer
 from .answers import NOT_ORDERS, list_in, quote, tidy
@@ -20,6 +20,16 @@ PASS, REJECT, CONFLICT = "PASS", "REJECT", "SPECIFICATION_CONFLICT"
 _TEXT = {"type": "string"}
 
 
+class Answer(NamedTuple):
+    """A reviewer's answer, once it is known to add up."""
+
+    verdict: str
+    findings: list[str]
+    notes: list[str]
+    again: bool  # a finding is a problem that had already been found
+    met: tuple[str, ...] = ()  # each requirement, and where the code meets it
+
+
 def an_object(**parts: Any) -> dict[str, Any]:
     return {"type": "object", "additionalProperties": False,
             "required": list(parts), "properties": parts}
@@ -27,7 +37,8 @@ def an_object(**parts: Any) -> dict[str, Any]:
 
 _REVIEW: dict[str, Any] = {
     "verdict": {"type": "string", "enum": [PASS, REJECT, CONFLICT]},
-    "findings": {"type": "array", "items": an_object(where=_TEXT, problem=_TEXT)},
+    "findings": {"type": "array", "items": an_object(
+        where=_TEXT, problem=_TEXT, earlier={"type": "integer"})},
     "notes": {"type": "array", "items": _TEXT},
 }
 REVIEW_FORMAT = an_object(**_REVIEW)
@@ -44,8 +55,11 @@ Fill in:
 - verdict: PASS, REJECT or SPECIFICATION_CONFLICT. Use SPECIFICATION_CONFLICT
   only if the contract itself can't be met as written.
 - findings: what must be fixed. "where" is the file and line, or what is
-  missing. "problem" is what goes wrong, and when. PASS has none. The other two
-  have at least one.
+  missing. "problem" is what goes wrong, and when. "earlier" is the number of the
+  earlier problem it is, if that one is still there or has come back, and 0 if it
+  is new. A different problem in the same place is new. PASS has none. The other
+  two have at least one. List everything you find: the Coder only gets a
+  few goes.
 - notes: anything worth saying that should not hold up the work.
 """
 
@@ -66,30 +80,63 @@ _ENFORCER_EXTRA = """\
 _REVIEWER = """\
 You are the Code Reviewer. Try to show that this change is wrong: bugs, broken
 cases, tests that would pass even if the code were broken. Whether it is in
-scope has been checked already. Reject only for a real defect you can describe,
+scope is for the Enforcer, not you. Reject only for a real defect you can describe,
 with an example of when it goes wrong. Taste and extra ideas go in notes.
 """
 
 
-def enforcer_prompt(contract: str, change: str) -> str:
-    return _join(_ENFORCER, _RULES + _ENFORCER_EXTRA, contract, change)
+# For the Code Reviewer, once the code has changed since the Enforcer passed it.
+_CONFIRMER = """\
+You are the Code Reviewer. The Enforcer passed an earlier version of this change
+and will not look again. The Coder has worked on it since. Decide two things:
+
+1. Is it right? Try to show that it is wrong: the problems found before, new
+   bugs, broken cases, tests that would pass even if the code were broken.
+2. Is everything the Enforcer passed still true? Every requirement must still be
+   met, and nothing may have been added that no requirement needs.
+
+Reject if either answer is no. Reject only for a real defect you can describe,
+with an example of when it goes wrong. Taste and extra ideas go in notes.
+"""
 
 
-def reviewer_prompt(contract: str, change: str) -> str:
-    return _join(_REVIEWER, _RULES, contract, change)
+def enforcer_prompt(contract: str, change: str, earlier: Sequence[str]) -> str:
+    return _join(_ENFORCER, _RULES + _ENFORCER_EXTRA, contract, change, earlier)
 
 
-def _join(who: str, rules: str, contract: str, change: str) -> str:
-    return "\n".join([who, rules, "The contract:", quote("contract", contract),
-                      "", "The change:", quote("change", change)])
+def reviewer_prompt(contract: str, change: str, earlier: Sequence[str]) -> str:
+    return _join(_REVIEWER, _RULES, contract, change, earlier)
 
 
-def check_review(answer: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
-    """The verdict, findings and notes, or BadAnswer if they don't fit together."""
+def confirmer_prompt(contract: str, change: str, earlier: Sequence[str],
+                     met: Sequence[str]) -> str:
+    return "\n".join([
+        _join(_CONFIRMER, _RULES + _ENFORCER_EXTRA, contract, change, earlier),
+        "", "What the Enforcer passed, and where it was in the earlier version:",
+        quote("passed", "\n".join(met))])
+
+
+def _join(who: str, rules: str, contract: str, change: str, earlier: Sequence[str]) -> str:
+    parts = [who, rules, "The contract:", quote("contract", contract),
+             "", "The change:", quote("change", change)]
+    if earlier:
+        parts += ["", "Problems found in earlier versions of this change. The Coder has worked "
+                  "on it since. Judge the code as it is now:", quote("problems", numbered(earlier))]
+    return "\n".join(parts)
+
+
+def numbered(problems: Sequence[str]) -> str:
+    return "\n".join(f"{number}. {text}" for number, text in enumerate(problems, start=1))
+
+
+def check_review(answer: Mapping[str, Any], earlier: int) -> Answer:
+    """The answer, or BadAnswer if it doesn't fit together. `earlier` is how many
+    earlier problems it was shown."""
     try:
         verdict = answer["verdict"]
-        findings = [f"{tidy(item['where'])}: {tidy(item['problem'])}"
-                    for item in list_in(answer, "findings")]
+        items = list_in(answer, "findings")
+        findings = [f"{tidy(item['where'])}: {tidy(item['problem'])}" for item in items]
+        same = [item["earlier"] for item in items]
         notes = [tidy(note) for note in list_in(answer, "notes")]
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
@@ -99,14 +146,18 @@ def check_review(answer: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
         raise BadAnswer("it says PASS but lists findings")
     if verdict != PASS and not findings:
         raise BadAnswer(f"it says {verdict} but gives no findings")
-    return verdict, findings, notes
+    unknown = [one for one in same if type(one) is not int or not 0 <= one <= earlier]
+    if unknown:
+        raise BadAnswer(f"there is no earlier problem {unknown[0]!r}")
+    return Answer(verdict, findings, notes, any(same))
 
 
 def check_enforcer(
-    answer: Mapping[str, Any], wanted: list[int], work: Path, tree: str,
-) -> tuple[str, list[str], list[str]]:
-    """As `check_review`, and every requirement must be answered, with evidence."""
-    verdict, findings, notes = check_review(answer)
+    answer: Mapping[str, Any], wanted: list[int], work: Path, tree: str, earlier: int,
+) -> Answer:
+    """As `check_review`, and every requirement must be answered, with evidence. For the
+    Enforcer, and for the Code Reviewer once the code has changed since."""
+    checked = check_review(answer, earlier)
     try:
         items = list_in(answer, "requirements")
         ids = [item["id"] for item in items]
@@ -119,12 +170,14 @@ def check_enforcer(
     if sorted(ids, key=str) != sorted(wanted, key=str):
         raise BadAnswer(f"it must answer requirements {wanted} once each, not {ids}")
 
+    met = []
     for item in items:
         if item["met"]:
             check_evidence(item, work, tree)
-        elif verdict == PASS:
+            met.append(f"{item['id']}. {item['file']} line {item['line']}: {tidy(item['why'])}")
+        elif checked.verdict == PASS:
             raise BadAnswer(f"it says PASS but requirement {item['id']} is not met")
-    return verdict, findings, notes
+    return checked._replace(met=tuple(met))
 
 
 def check_evidence(item: Mapping[str, Any], work: Path, tree: str) -> None:

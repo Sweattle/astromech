@@ -69,7 +69,7 @@ class Release(Job):
             built = self.built()
             # The contract's retries are for the whole job, so Build's count too.
             self.record = ReleaseRecord(self.fingerprint, built.retries_used,
-                                        built.attempts[-1].tree)
+                                        tree=built.attempts[-1].tree)
         self.same_contract()
 
     def built(self) -> Record:
@@ -79,7 +79,7 @@ class Release(Job):
         built = load_record(self.build_path)
         if built.contract != self.fingerprint:
             self.stop("that Build run was for a different contract")
-        if not built.attempts or not built.attempts[-1].accepted:
+        if not built.accepted:
             self.stop("that Build run has not ended with accepted code")
         return built
 

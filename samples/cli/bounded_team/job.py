@@ -85,7 +85,8 @@ class Job:
             self.say(f"The {speaker.value} is working")
             try:
                 return check(ask(role, prompt + note, answer_format,
-                                 folder=self.work, log=self.log, attempt=attempt,
+                                 folder=self.work, log=self.log,
+                                 attempt=attempt, spent=self._spent,
                                  claude=claude))
             except AgentStopped as error:
                 self.stop(str(error))
@@ -97,6 +98,10 @@ class Job:
             self.record.retries_used += 1
             self.save()
             self.say(problem, Level.WARNING)
+
+    def _spent(self, dollars: float) -> None:
+        self.record.dollars += dollars
+        self.save()
 
     def for_agents(self) -> str:
         """The part of the contract the team works from.

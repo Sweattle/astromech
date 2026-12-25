@@ -22,9 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
-from ..runner import NOTHING_TO_DO
+from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
+from .lights import lights
 from .times import LOOK_BACK, past_times, read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
@@ -196,13 +197,16 @@ class Driver:
                   for name, at in (("since", times.since), ("stage_since", times.stage_since))}
         done = [(one.record.stage.value, one.record.after_state or "") for one in trail
                 if one.record.stage and one.record.action == "stage-completed"]
-        idle = {stage for stage, after in done if after.endswith(NOTHING_TO_DO)}
+        idle, sent_back = ({stage for stage, after in done if after.endswith(ending)}
+                           for ending in (NOTHING_TO_DO, SENT_BACK))
         left, by_last = web_address(trail, self._stages[-1]["id"]) if trail else (None, False)
         your_turn = now["state"] == "succeeded" and by_last
         return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, **moment,
-                "stages": [{**stage, "seconds": times.stages.get(stage["id"]),
-                            "idle": stage["id"] in idle,
-                            "past": past.get(stage["id"], [])} for stage in now["stages"]]}
+                "stages": lights([
+                    {**stage, "seconds": times.stages.get(stage["id"]),
+                     "idle": stage["id"] in idle, "sent_back": stage["id"] in sent_back,
+                     "past": past.get(stage["id"], [])} for stage in now["stages"]],
+                    asking=None if now["state"] == "running" else now["stage"])}
 
     def newest_run(self) -> Mapping[str, Any] | None:
         """The status of this runbook's newest run, from before the panel opened too."""

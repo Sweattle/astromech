@@ -246,6 +246,25 @@ def test_gate_stops_the_run_until_an_approval_is_recorded() -> None:
     assert "recorded late" in (caught[0].after_state or "")
 
 
+@pytest.mark.parametrize("needed", [False, True, None, "error"])
+def test_a_gate_is_passed_over_only_if_its_handler_says_so(needed: object) -> None:
+    class Sometimes(SetState):
+        def approval_needed(self, ctx: StageContext) -> bool:
+            if needed == "error":
+                raise OSError("can't tell")
+            return needed  # type: ignore[return-value]
+
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(APPLY, Sometimes(world, "apply"))])
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+    assert world.acts == {}  # nobody approved it, so it never acts
+    if needed is False:
+        assert result.outcome is RunOutcome.SUCCEEDED
+        assert any("(nothing to do)" in (r.after_state or "") for r in env.sink.records)
+    else:
+        assert result.outcome is RunOutcome.WAITING_FOR_APPROVAL
+
+
 def test_a_pause_waits_for_the_stage_to_finish_and_lasts_until_the_next_run() -> None:
     env, world = Env(), World()
     rb, handlers = _runbook(world, apply_gated=False)

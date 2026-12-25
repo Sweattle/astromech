@@ -30,7 +30,9 @@ from .picture import Pictures
 OpenBook = Callable[[Book], Driver]
 
 _MOST = 100_000  # characters of a file to show
-_LIT = ("id", "state", "gated", "approved_by", "idle")  # what a stage's light shows
+# What a stage's light shows.
+_LIT = ("id", "state", "gated", "asks_if_needed", "approved_by", "idle", "sent_back",
+        "light", "light_says")
 
 
 class Board:

@@ -29,8 +29,19 @@ RELEASE_MANAGER = Role(Speaker.RELEASE_MANAGER, _OPUS, "high", _READ,
 # Who works once the contract is approved.
 TEAM = (CODER, ENFORCER, CODE_REVIEWER, RELEASE_MANAGER)
 
-# How many times the job may be tried before the run gives up.
-ATTEMPTS = 3
+# A reviewer's first look is free. After that, every look that isn't clean is a strike,
+# for an old problem or a new one. All the judges share one count, so Build always ends.
+STRIKES = 3
+# It also asks once a round has spent this much, at list price. What has begun is finished.
+DOLLARS = 15
+# The second round needs the owner's yes. There isn't a third.
+ROUNDS = 2
+# The most goes at the code a round can take: one for each strike, and one for each free
+# first look. By Round 2 at least one judge has had its first look.
+_JUDGES = 3
+GOES = (_JUDGES + STRIKES, _JUDGES - 1 + STRIKES)
+# The most goes there can be between two strikes: each free first look, and then one more.
+TRIES = (_JUDGES + 1, _JUDGES)
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
 
@@ -38,15 +49,17 @@ RETRIES = 2
 def terms(run_id: str, repo: str, branch: str) -> dict[str, Any]:
     """The part of a contract the Planner has no say in: the team and its limits,
     and the project's repo and branch."""
-    minutes, dollars = _most_it_could_use()
+    minutes, dollars, more_dollars = _most_it_could_use()
     return {
         "team": [
             {"role": role.speaker.value, "model": role.model, "effort": role.effort,
              "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
             for role in TEAM
         ],
-        "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
-                   "most_minutes": minutes, "most_dollars": dollars},
+        "limits": {"strikes": STRIKES, "rounds": ROUNDS, "dollars": DOLLARS,
+                   "retries": RETRIES,
+                   "most_minutes": minutes, "most_dollars": dollars,
+                   "more_dollars": more_dollars},
         "publish": {"repo": repo, "branch": f"bounded-team/{run_id}", "into": branch},
     }
 
@@ -58,16 +71,21 @@ def approved_role(contract: Mapping[str, Any], speaker: Speaker) -> Role:
                 member["minutes"], member["dollars"])
 
 
-def _most_it_could_use() -> tuple[float, float]:
-    """The longest (in minutes) and dearest (in dollars) the team could be.
+def _most_it_could_use() -> tuple[float, float, float]:
+    """The longest (in minutes) and dearest (in dollars) the team could be without
+    asking, and the dollars that a yes to Round 2 could add.
 
-    Every attempt is used, and every retry goes to the slowest and dearest role.
-    The Release Manager is asked twice: for its checklist, then for its verdict.
+    Every retry goes to the slowest and dearest role. The Release Manager is asked
+    twice: for its checklist, then for its verdict.
     """
-    def total(amounts: dict[Speaker, float]) -> float:
-        release = amounts[Speaker.RELEASE_MANAGER]
-        one_attempt = sum(amounts.values()) - release
-        return ATTEMPTS * one_attempt + RETRIES * max(amounts.values()) + 2 * release
+    def dearest(goes: int) -> float:
+        # The last go may begin just before the dollars run out.
+        return min(goes * one_go, DOLLARS + one_go)
 
-    return (total({role.speaker: role.minutes for role in TEAM}),
-            total({role.speaker: role.dollars for role in TEAM}))
+    builders = [role for role in TEAM if role.speaker is not Speaker.RELEASE_MANAGER]
+    one_go = sum(role.dollars for role in builders)
+    minutes = (GOES[0] * sum(role.minutes for role in builders)
+               + RETRIES * max(role.minutes for role in TEAM) + 2 * RELEASE_MANAGER.minutes)
+    dollars = (dearest(GOES[0])
+               + RETRIES * max(role.dollars for role in TEAM) + 2 * RELEASE_MANAGER.dollars)
+    return minutes, dollars, dearest(GOES[1])

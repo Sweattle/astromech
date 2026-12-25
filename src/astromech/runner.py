@@ -123,16 +123,20 @@ class StageOutput:
     `artifact_digests`, and `text` (keep it short) is added to its `after_state`.
     `nothing_to_do` says the stage wasn't needed this time, such as a second try
     after the first one worked. The panel leaves its light off and says it was skipped.
+    `sent_back` says the stage did its job and turned the work down, so an earlier
+    kind of stage has to be done again. The panel says that on its light.
     """
 
     exit_codes: tuple[int, ...] = ()
     digests: tuple[str, ...] = ()
     text: str | None = None
     nothing_to_do: bool = False
+    sent_back: bool = False
 
 
-# What such a stage's audit record ends with.
+# What such stages' audit records end with.
 NOTHING_TO_DO = "(nothing to do)"
+SENT_BACK = "(sent back)"
 
 
 def _ignore_output(output: StageOutput) -> None:
@@ -321,6 +325,17 @@ class ShowsForApproval(StageHandler, Protocol):
         ...
 
 
+@runtime_checkable
+class AsksIfNeeded(StageHandler, Protocol):
+    """The handler of a gated stage that sometimes has nothing to approve."""
+
+    def approval_needed(self, ctx: StageContext) -> bool:
+        """False if this run doesn't need the stage. It is then passed over:
+        `act` isn't called and nobody is asked. It only reads. Anything other
+        than False, an error too, means a person is asked."""
+        ...
+
+
 def read_for_approval(runbook: Runbook, run: RunRecord, stage: Stage) -> str | None:
     """What a yes to `stage` is a yes to, or None if its handler doesn't say."""
     handler = runbook.handler(stage)
@@ -336,7 +351,7 @@ def read_for_approval(runbook: Runbook, run: RunRecord, stage: Stage) -> str | N
 
 
 def _no_lease() -> None:
-    raise RuntimeError("for_approval only reads, so it holds no lease")
+    raise RuntimeError("what is asked before an approval only reads, so it holds no lease")
 
 
 @runtime_checkable
@@ -1106,7 +1121,9 @@ class Runner:
                          (existing.post_condition or "stage failed")
                          + _audit_note(error))
 
-        if stage.gated and approval is None:
+        unneeded = (stage.gated and approval is None
+                    and _nothing_to_approve(runbook, run, stage))
+        if stage.gated and approval is None and not unneeded:
             error = self._try_emit(run, stage, "stage-waiting-for-approval",
                                    fencing_token=token)
             return _Stop(RunOutcome.WAITING_FOR_APPROVAL,
@@ -1125,7 +1142,7 @@ class Runner:
                 current_stage=stage.value, last_error=None,
             )
             result = self._execute(runbook, run, stage, existing, keeper, trail,
-                                   reported)
+                                   reported, unneeded=unneeded)
         except (_LeaseLostBeforeAct, LeaseLostError, FenceError) as exc:
             return self._lease_lost(run, stage, token, exc)
         except StillRunning as exc:
@@ -1213,6 +1230,8 @@ class Runner:
         keeper: LeaseKeeper,
         trail: _Trail,
         reported: list[StageOutput],
+        *,
+        unneeded: bool,
     ) -> LedgerRecord:
         handler = runbook.handler(stage)
         token = keeper.fencing_token
@@ -1256,6 +1275,9 @@ class Runner:
                 keeper.ensure_held()
             except LeaseLostError as exc:
                 raise _LeaseLostBeforeAct(str(exc)) from exc
+            if unneeded:  # nobody approved it, so `act` must not be called
+                reported.append(StageOutput(nothing_to_do=True))
+                return _FinishedOperation(f"{_SYNC_DONE}{stage.value}")
             try:
                 operation = handler.act(ctx)
             except ProviderTerminalFailure as exc:
@@ -1305,7 +1327,7 @@ class Runner:
         )
 
         keeper.ensure_held()
-        desired = handler.desired(ctx)
+        desired = None if unneeded else handler.desired(ctx)
         record = existing
         if record is None:
             record = self._ledger.record_intent(
@@ -1392,6 +1414,8 @@ class Runner:
                                else output.text)
             if output.nothing_to_do:
                 after_state = f"{after_state or ''}\n{NOTHING_TO_DO}".strip()
+            elif output.sent_back:
+                after_state = f"{after_state or ''}\n{SENT_BACK}".strip()
         claims = json.dumps(
             {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,
@@ -1418,6 +1442,21 @@ class Runner:
             native_exit_codes=exit_codes,
             ledger_ref=ledger_ref or (record.key if record else run.key),
         )
+
+
+def _nothing_to_approve(runbook: Runbook, run: RunRecord, stage: Stage) -> bool:
+    """Whether a gated stage's handler says that this run doesn't need it."""
+    handler = runbook.handler(stage)
+    if not isinstance(handler, AsksIfNeeded):
+        return False
+    try:
+        return handler.approval_needed(StageContext(
+            runbook_id=run.runbook_id, run_id=run.run_id, resource_id=run.resource_id,
+            stage=stage, parameters=_stage_parameters(runbook, run.parameters),
+            fencing_token=run.fencing_token, _guard=_no_lease)) is False
+    except Exception:  # it can't tell, so a person is asked
+        _log.exception("run %s stage %s: approval_needed failed", run.key, stage.value)
+        return False
 
 
 def _last(reported: Sequence[StageOutput]) -> StageOutput | None:
