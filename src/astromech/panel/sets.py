@@ -1,8 +1,8 @@
 """Runbook sets: a JSON file that lists runbooks in the order they are used.
 
-A set can hold variables, and different values for each environment. An input
+A set can hold variables, and different values for each environment. A parameter
 says ``$(Name)`` to use one. Only the set's file knows about variables: a runbook
-still gets plain text for each input.
+still gets plain text for each parameter.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ _VARIABLE = re.compile(r"\$\(([^()]*)\)")
 _RUN = ".run"  # $(Plan.run) is the id of the run that Plan last finished
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 _SET_KEYS = {"name", "variables", "required", "environments", "runbooks"}
-_BOOK_KEYS = {"name", "runbook", "resource", "inputs", "variables", "log_folder",
+_BOOK_KEYS = {"name", "runbook", "resource", "parameters", "variables", "log_folder",
               "browse", "hide", "show", "tick", "link", "labels"}
 
 
@@ -42,13 +42,13 @@ class Book:
     name: str
     runbook: str  # package.module:name
     resource: str
-    inputs: Mapping[str, str]
+    parameters: Mapping[str, str]
     variables: Mapping[str, str]
     log_folder: Path | None
-    browse: Mapping[str, Path]  # input -> the folder its files are in
+    browse: Mapping[str, Path]  # parameter -> the folder its files are in
     show: Mapping[str, str] = field(default_factory=dict)  # whose file to show the text of
-    tick: Mapping[str, str] = field(default_factory=dict)  # an input that is a tick box
-    labels: Mapping[str, str] = field(default_factory=dict)  # input -> what its box is called
+    tick: Mapping[str, str] = field(default_factory=dict)  # a parameter that is a tick box
+    labels: Mapping[str, str] = field(default_factory=dict)  # parameter -> what its box is called
     link: str = ""  # the button for the web address its last stage leaves
     hide: frozenset[str] = frozenset()  # what gets no box, because the set decides it
 
@@ -187,7 +187,8 @@ def _book(
     if not isinstance(entry, dict) or not isinstance(entry.get("runbook"), str):
         problems.append(f"{where} must say which \"runbook\", as package.module:name.")
         return None
-    problems += [f"{where}: \"{key}\" isn't something a runbook in a set has."
+    problems += [f"{where}: \"inputs\" is now \"parameters\"." if key == "inputs"
+                 else f"{where}: \"{key}\" isn't something a runbook in a set has."
                  for key in entry if key not in _BOOK_KEYS]
     plain = {}
     for key in ("name", "resource", "log_folder", "link"):
@@ -196,7 +197,7 @@ def _book(
             problems.append(f"{where}: \"{key}\" must be text.")
             plain[key] = ""
     where = plain["name"] or where
-    inputs = _texts(problems, f"{where}: \"inputs\"", entry.get("inputs"))
+    parameters = _texts(problems, f"{where}: \"parameters\"", entry.get("parameters"))
     own = _texts(problems, f"{where}: \"variables\"", entry.get("variables"))
     labels = _texts(problems, f"{where}: \"labels\"", entry.get("labels"))
     browse = _texts(problems, f"{where}: \"browse\"", entry.get("browse"))
@@ -206,20 +207,21 @@ def _book(
         hide = []
     problems += [f"{where} hides {one}, but doesn't give it a value."
                  for one in hide
-                 if not {**inputs, "resource": plain["resource"]}.get(one, "").strip()]
+                 if not {**parameters, "resource": plain["resource"]}.get(one, "").strip()]
     show = _texts(problems, f"{where}: \"show\"", entry.get("show"))
-    if show and not {"input"} <= set(show) <= {"input", "part"}:
-        problems.append(f"{where}: \"show\" takes an \"input\", and a \"part\" if it is JSON.")
-    elif show and show["input"] not in (browse if show["input"] not in hide else inputs):
-        problems.append(f"{where} shows {show['input']}, so it needs a \"browse\" folder.")
+    if show and not {"parameter"} <= set(show) <= {"parameter", "part"}:
+        problems.append(f"{where}: \"show\" takes a \"parameter\", and a \"part\" if it is JSON.")
+    elif show and show["parameter"] not in (
+            browse if show["parameter"] not in hide else parameters):
+        problems.append(f"{where} shows {show['parameter']}, so it needs a \"browse\" folder.")
     tick = _texts(problems, f"{where}: \"tick\"", entry.get("tick"))
-    if tick and (set(tick) != {"input", "label", "value"}
+    if tick and (set(tick) != {"parameter", "label", "value"}
                  or not all(value.strip() for value in tick.values())):
-        problems.append(f"{where}: \"tick\" needs an \"input\", a \"label\" and a \"value\".")
+        problems.append(f"{where}: \"tick\" needs a \"parameter\", a \"label\" and a \"value\".")
         tick = {}
-    elif tick and tick["input"] in {*inputs, *browse, *hide}:
-        problems.append(f"{where}: {tick['input']} is a tick box, so nothing else can set it.")
-    for text in (plain["resource"], *inputs.values(), tick.get("value", "")):
+    elif tick and tick["parameter"] in {*parameters, *browse, *hide}:
+        problems.append(f"{where}: {tick['parameter']} is a tick box, so nothing else can set it.")
+    for text in (plain["resource"], *parameters.values(), tick.get("value", "")):
         for variable in _VARIABLE.findall(text):
             if variable in known or variable in own:
                 continue
@@ -229,7 +231,7 @@ def _book(
                 problems.append(f"{where} uses $({variable}), but nothing sets it.")
     return Book(
         name=plain["name"] or entry["runbook"], runbook=entry["runbook"],
-        resource=plain["resource"], inputs=inputs, variables=own,
+        resource=plain["resource"], parameters=parameters, variables=own,
         log_folder=folder / plain["log_folder"] if plain["log_folder"] else None,
         browse={name: folder / place for name, place in browse.items()},
         show=show, tick=tick, link=plain["link"],

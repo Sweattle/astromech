@@ -27,7 +27,7 @@ from astromech.runner import _LATE
 RUNBOOK = '''
 import time
 from pathlib import Path
-from astromech.models import Input, Reversibility, Stage
+from astromech.models import Parameter, Reversibility, Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import Runbook
 
@@ -39,15 +39,16 @@ class Step:
         if Path("slow").exists(): time.sleep(2)
         if Path("crash").exists(): raise RuntimeError("the network went away")
         if Path("fail").exists(): raise PreIssuanceFailure("it said no")
-        Path(self.name).write_text(ctx.inputs.get("who", "nobody"), encoding="utf-8")
+        Path(self.name).write_text(ctx.parameters.get("who", "nobody"), encoding="utf-8")
 
 class Read(Step):
     def for_approval(self, ctx): return Path("plan.txt").read_text(encoding="utf-8")
 
 STAGES = [(Stage("look"), Step("looked")),
           (Stage("change", Reversibility.IRREVERSIBLE, gated=True), Step("changed"))]
-runbook = Runbook("demo", STAGES, inputs=[
-    Input("who", "Who it is for.", required=True), Input("size", "How big.", default="small")])
+runbook = Runbook("demo", STAGES, parameters=[
+    Parameter("who", "Who it is for.", required=True),
+    Parameter("size", "How big.", default="small")])
 silent = Runbook("silent", STAGES)
 reads = Runbook("reads", [(Stage("change", gated=True), Read("changed"))])
 free = Runbook("free", [(Stage("look"), Step("looked")), (Stage("change"), Step("changed"))])
@@ -97,7 +98,7 @@ def test_a_run_stops_for_a_yes_and_then_finishes(open_panel: Open, tmp_path: Pat
 
     waiting = _wait(driver, "waiting")
     assert (waiting["stage"], waiting["resource"]) == ("change", "demo")
-    assert waiting["inputs"] == {"who": "Zo\u00eb \u4e2d", "size": "small"}
+    assert waiting["parameters"] == {"who": "Zo\u00eb \u4e2d", "size": "small"}
     assert waiting["buttons"] == ["approve", "new"]
     assert not (tmp_path / "changed").exists()
 
@@ -116,7 +117,7 @@ def test_a_run_stops_for_a_yes_and_then_finishes(open_panel: Open, tmp_path: Pat
 
 def test_opening_the_panel_starts_nothing(open_panel: Open, tmp_path: Path) -> None:
     before = sorted(tmp_path.iterdir())
-    driver = open_panel("--input=who=me", "--resource=demo")
+    driver = open_panel("--parameter=who=me", "--resource=demo")
     assert driver.now()["run_id"] is None
     assert [field["value"] for field in driver.about()["fields"]] == ["me", "small"]
     assert [p for p in sorted(tmp_path.iterdir()) if p.name != "__pycache__"] == before
@@ -135,7 +136,7 @@ def test_a_run_goes_on_without_the_panel_that_started_it(open_panel: Open, tmp_p
     second = open_panel(f"--run-id={run_id}")
     now = second.now()
     assert now["state"] == "running" and "carry-on" not in now["buttons"]
-    assert _wait(second, "waiting")["inputs"]["who"] == "me"
+    assert _wait(second, "waiting")["parameters"]["who"] == "me"
     assert "look done" in _log(second)
 
 
@@ -187,7 +188,7 @@ def test_a_run_id_cannot_point_at_another_log(tmp_path: Path) -> None:
 
 # When a button must not work
 
-def test_a_missing_input_gives_the_boxes_back(open_panel: Open) -> None:
+def test_a_missing_parameter_gives_the_boxes_back(open_panel: Open) -> None:
     driver = open_panel()
     driver.start({"who": ""}, "demo")
     until = time.monotonic() + 60
@@ -195,7 +196,7 @@ def test_a_missing_input_gives_the_boxes_back(open_panel: Open) -> None:
         assert time.monotonic() < until
         time.sleep(0.05)
     now = driver.now()
-    assert "missing required input(s): who" in now["message"]
+    assert "missing required parameter(s): who" in now["message"]
     assert (now["run_id"], now["buttons"]) == (None, ["start"])
 
 
@@ -203,7 +204,7 @@ def test_the_boxes_are_checked(open_panel: Open) -> None:
     driver = open_panel()
     with pytest.raises(Refused, match="acts on"):
         driver.start({"who": "me"}, "  ")
-    with pytest.raises(Refused, match="no input called colour"):
+    with pytest.raises(Refused, match="no parameter called colour"):
         driver.start({"colour": "red"}, "demo")
     assert driver.now()["run_id"] is None
 
@@ -275,10 +276,10 @@ def _with_status(tmp_path: Path, **status: Any) -> Driver:
     stage = {"id": "change", "state": "in-progress", "approved_by": None,
              "reversibility": "irreversible"}
     answer = {"stage": "change", "stages": [stage], "resource_id": "demo", "message": "look",
-              "run": {"inputs": {}}, "runbook_version": {"state": "ok"}, **status}
+              "run": {"parameters": {}}, "runbook_version": {"state": "ok"}, **status}
     return Driver(
         runbook_id="demo", version="1", stages=[stage], fields=[Field("who")],
-        lists_inputs=True, resource="", user="me", folder=tmp_path, run_id="7",
+        lists_parameters=True, resource="", user="me", folder=tmp_path, run_id="7",
         commands=Commands([], [], {}, lambda *words: " ".join(words)),
         read_status=lambda run_id: answer)
 
@@ -433,10 +434,10 @@ def _ui(*argv: str) -> tuple[int, str]:
 
 @pytest.mark.parametrize("argv, why", [
     (["--store=azure"], "--store sqlite"),
-    (["--input=colour=red"], "unknown input(s): colour"),
+    (["--parameter=colour=red"], "unknown parameter(s): colour"),
     (["--run-id=nope"], "no run 'nope'"),
     (["--log-folder=nope"], "there is no folder nope"),
-    (["--run-id=7", "--input=value=on"], "keeps the inputs it began with"),
+    (["--run-id=7", "--parameter=value=on"], "keeps the parameters it began with"),
 ])
 def test_what_the_command_refuses(
     argv: list[str], why: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -447,9 +448,9 @@ def test_what_the_command_refuses(
     assert not list(tmp_path.iterdir())
 
 
-def test_a_runbook_that_lists_no_inputs_shows_the_ones_given(open_panel: Open) -> None:
-    about = open_panel("--input=who=me", name="silent").about()
-    assert not about["lists_inputs"]
+def test_a_runbook_that_lists_no_parameters_shows_the_ones_given(open_panel: Open) -> None:
+    about = open_panel("--parameter=who=me", name="silent").about()
+    assert not about["lists_parameters"]
     assert [(field["name"], field["value"]) for field in about["fields"]] == [("who", "me")]
 
 
@@ -522,12 +523,12 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
 
 
 @pytest.mark.parametrize("path, body", [
-    ("/start", {"page": 0, "inputs": {"who": 1}, "resource": "demo"}),
-    ("/start", {"page": 0, "inputs": ["who"], "resource": "demo"}),
-    ("/start", {"page": 0, "inputs": {}}),
+    ("/start", {"page": 0, "parameters": {"who": 1}, "resource": "demo"}),
+    ("/start", {"page": 0, "parameters": ["who"], "resource": "demo"}),
+    ("/start", {"page": 0, "parameters": {}}),
     ("/approve", {"run_id": "7"}),
     ("/approve", {"run_id": "7", "stage": "change", "read": 1}),
-    ("/start", {"inputs": {}, "resource": "demo"}),
+    ("/start", {"parameters": {}, "resource": "demo"}),
     ("/choose", {"page": 0, "at": "1"}),
     ("/environment", {"page": 0}),
     ("/pick", {"name": 1}),

@@ -2,7 +2,7 @@
 
 Exits 1, before anything changes, if the account writes in more than one
 region (there is no single write region to move), is not in a Succeeded state,
-or has no replica in `region`. Inputs: `group`, `account`, `region`.
+or has no replica in `region`. Parameters: `group`, `account`, `region`.
 
 Run by the `preflight` stage of samples/cli/cosmos_failover_python/runbook.py. It only
 reads the account, so the Runner can always run it again safely.
@@ -16,13 +16,13 @@ import sys
 from typing import Any
 
 
-def run_input(name: str) -> str:
-    # Astromech hands each run input (--input group=...) to the script as an
-    # environment variable named ASTROMECH_INPUT_<NAME>. A missing input is a
+def run_parameter(name: str) -> str:
+    # Astromech hands each run parameter (--parameter group=...) to the script as an
+    # environment variable named ASTROMECH_PARAMETER_<NAME>. A missing parameter is a
     # mistake in how the run was started, so stop with a clear message.
-    value = os.environ.get(f"ASTROMECH_INPUT_{name.upper()}", "")
+    value = os.environ.get(f"ASTROMECH_PARAMETER_{name.upper()}", "")
     if not value:
-        sys.exit(f"set the run input {name}=<...>")
+        sys.exit(f"set the run parameter {name}=<...>")
     return value
 
 
@@ -47,7 +47,8 @@ def show(group: str, account: str) -> Any:
     return json.loads(done.stdout)
 
 
-group, account, target = run_input("group"), run_input("account"), norm(run_input("region"))
+group, account = run_parameter("group"), run_parameter("account")
+target = norm(run_parameter("region"))
 found = show(group, account)
 
 # failoverPolicies lists every region the account replicates to, each with a

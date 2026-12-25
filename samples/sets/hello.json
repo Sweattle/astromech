@@ -19,7 +19,7 @@
       "name": "Turn it on",
       "runbook": "samples.cli.hello:runbook",
       "resource": "$(File)",
-      "inputs": {
+      "parameters": {
         "path": "$(Folder)/$(File)",
         "value": "on"
       },
@@ -35,7 +35,7 @@
       "name": "Turn it off",
       "runbook": "samples.cli.hello:runbook",
       "resource": "$(File)",
-      "inputs": {
+      "parameters": {
         "path": "$(Folder)/$(File)",
         "value": "off"
       },

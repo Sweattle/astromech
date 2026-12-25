@@ -20,7 +20,7 @@ from astromech.runner import StageContext, StageOutput
 
 from .contract import as_markdown, write_whole
 from .runlog import Level, Speaker
-from .setupcheck import open_log, path_input
+from .setupcheck import open_log, path_parameter
 
 
 class LockContract:
@@ -64,7 +64,7 @@ def load_locked(path: Path, fingerprint: str) -> dict[str, Any]:
 
 
 def _file(ctx: StageContext, ending: str) -> Path:
-    return path_input(ctx.inputs, "state") / f"{ctx.run_id}.{ending}"
+    return path_parameter(ctx.parameters, "state") / f"{ctx.run_id}.{ending}"
 
 
 def _read(path: Path) -> bytes:

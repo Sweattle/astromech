@@ -78,8 +78,8 @@ if (-not $ScriptRoot) { $ScriptRoot = Join-Path $PSScriptRoot '..' '..' 'cli' $p
 $set = Join-Path $ScriptRoot $pick.Set
 $get = Join-Path $ScriptRoot $pick.Get
 
-# The scripts read the JSON file's path and the value from the run's inputs
-# (ASTROMECH_INPUT_PATH and ASTROMECH_INPUT_VALUE), as they do under the CLI.
+# The scripts read the JSON file's path and the value from the run's parameters
+# (ASTROMECH_PARAMETER_PATH and ASTROMECH_PARAMETER_VALUE), as they do under the CLI.
 # Each file is pinned with the runbook: a run that waits at the gate and
 # comes back to an edited script is refused ("runbook-changed") until an
 # approver accepts the change with Approve-AstroRepin.
@@ -104,4 +104,4 @@ $runbook = New-AstroRunbook -Name 'script-languages' -Version '1.0.0' -Stages @(
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value; path = $Path; language = $Language } -StartedBy $StartedBy -Context $Context
+    -Parameters @{ value = $Value; path = $Path; language = $Language } -StartedBy $StartedBy -Context $Context

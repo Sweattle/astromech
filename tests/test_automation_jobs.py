@@ -23,7 +23,7 @@ from astromech.automation_jobs import AutomationRunbookStage
 from astromech.models import OperationState, Reversibility, Stage
 from astromech.operations import Progress, automation_job_status, is_automation_job_url
 from astromech.runner import RunOutcome, Runbook, RunResult
-from astromech.scripts import from_input
+from astromech.scripts import from_parameter
 from tests.test_runner import Env, _waiting_runner
 
 ACCOUNT = ("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ops/"
@@ -81,7 +81,7 @@ def _stage(azure: FakeAccount, **kwargs: Any) -> AutomationRunbookStage:
 def _run(env: Env, rb: Runbook, minutes: float = 2) -> RunResult:
     return _waiting_runner(env, minutes).run(
         rb, run_id="1", resource_id=RESOURCE, started_by="pipeline",
-        inputs={"region": "westeurope"})
+        parameters={"region": "westeurope"})
 
 
 def _record(env: Env, rb: Runbook, stage: Stage = CHILD) -> Any:
@@ -149,7 +149,7 @@ def test_creates_one_job_with_the_parameters_and_waits_for_it() -> None:
     azure.status = lambda job, reads: "Running" if reads < 3 else "Completed"
     rb = Runbook("parent", [(CHILD, _stage(
         azure, run_on="linux-workers",
-        parameters={"region": from_input("region"), "count": 3, "dry": False}))])
+        parameters={"region": from_parameter("region"), "count": 3, "dry": False}))])
     assert _run(env, rb).outcome is RunOutcome.SUCCEEDED
     assert azure.creates == 1
     (name, job), = azure.jobs.items()
@@ -352,7 +352,7 @@ def test_starts_a_new_job_after_a_person_reopens_the_stage() -> None:
     assert _run(env, rb).outcome is RunOutcome.FAILED
     record = _record(env, rb, Stage("child", Reversibility.IRREVERSIBLE))
     env.ledger.reopen(record, fencing_token=record.fencing_token,
-                      reason="fixed the input")
+                      reason="fixed the parameter")
     azure.status = lambda job, reads: "Completed"
     assert _run(env, rb).outcome is RunOutcome.SUCCEEDED
     assert len(azure.jobs) == 2
@@ -412,13 +412,13 @@ def test_the_sample_starts_both_children(monkeypatch: pytest.MonkeyPatch) -> Non
     for stage in sample.definition:
         sample.handler(stage)._send = azure.send  # type: ignore[attr-defined]
     first = _waiting_runner(env).run(sample, run_id="1", resource_id=RESOURCE,
-                                     started_by="pipeline", inputs={"message": "hi"})
+                                     started_by="pipeline", parameters={"message": "hi"})
     assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL
     assert first.stage == "ps51-child"
     env.approvals.record(sample.definition, "1",
                          Approval("ps51-child", approved_by="alice", reference="CHG-1"))
     second = _waiting_runner(env).run(sample, run_id="1", resource_id=RESOURCE,
-                                      started_by="pipeline", inputs={"message": "hi"})
+                                      started_by="pipeline", parameters={"message": "hi"})
     assert second.outcome is RunOutcome.SUCCEEDED, second.message
     names = sorted(job["body"]["properties"]["runbook"]["name"]
                    for job in azure.jobs.values())

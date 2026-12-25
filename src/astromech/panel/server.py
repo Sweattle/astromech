@@ -70,7 +70,7 @@ class _Handler(LocalPageHandler):
             elif address.path == "/picture":  # only ever the page a run left
                 self._answer(board.pictures.ready)
             elif address.path == "/files":
-                name = asked.get("input", [""])[0]
+                name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
             elif address.path == "/shown":
                 typed = asked.get("typed", [""])[0]
@@ -107,7 +107,7 @@ class _Handler(LocalPageHandler):
     def _press(self, path: str, body: dict[str, Any]) -> Callable[[], object] | None:
         board = self.server.board
         run_id, stage = body.get("run_id"), body.get("stage")
-        inputs, resource = body.get("inputs"), body.get("resource")
+        parameters, resource = body.get("parameters"), body.get("resource")
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
@@ -116,9 +116,9 @@ class _Handler(LocalPageHandler):
                 return lambda: board.choose(page, at)
             if path == "/environment" and isinstance(name, str):
                 return lambda: board.use(page, name)
-            if (path == "/start" and isinstance(resource, str) and isinstance(inputs, dict)
-                    and all(isinstance(value, str) for value in inputs.values())):
-                return lambda: board.start(page, inputs, resource)
+            if (path == "/start" and isinstance(resource, str) and isinstance(parameters, dict)
+                    and all(isinstance(value, str) for value in parameters.values())):
+                return lambda: board.start(page, parameters, resource)
         elif isinstance(run_id, str):
             # Asked for at the press: with no runbook showing, it says so.
             if path == "/carry-on":

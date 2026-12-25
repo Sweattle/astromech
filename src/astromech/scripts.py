@@ -53,11 +53,11 @@ What the Runner and the stage do between them:
   ``ASTROMECH_AZ_BLOCK_TENANTS``) is refused, and so is a tenant missing from
   ``ASTROMECH_AZ_ALLOW_TENANTS`` when that is set. A refusal means nothing ran,
   so the stage fails as "safe to re-run".
-* **Inputs.** The script gets the run's inputs as environment variables
-  ``ASTROMECH_INPUT_<NAME>`` (upper case, anything not a letter or digit becomes
+* **Parameters.** The script gets the run's parameters as environment variables
+  ``ASTROMECH_PARAMETER_<NAME>`` (upper case, anything not a letter or digit becomes
   ``_``), plus ``ASTROMECH_RUNBOOK_ID``, ``ASTROMECH_RUN_ID``, ``ASTROMECH_STAGE``,
   ``ASTROMECH_RESOURCE_ID`` and ``ASTROMECH_FENCING_TOKEN``. Arguments are a
-  fixed list given in the runbook. Nothing goes through a shell, so no input can
+  fixed list given in the runbook. Nothing goes through a shell, so no parameter can
   be read as a command.
 * **Tokens withheld.** The script inherits the worker's environment, except
   the pipeline's sign-in tokens and Astromech's own storage key
@@ -192,7 +192,7 @@ class ScriptStage:
         busy_check: A script that prints ``busy`` or ``idle`` as its last line:
             whether the resource is in the middle of a change. Read-only.
         want: The state `check` should print once the stage is done: a string,
-            or a function of the stage context such as `from_input("value")`.
+            or a function of the stage context such as `from_parameter("value")`.
         timeout: Seconds before the script is stopped; None for no limit.
         heartbeat: Seconds of silence before a "still running" line is
             written; None for none.
@@ -431,8 +431,8 @@ class ScriptStage:
             "ASTROMECH_RESOURCE_ID": ctx.resource_id,
             "ASTROMECH_FENCING_TOKEN": str(ctx.fencing_token),
         })
-        for name, value in ctx.inputs.items():
-            env[input_variable(name)] = value
+        for name, value in ctx.parameters.items():
+            env[parameter_variable(name)] = value
         if self.shell == "python":
             env.setdefault("PYTHONIOENCODING", "utf-8")
             env["PYTHONUNBUFFERED"] = "1"
@@ -451,13 +451,13 @@ class ScriptStage:
 # --------------------------------------------------------------------------- #
 
 
-def from_input(name: str, default: str | None = None) -> Callable[[StageContext], str]:
-    """A `want` that is the run input `name` (or `default` if the run has none)."""
+def from_parameter(name: str, default: str | None = None) -> Callable[[StageContext], str]:
+    """A `want` that is the run parameter `name` (or `default` if the run has none)."""
 
     def want(ctx: StageContext) -> str:
-        value = ctx.inputs.get(name, default)
+        value = ctx.parameters.get(name, default)
         if value is None:
-            raise ScriptError(f"the run has no input {name!r}")
+            raise ScriptError(f"the run has no parameter {name!r}")
         return value
 
     return want
@@ -479,9 +479,9 @@ def inherited_environment(
     return kept, sorted(withheld)
 
 
-def input_variable(name: str) -> str:
-    """The environment variable a run input reaches a script as."""
-    return "ASTROMECH_INPUT_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+def parameter_variable(name: str) -> str:
+    """The environment variable a run parameter reaches a script as."""
+    return "ASTROMECH_PARAMETER_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
 
 
 def find_interpreter(shell: str) -> str:
@@ -648,7 +648,7 @@ __all__ = [
     "ScriptStage",
     "ScriptTimeout",
     "find_interpreter",
-    "from_input",
+    "from_parameter",
     "inherited_environment",
-    "input_variable",
+    "parameter_variable",
 ]

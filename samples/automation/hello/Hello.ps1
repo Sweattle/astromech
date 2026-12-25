@@ -110,7 +110,7 @@ $runbook = New-AstroRunbook -Name 'hello' -Version '1.0.0' -Stages @(
 
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
-# -Inputs are saved with the run and fixed for its whole life: a second job
+# -Parameters are saved with the run and fixed for its whole life: a second job
 # with the same run id and a different value is refused.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value; path = $Path } -StartedBy $StartedBy -Context $Context
+    -Parameters @{ value = $Value; path = $Path } -StartedBy $StartedBy -Context $Context

@@ -1,6 +1,6 @@
 """Say whether the account is in the middle of a change: prints busy or idle.
 
-Used as the failover stage's busy check. Inputs: `group`, `account`.
+Used as the failover stage's busy check. Parameters: `group`, `account`.
 
 Why it exists: `az cosmosdb failover-priority-change` can run for a long
 time. If the worker dies while az is waiting, the next run finds the failover
@@ -18,8 +18,9 @@ import shutil
 import subprocess
 import sys
 
-group = os.environ.get("ASTROMECH_INPUT_GROUP") or sys.exit("set the run input group=<...>")
-account = os.environ.get("ASTROMECH_INPUT_ACCOUNT") or sys.exit("set the run input account=<...>")
+group = os.environ.get("ASTROMECH_PARAMETER_GROUP") or sys.exit("set the run parameter group=<...>")
+account = (os.environ.get("ASTROMECH_PARAMETER_ACCOUNT")
+           or sys.exit("set the run parameter account=<...>"))
 az = shutil.which("az") or sys.exit("az is not on PATH")
 # Read-only: ask Azure for the account.
 shown = subprocess.run([az, "cosmosdb", "show", "--resource-group", group, "--name", account,

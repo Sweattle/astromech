@@ -114,7 +114,7 @@ Describe 'A gated run against Azurite' -Skip:(-not $script:AzuriteUp) {
         $ctx = New-AzuriteContext -AuditStore $store
         $world = @{ tag = 'old'; acts = 0 }
         $book = New-GatedRunbook $world
-        $run = { Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/demo' -Inputs @{ value = 'new' } -StartedBy 'pipeline 42' -PassThru }
+        $run = { Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/demo' -Parameters @{ value = 'new' } -StartedBy 'pipeline 42' -PassThru }
 
         (& $run).outcome | Should -Be 'waiting-for-approval'
         [void](Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run/7' -StageId 'apply' -By 'alice' -Evidence 'https://example/approval/1')
@@ -187,7 +187,7 @@ Describe 'Shared storage layout with the Python CLI, against Azurite' -Skip:(-no
         $world = @{ tag = 'old'; acts = 0 }
         $book = New-GatedRunbook $world
         [void](Approve-AstroStage -Context $ctx -RunbookId 'deploy' -RunId 'run/7' -StageId 'apply' -By 'alice' -Evidence 'ev')
-        (Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/demo' -Inputs @{ value = 'new' } -PassThru).outcome | Should -Be 'succeeded'
+        (Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run/7' -ResourceId '/subs/1/rg/demo' -Parameters @{ value = 'new' } -PassThru).outcome | Should -Be 'succeeded'
 
         $code = @'
 import sys
@@ -209,7 +209,7 @@ token, expires = AzureTableLockStore(backend).read("/subs/1/rg/demo")
 sink = AppendBlobAuditSink(AzureAppendBlobBackend(
     ContainerClient.from_connection_string(conn, container_name=container)), require_immutable=False)
 report = verify_chain(sink.read_run("deploy", "run/7"), runbook_id="deploy", run_id="run/7")
-print(run.state.value, run.resource_id, dict(run.inputs), run.started_by, run.fencing_token)
+print(run.state.value, run.resource_id, dict(run.parameters), run.started_by, run.fencing_token)
 print(led.state.value, led.stage == stage, led.post_condition, led.expected_post_condition)
 print(approvals[0].stage_id, approvals[0].approved_by, approvals[0].reference)
 print(token, expires.tzinfo is not None)
@@ -248,7 +248,7 @@ clock = Clock()
 backend = AzureDataTablesBackend(TableClient.from_connection_string(conn, table_name=state))
 lease = FencedLock(AzureTableLockStore(backend), clock).acquire("/res/py", timedelta(minutes=5))
 RunLog(AzureTableRunStore(backend), clock).open(
-    runbook_id="pybook", run_id="run/9", resource_id="/res/py", inputs={"a": "b"},
+    runbook_id="pybook", run_id="run/9", resource_id="/res/py", parameters={"a": "b"},
     started_by="python", runbook_version="a" * 64, runbook_label="1.0", runbook_sources={})
 stage = Stage("apply", Reversibility.IRREVERSIBLE, True)
 ledger = OperationLedger(AzureTableLedgerStore(backend), clock)
@@ -273,7 +273,7 @@ for action in ("run-started", "stage-completed"):
 
         $status = Get-AstroRunStatus -Context $ctx -RunbookId 'pybook' -RunId 'run/9'
         $status.State | Should -Be 'running'
-        $status.Inputs['a'] | Should -Be 'b'
+        $status.Parameters['a'] | Should -Be 'b'
         $status.RunbookLabel | Should -Be '1.0'
         $status.Busy | Should -BeTrue                      # Python still holds the lease
         $status.Stages[0].State | Should -Be 'completed'

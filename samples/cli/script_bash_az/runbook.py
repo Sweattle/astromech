@@ -5,7 +5,7 @@ It sets an ``astromech`` tag on a resource group you name. Needs `bash` and
 login does that). The resource group must already exist:
 
     astromech run --runbook samples.cli.script_bash_az:runbook --run-id az-1 \
-        --resource my-group --input group=my-group --input value=on
+        --resource my-group --parameter group=my-group --parameter value=on
 
 `show` only reads. `tag` is gated, so the first run stops there (exit 2) until
 `astromech approve --stage tag` records an approval. A tag can be put back, so
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from astromech.models import Reversibility, Stage
 from astromech.runner import Runbook
-from astromech.scripts import ScriptStage, from_input
+from astromech.scripts import ScriptStage, from_parameter
 
 
 # needs_az=True on every stage: before each script (and its check) runs,
@@ -28,6 +28,6 @@ runbook = Runbook("script-bash-az", [
      ScriptStage("scripts/show_group.sh", shell="bash", needs_az=True)),
     (Stage("tag", Reversibility.REVERSIBLE, gated=True),
      ScriptStage("scripts/set_tag.sh", shell="bash", needs_az=True,
-                 check="scripts/get_tag.sh", want=from_input("value", "on"),
+                 check="scripts/get_tag.sh", want=from_parameter("value", "on"),
                  timeout=600)),
 ])

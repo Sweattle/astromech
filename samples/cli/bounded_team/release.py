@@ -2,10 +2,10 @@
 
     astromech run --store sqlite --runbook samples.cli.bounded_team.release:runbook \\
         --run-id release-1 --resource astromech \\
-        --input work=<the agents' copy> --input state=<the state folder> \\
-        --input contract=<the locked contract> --input fingerprint=<its fingerprint> \\
-        --input build=<the Build run's .build.json file> \\
-        --input python=<a Python with the test tools, outside the agents' copy>
+        --parameter work=<the agents' copy> --parameter state=<the state folder> \\
+        --parameter contract=<the locked contract> --parameter fingerprint=<its fingerprint> \\
+        --parameter build=<the Build run's .build.json file> \\
+        --parameter python=<a Python with the test tools, outside the agents' copy>
 
 It stops for you to read <run id>.pr.md, which is exactly what will be made
 public. Approve it, run the same command again, and the pull request is opened:

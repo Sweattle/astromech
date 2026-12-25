@@ -2,7 +2,7 @@
 # Make the run's `region` the account's write region.
 # Puts `region` first in the failover priorities and keeps the other regions in
 # their current order. az waits for the failover to finish.
-# Inputs: group, account, region.
+# Parameters: group, account, region.
 #
 # Run by the `failover` stage of samples/cli/cosmos_failover_bash_az/runbook.py, only
 # after the run has been approved. Before it runs, the Runner runs
@@ -15,16 +15,16 @@
 
 # Stop on any failed command, so a failed az call fails the stage with its code.
 set -euo pipefail
-# Run inputs arrive as ASTROMECH_INPUT_<NAME> environment variables.
-: "${ASTROMECH_INPUT_GROUP:?set the run input group=<resource group name>}"
-: "${ASTROMECH_INPUT_ACCOUNT:?set the run input account=<Cosmos DB account name>}"
-: "${ASTROMECH_INPUT_REGION:?set the run input region=<region to write in>}"
+# Run parameters arrive as ASTROMECH_PARAMETER_<NAME> environment variables.
+: "${ASTROMECH_PARAMETER_GROUP:?set the run parameter group=<resource group name>}"
+: "${ASTROMECH_PARAMETER_ACCOUNT:?set the run parameter account=<Cosmos DB account name>}"
+: "${ASTROMECH_PARAMETER_REGION:?set the run parameter region=<region to write in>}"
 # "West US" and "westus" are the same region.
 norm() { local s="${1//[$' \r']/}"; echo "${s,,}"; }
-account="$ASTROMECH_INPUT_ACCOUNT"
+account="$ASTROMECH_PARAMETER_ACCOUNT"
 # Passed to each az call below so the account is named once.
-where=(--resource-group "$ASTROMECH_INPUT_GROUP" --name "$account")
-target=$(norm "$ASTROMECH_INPUT_REGION")
+where=(--resource-group "$ASTROMECH_PARAMETER_GROUP" --name "$account")
+target=$(norm "$ASTROMECH_PARAMETER_REGION")
 
 # Read the regions now, not from the preflight: the run may have waited a long
 # time for approval, and the regions may have changed since. Split them into

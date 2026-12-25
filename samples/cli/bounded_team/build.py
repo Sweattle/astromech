@@ -2,9 +2,9 @@
 
     astromech run --store sqlite --runbook samples.cli.bounded_team.build:runbook \\
         --run-id build-1 --resource astromech \\
-        --input work=<the agents' copy> --input state=<the state folder> \\
-        --input contract=<the locked contract> --input fingerprint=<its fingerprint> \\
-        --input python=<a Python with the test tools, outside the agents' copy>
+        --parameter work=<the agents' copy> --parameter state=<the state folder> \\
+        --parameter contract=<the locked contract> --parameter fingerprint=<its fingerprint> \\
+        --parameter python=<a Python with the test tools, outside the agents' copy>
 
 Copy the fingerprint from the contract you read, not from the log. Then a
 contract that was changed while it waited for you is caught here.

@@ -32,7 +32,7 @@ $runbook = New-AstroRunbook -Name 'tag-group' -Stages @(
 )
 
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+    -Parameters @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
 ```
 
 The author writes only the stages. A full, commented copy is in [Tag-ResourceGroup.ps1](../samples/automation/tag-resource-group/Tag-ResourceGroup.ps1).
@@ -58,7 +58,7 @@ New-AstroRunbookStage -Id 'rotate' -Gated -Irreversible -Runbook 'Rotate-Key-Py'
 # A Python script on the Hybrid Worker this job runs on.
 New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
     -Script 'scripts/set_key.py' -Arguments 'setting' `
-    -Check 'scripts/get_key.py' -Want { $args[0].Inputs['value'] }
+    -Check 'scripts/get_key.py' -Want { $args[0].Parameters['value'] }
 ```
 
 **How a child runbook stage resumes.** It names the child job (a GUID) and saves the name in the ledger before it creates the job. While the job runs, Astromech reads its status. At the stage's `-MaxMinutes` this job ends `paused` and the child keeps running; the next job with the same run id waits for the same child job. A child is never started twice for the same attempt.

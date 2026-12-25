@@ -22,7 +22,7 @@ that runs inside Azure Automation. They are the same runbooks as the
 | --- | --- | --- |
 | Language | Python runbook; stages in Python, PowerShell, C# or Bash | One PowerShell 7 file. A cloud sandbox has no `python`, `dotnet`, `bash` or `az` |
 | Talking to Azure | The Azure CLI (`az`), signed in as a person | Az cmdlets, signed in as the Automation managed identity |
-| Inputs | `--input name=value` | Runbook parameters |
+| Parameters | `--parameter name=value` | Runbook parameters |
 | Approving | `astromech approve` | `Approve-AstroStage`, under a separate approver identity |
 | A long wait | One stage waits up to an hour | Split into a quick "start" stage and a read-only "wait" stage, because a cloud job is stopped at 3 hours |
 | Script files | Beside the runbook | Only on a Hybrid Worker. A cloud job gets the runbook file and nothing else |

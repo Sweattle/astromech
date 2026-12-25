@@ -128,7 +128,7 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #windows i:nth-child(5) { clip-path: inset(80.82% 32.95% 10.99% 55.91%); animation-delay: -.3s !important; }
 @keyframes along { 0% { opacity: .12; } 8%, 24% { opacity: 1; } 60%, 100% { opacity: .12; } }
 
-/* In the middle: the inputs, or what needs your OK */
+/* In the middle: the parameters, or what needs your OK */
 #circuit { display: flex; flex-direction: column; gap: 14px; min-height: 100%; padding: 14px; border: 2px solid #d9d3c0; }
 #outcome-title, #needs-you-title { font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
 #why, #command { max-height: 9em; overflow-y: auto; }  /* a long one can't shrink the whole panel */

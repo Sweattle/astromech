@@ -376,7 +376,7 @@ def test_pin_and_repin_round_trip_on_azurite(table_client: TableClient) -> None:
     backend = _backend(table_client)
     runs = RunLog(AzureTableRunStore(backend), clock)
     opened = runs.open(
-        runbook_id="deploy", run_id="run/7?x#y", resource_id="/r", inputs={},
+        runbook_id="deploy", run_id="run/7?x#y", resource_id="/r", parameters={},
         started_by="p", runbook_version="a" * 64, runbook_label="1.0",
         runbook_sources={"pkg/book.py": "1" * 16, "(declaration)": "2" * 16},
     )
