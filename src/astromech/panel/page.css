@@ -109,6 +109,7 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #usage-bars, .bar { background: url(parts/graph-frame.webp) center / 100% 100%; }
 #usage-bars { display: grid; grid-template-columns: repeat(var(--columns, 4), 1fr); grid-area: 2 / 2; padding: 6px; }
 #usage-bars div { display: grid; gap: 3px; padding: 6px 13px; }
+#usage-bars.wave div { padding-inline: 2px; }
 #usage-bars i, .bar i { background: url(parts/graph-off.webp) center / 100% 100%; }
 #usage-bars .green, .bar .green { background-image: url(parts/graph-green.webp); box-shadow: 0 0 6px #2fb34480; }
 #usage-bars .yellow, .bar .yellow { background-image: url(parts/graph-yellow.webp); box-shadow: 0 0 6px #e8c21a80; }

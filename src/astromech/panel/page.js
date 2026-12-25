@@ -351,10 +351,19 @@ const LIGHTS = 16;  // in each agent's bar
 function showUsage() {
   const { usage } = now;
   $("usage").hidden = !usage && !about.droids;
-  const all = usage?.agents.reduce((sum, agent) => sum + agent.tokens, 0) ?? 0;
-  const agents = all ? usage.agents : Array.from({ length: 4 }, () => ({ name: "", tokens: 0 }));
-  const colour = lightColour(usage?.limit ?? 0);
-  $("usage-name").textContent = usage?.last ? "Last job's tokens" : "Who used the tokens";
+  // Between jobs there are no numbers, and the last job's would look like this one's.
+  const agents = usage && !usage.last ? usage.agents : [];
+  const all = agents.reduce((sum, agent) => sum + agent.tokens, 0);
+  const waving = $("usage-bars").classList.contains("wave");
+  $("usage-bars").classList.toggle("wave", !all);
+  if (!all) {
+    $("usage-who").replaceChildren();
+    $("usage-says").replaceChildren(...(now.state === "running"
+      ? [element("span", "The numbers come when an agent finishes", "none")] : []));
+    if (!waving) startWave();
+    return;
+  }
+  const colour = lightColour(usage.limit ?? 0);
   for (const id of ["usage-bars", "usage-who"]) $(id).style.setProperty("--columns", Math.max(4, agents.length));
   $("usage-bars").replaceChildren(...agents.map(({ tokens }) => {
     const column = document.createElement("div");
@@ -362,21 +371,45 @@ function showUsage() {
     for (let light = LIGHTS; light > 0; light--) column.append(element("i", "", light > lit ? "" : colour));
     return column;
   }));
-  $("usage-who").replaceChildren(...(all ? agents : []).map(({ name, tokens }) => {
+  $("usage-who").replaceChildren(...agents.map(({ name, tokens }) => {
     const who = element("span", name);
     who.title = `${tokens.toLocaleString()} new tokens`;
     who.append(element("b", `${Math.round((tokens / all) * 100)}%`));
     return who;
   }));
-  const says = [];
-  if (all) says.push([usage.limit, " of round limit", colour], [usage.cached, " from cache", ""]);
+  const says = [[usage.limit, " of round limit", colour], [usage.cached, " from cache", ""]];
   $("usage-says").replaceChildren(...says.map(([much, what, name]) => {
     const one = element("span", what);
     one.prepend(element("b", much === null ? "–" : `${much}%`, much === null ? "" : name));
     return one;
   }));
-  if (!all) $("usage-says").append(element("span", "Nothing used yet", "none"));
 }
+
+// With no numbers to show, the bars roll like a wave.
+const WAVE_BARS = 14;
+function startWave() {
+  $("usage-bars").style.setProperty("--columns", WAVE_BARS);
+  $("usage-bars").replaceChildren(...Array.from({ length: WAVE_BARS }, () => {
+    const column = document.createElement("div");
+    column.append(...Array.from({ length: LIGHTS }, () => element("i", "")));
+    return column;
+  }));
+  drawWave();
+}
+function drawWave() {
+  const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : performance.now() / 1000;
+  [...$("usage-bars").children].forEach((column, at) => {
+    const height = 0.52 + 0.3 * Math.sin(at * 0.55 - time * 1.6) + 0.16 * Math.sin(at * 0.9 + time * 0.9);
+    [...column.children].forEach((light, down) => {
+      const up = LIGHTS - down;
+      const colour = up > height * LIGHTS ? "" : up > 12 ? "red" : up > 8 ? "yellow" : "green";
+      if (light.className !== colour) light.className = colour;
+    });
+  });
+}
+setInterval(() => {
+  if (!document.hidden && $("usage-bars").classList.contains("wave")) drawWave();
+}, 80);
 
 const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" : "green";
 

@@ -690,6 +690,7 @@ it with `--run-id`; the id is on the left, under what the run is doing.
 count.
 
 **Who used the tokens** shows for a runbook with AI agents, such as the build team.
+Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
 Each bar is one agent's share of the tokens this job has used, leaving out what came
 from the cache. The colour is the same on every bar: green, then yellow once the
 round has used more than 70% of what it may, and red over 90%. At 100% Build stops
