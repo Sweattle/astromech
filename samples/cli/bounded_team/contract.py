@@ -238,10 +238,15 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
                 f"{member['minutes']:g} minutes and ${member['dollars']:g} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
               "", "## Limits", "",
-              f"- Attempts at the job: {contract['limits']['attempts']}",
+              "- A bug a reviewer finds goes straight back to the Coder. Build stops to ask "
+              f"you if the same problem comes back {contract['limits']['strikes']} times, once "
+              f"it has spent ${contract['limits']['dollars']:g} at list price, or after "
+              f"{contract['limits']['rounds']} rounds",
               f"- Unusable answers asked for again: {contract['limits']['retries']}",
-              f"- At the very most: {contract['limits']['most_minutes'] / 60:.1f} hours "
+              f"- At the very most, without asking you: {contract['limits']['most_minutes'] / 60:.1f} hours "
               f"and ${contract['limits']['most_dollars']:g} at list price",
+              f"- If you then say yes to {contract['limits']['more_rounds']} more rounds: up to "
+              f"${contract['limits']['more_dollars']:g} more",
               "", "## Pull request", "",
               f"- In {literal(contract['publish']['repo'])}, from branch "
               f"{contract['publish']['branch']} into {literal(contract['publish']['into'])}",

@@ -118,6 +118,7 @@ from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
 from .operations import PreIssuanceFailure
 from .runner import (
+    AsksIfNeeded,
     ParameterError,
     RunOutcome,
     RunResult,
@@ -788,6 +789,8 @@ def _stage_rows(
             "reversibility": stage.reversibility.value,
             "gated": stage.gated,
         }
+        if stage.gated and isinstance(runbook.handler(stage), AsksIfNeeded):
+            row["asks_if_needed"] = True
         if run is not None and svc is not None:
             record = svc.ledger.lookup(run.runbook_id, run.run_id, stage, run.resource_id)
             row["state"] = record.state.value if record else "not-started"
@@ -840,7 +843,7 @@ def _print_stages(out: Output, rows: Sequence[Mapping[str, Any]]) -> None:
     for number, row in enumerate(rows, start=1):
         flags = [str(row["reversibility"])]
         if row["gated"]:
-            flags.append("needs approval")
+            flags.append("may need approval" if row.get("asks_if_needed") else "needs approval")
         line = f"  {number}. {row['id']} ({', '.join(flags)})"
         if "state" in row:
             line += f": {_stage_glyph(row)}"
@@ -956,7 +959,7 @@ def cmd_plan(
         }
         out.line(f"Runbook {runbook.runbook_id}: {len(rows)} stage(s), in order:")
     _print_stages(out, rows)
-    gated = [r["id"] for r in rows if r["gated"]]
+    gated = [r["id"] for r in rows if r["gated"] and not r.get("asks_if_needed")]
     if gated and run is None:
         out.line(f"A run stops before {', '.join(gated)} until it is approved.")
     if runbook.declares_parameters:

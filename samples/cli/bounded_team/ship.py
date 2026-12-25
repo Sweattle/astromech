@@ -305,10 +305,10 @@ def _as_written(release: Release) -> str:
 def _reviews(built: Record) -> str:
     """Every verdict from Build, the rejections too."""
     return "\n".join(
-        f"Attempt {number}, {v.by}: {'PASS' if v.passed else 'REJECT'}"
+        f"Round {attempt.round}, {v.by}: {'PASS' if v.passed else 'REJECT'}"
         + "".join(f"\n  Finding: {text}" for text in v.findings)
         + "".join(f"\n  Note: {text}" for text in v.notes)
-        for number, attempt in enumerate(built.attempts, start=1) for v in attempt.verdicts)
+        for attempt in built.attempts for v in attempt.verdicts)
 
 
 def _pull_request(release: Release) -> str:

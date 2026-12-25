@@ -13,9 +13,9 @@ from typing import Any
 from .contract import write_whole
 from .runlog import Speaker
 
-# Who must pass an attempt before it is accepted, in this order. Astromech's
-# part is the file list and the tests.
-JUDGES = (Speaker.ASTROMECH, Speaker.ENFORCER, Speaker.CODE_REVIEWER)
+# Who must pass the same code before it is accepted, in this order. Astromech's
+# part is the file list.
+JUDGES = (Speaker.ASTROMECH, Speaker.CODE_REVIEWER, Speaker.ENFORCER)
 
 
 @dataclass(frozen=True)
@@ -27,14 +27,16 @@ class Verdict:
     tree: str
     findings: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()  # worth saying, but no reason to reject
+    again: bool = False  # a problem that was already found is still there, or back
 
 
 @dataclass
 class Attempt:
-    """One Coder's go at the job."""
+    """One round: a Coder's go at the job, and what the judges said."""
 
     tree: str
     verdicts: list[Verdict] = field(default_factory=list)
+    round: int = 1  # rounds can be passed over, so this isn't its place in the list
 
     @property
     def rejection(self) -> Verdict | None:
@@ -56,6 +58,7 @@ class RunRecord:
 
     contract: str  # the contract's fingerprint
     retries_used: int = 0  # over the whole job, not for each question
+    dollars: float = 0  # what the calls cost at list price, as far as they said
 
     def save(self, path: Path) -> None:
         write_whole(path, (json.dumps(asdict(self), indent=2) + "\n").encode("utf-8"))
@@ -66,6 +69,8 @@ class Record(RunRecord):
     """A Build run."""
 
     attempts: list[Attempt] = field(default_factory=list)
+    # What had been spent when the owner said yes to more rounds.
+    more_from: float | None = None
 
 
 @dataclass
@@ -86,9 +91,9 @@ def load_release(path: Path) -> ReleaseRecord:
 
 def load_record(path: Path) -> Record:
     data = json.loads(path.read_bytes())
-    return Record(data["contract"], data["retries_used"], [
+    return Record(data["contract"], data["retries_used"], data.get("dollars", 0), [
         Attempt(attempt["tree"], [
             Verdict(v["by"], v["passed"], v["tree"], tuple(v["findings"]),
-                    tuple(v["notes"]))
-            for v in attempt["verdicts"]])
-        for attempt in data["attempts"]])
+                    tuple(v["notes"]), v.get("again", False))
+            for v in attempt["verdicts"]], attempt.get("round", number))
+        for number, attempt in enumerate(data["attempts"], start=1)], data.get("more_from"))

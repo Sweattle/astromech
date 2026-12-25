@@ -225,11 +225,11 @@ function showStage(stage, run, small) {
   const waiting = state === "waiting";
   const item = element("li", "", state);
   const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : STAGES[state] ?? state);
-  const asks = stage.gated && !stage.approved_by && !waiting;
+  const asks = stage.gated && !stage.approved_by && !waiting && !stage.idle;
   // A small tile's own light says it hasn't started.
   if (small && state === "not-started" && !stage.idle) says.className = "unseen";
   item.append(element("b", stage.id), says);
-  if (asks) item.append(element("span", "Asks first"));
+  if (asks) item.append(element("span", stage.asks_if_needed ? "May ask" : "Asks first"));
   if (stage.approved_by) item.append(element("span", `Approved by ${stage.approved_by}`, small ? "unseen" : ""));
   return item;
 }
