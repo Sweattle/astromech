@@ -105,15 +105,20 @@ def run(
                 line(f"  {use['file']}, for {use['runbook'] or 'everything'}")
             return result
         if args.action == "set":
-            new = _pairs(args.pairs)
-            names = {name.strip() for name, _ in new}
-            kept = [pair for pair in group.variables.items() if pair[0] not in names]
+            stored_names = {name.casefold(): name for name in group.variables}
+            new = [(stored_names.get(name.strip().casefold(), name), value)
+                   for name, value in _pairs(args.pairs)]
+            names = {name.strip().casefold() for name, _ in new}
+            kept = [(name, value) for name, value in group.variables.items()
+                    if name.casefold() not in names]
             changed = library.save(number, group.name, [*kept, *new])
         elif args.action == "remove":
-            if args.variable not in group.variables:
+            target = args.variable.casefold()
+            kept = [(name, value) for name, value in group.variables.items()
+                    if name.casefold() != target]
+            if len(kept) == len(group.variables):
                 raise GroupError(f"{group.name} has no variable {args.variable}.")
-            changed = library.save(number, group.name, [
-                pair for pair in group.variables.items() if pair[0] != args.variable])
+            changed = library.save(number, group.name, kept)
         elif args.action == "rename":
             changed = library.save(number, args.new_name, list(group.variables.items()))
         elif args.action == "delete":
