@@ -1,4 +1,4 @@
-"""The team, the limits it works under, and what it may publish.
+"""The team and the limits it works under. Nothing here is about one project.
 
 These are the starting choices. They are copied into every contract, so the
 owner approves them with the job, and the later runbooks use the contract's
@@ -7,7 +7,7 @@ copy. Changing this file never changes a contract that already exists.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .agent import Role
@@ -34,14 +34,13 @@ ATTEMPTS = 3
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
 
-# How the work is tested: what to give Python, once for each check.
-CHECKS = (("-m", "pytest", "-q"), ("-m", "mypy"))
 # How long all the checks together may take, each time they are run.
 CHECK_MINUTES = 15.0
 
 
-def terms(run_id: str) -> dict[str, Any]:
-    """The part of a contract that is the same whatever the job is."""
+def terms(run_id: str, repo: str, branch: str, checks: Sequence[Sequence[str]]) -> dict[str, Any]:
+    """The part of a contract the Planner has no say in: the team and its limits,
+    and the project's repo, branch and checks."""
     minutes, dollars = _most_it_could_use()
     return {
         "team": [
@@ -49,11 +48,11 @@ def terms(run_id: str) -> dict[str, Any]:
              "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
             for role in TEAM
         ],
-        "checks": [list(check) for check in CHECKS],
+        "checks": [list(check) for check in checks],
         "limits": {"attempts": ATTEMPTS, "retries": RETRIES,
                    "check_minutes": CHECK_MINUTES,
                    "most_minutes": minutes, "most_dollars": dollars},
-        "publish": {"branch": f"bounded-team/{run_id}", "into": "main"},
+        "publish": {"repo": repo, "branch": f"bounded-team/{run_id}", "into": branch},
     }
 
 

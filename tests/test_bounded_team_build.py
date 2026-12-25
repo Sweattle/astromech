@@ -46,9 +46,8 @@ class BuildRun:
             "requirements": [{"id": 1, "must": "x is 2", "proof": "Run it"}],
             "files": [{"path": FILE, "new": False, "controls_checks": False}],
             "not_in_scope": [], "suggestions": ["Rename x to y"], "questions": [],
-            **terms("plan-1"), "checks": [[FILE]]}
-        self.parameters = {"work": str(self.work), "state": str(self.state),
-                           "python": sys.executable}
+            **terms("plan-1", str(folder / "original"), "main", [[sys.executable, FILE]])}
+        self.parameters = {"work": str(self.work), "state": str(self.state)}
         self.lock()
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.build:runbook",
@@ -367,7 +366,8 @@ def test_tests_that_hang_are_stopped(run: BuildRun) -> None:
     ("main moved", "main has moved"),
     ("ignored file", "files that Git ignores"),
     ("broken before", "the checks fail before any change"),
-    ("python inside", "python parameter is inside the work copy"),
+    ("tools inside", "tools folder is inside the work copy"),
+    ("other repo", "not of someone/else"),
 ])
 def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
     if spoil == "fingerprint":
@@ -378,10 +378,13 @@ def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
         (run.work / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
         (run.work / ".env").write_text("x", encoding="utf-8")
     elif spoil == "broken before":
-        run.contract["checks"] = [["-c", "raise SystemExit(3)"]]
+        run.contract["checks"] = [[sys.executable, "-c", "raise SystemExit(3)"]]
+        run.lock()
+    elif spoil == "other repo":
+        run.contract["publish"]["repo"] = "someone/else"
         run.lock()
     else:
-        run.parameters["python"] = str(run.work / "python.exe")
+        run.parameters["tools"] = str(run.work)
     assert run.run() == FAILED
     assert problem in run.printed
     assert run.claude.prompts == []

@@ -19,10 +19,12 @@ import re
 import textwrap
 from collections.abc import Iterable, Sequence
 
+from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from . import github
 from .candidate import difference, make_commit, push, tree_of
+from .checks import check_problems
 from .contract import write_whole
 from .job import Job, JobStage
 from .manager import (
@@ -31,7 +33,9 @@ from .manager import (
 )
 from .record import Record, ReleaseRecord, load_record, load_release
 from .runlog import Level, Speaker
-from .setupcheck import claude_problems, folder_problems, head_commit, on_server, path_parameter
+from .setupcheck import (
+    claude_problems, folder_problems, head_commit, on_server, path_parameter, repo_problems,
+)
 
 _MANAGER = Speaker.RELEASE_MANAGER
 
@@ -46,7 +50,8 @@ class Release(Job):
         self.path = self.state / f"{ctx.run_id}.release.json"
         self.text_path = self.state / f"{ctx.run_id}.pr.md"
         self.build_path = path_parameter(ctx.parameters, "build")
-        self.branch, self.into = (self.contract["publish"][name] for name in ("branch", "into"))
+        self.repo, self.branch, self.into = (
+            self.contract["publish"][name] for name in ("repo", "branch", "into"))
         if self.path.exists():
             self.record = load_release(self.path)
         else:
@@ -85,14 +90,13 @@ class Start(JobStage):
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
         problems = [*folder_problems(release.work, release.state),
+                    *repo_problems(release.work, release.repo),
+                    *check_problems(release.contract["checks"], release.tools, release.work),
                     *claude_problems(self._claude)]
-        for name, path in (("contract", release.contract_path), ("build", release.build_path),
-                           ("python", release.python)):
+        for name, path in (("contract", release.contract_path), ("build", release.build_path)):
             if path.is_relative_to(release.work):
                 problems.append(f"the {name} parameter is inside the work copy, where the "
                                 "agents could change it")
-        if not release.python.is_file():
-            problems.append(f"there is no Python at {release.python}: check the python parameter")
         if not github.signed_in(self._gh, release.work):
             problems.append("GitHub is signed out: run `gh auth login`")
         if problems:
@@ -200,15 +204,22 @@ class OpenPullRequest(JobStage):
     def __init__(self, gh: Sequence[str] = ("gh",)) -> None:
         self._gh = tuple(gh)
 
+    def for_approval(self, ctx: StageContext) -> str:
+        return _as_written(Release(ctx))
+
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
         record, work, branch = release.record, release.work, release.branch
-        text = release.text_path.read_bytes() if release.text_path.exists() else b""
-        if hashlib.sha256(text).hexdigest() != record.text:
-            release.stop(f"{release.text_path} has changed since it was written for you to "
-                         "read. Put it back, or start a new run")
+        try:
+            text = _as_written(release)
+        except PreIssuanceFailure as error:
+            release.stop(str(error))
         if tree_of(work, record.commit) != record.tree:
             release.give_up("the commit does not hold the code that was reviewed")
+
+        problems = repo_problems(work, release.repo)  # it was some time ago that Start looked
+        if problems:
+            release.stop("; ".join(problems))
 
         # Look first, so that running this again never opens a second one.
         found = github.find(self._gh, work, branch)
@@ -226,11 +237,20 @@ class OpenPullRequest(JobStage):
         if found:
             url = found[0].url
         else:
-            title, body = _split(text.decode("utf-8"))
+            title, body = _split(text)
             url = github.create(self._gh, work, branch=branch, into=release.into,
                                 title=title, body=body)
         release.say(f"The pull request is open: {url}. Merging it is up to you")
         ctx.record_output(StageOutput(digests=(record.commit,), text=url))
+
+
+def _as_written(release: Release) -> str:
+    """The pull request, if it is still what was written for the owner to read."""
+    text = release.text_path.read_bytes() if release.text_path.exists() else b""
+    if hashlib.sha256(text).hexdigest() != release.record.text:
+        raise PreIssuanceFailure(f"{release.text_path} has changed since it was written for you "
+                                 "to read. Put it back, or start a new run")
+    return text.decode("utf-8")
 
 
 def _reviews(built: Record) -> str:
@@ -260,7 +280,7 @@ def _pull_request(release: Release) -> str:
         _block(f"- {item['must']}" for item in contract["requirements"]), "",
         "## What was checked", "", _block(f"- {text}" for text in checked), "",
         "These passed on exactly this code:", "",
-        _block(f"python {' '.join(check)}" for check in contract["checks"]), "",
+        _block(' '.join(check) for check in contract["checks"]), "",
         "## What was not checked", "",
         _block([f"- {item['what']}" for item in record.result["not_checked"]] or ["Nothing"]), "",
         "## Notes", "", _block([f"- {note}" for note in record.result["notes"]] or ["None"]), "",

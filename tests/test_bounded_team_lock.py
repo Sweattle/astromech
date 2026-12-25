@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,9 @@ class PlanRun:
         self.job = folder / "job.txt"
         self.claude = PretendClaude(folder)
         self.printed = ""
-        self._parameters = {"work": make_work_copy(folder), "state": self.state, "job": self.job}
+        self._parameters = {"work": make_work_copy(folder), "state": self.state, "job": self.job,
+                            "repo": folder / "original", "branch": "main",
+                            "checks": f'"{sys.executable}" -m pytest'}
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
                         "--runbook", "samples.cli.bounded_team.plan:runbook",
                         "--run-id", "plan-1"]
@@ -45,6 +48,16 @@ class PlanRun:
         parameters = [part for name, value in self._parameters.items()
                       for part in ("--parameter", f"{name}={value}")]
         return self._main("run", "--resource", "demo", *parameters)
+
+    def for_approval(self) -> dict[str, str | None]:
+        """What the owner is shown before they say yes."""
+        shown: dict[str, str | None] = json.loads(
+            self._json("status"))["for_approval"]
+        return shown
+
+    def _json(self, command: str) -> str:
+        assert self._main(command, "--json") == WAITING
+        return self.printed
 
     def approve(self) -> int:
         return self._main("approve", "--stage", "lock-contract", "--by", "The Owner")
@@ -83,6 +96,24 @@ def test_nothing_is_locked_until_the_owner_approves(waiting: PlanRun) -> None:
     assert f"Approved and locked. Fingerprint: {fingerprint}" in (
         waiting.file("log").read_text(encoding="utf-8"))
     assert load_locked(waiting.file("locked.json"), fingerprint) == json.loads(data)
+
+
+def test_the_owner_is_shown_exactly_what_would_be_locked(waiting: PlanRun) -> None:
+    shown = waiting.for_approval()
+    data = waiting.file("contract.json").read_bytes()
+    assert shown["problem"] is None and shown["text"] is not None
+    for part in ("1. The bug is gone", hashlib.sha256(data).hexdigest(), "into main"):
+        assert part in shown["text"]
+    waiting.file("contract.json").write_bytes(data.replace(b"The bug is gone", b"Anything"))
+    shown = waiting.for_approval()
+    assert shown["text"] is None and "have changed since" in str(shown["problem"])
+
+
+def test_a_contract_from_before_they_named_their_repo_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "old.locked.json"
+    path.write_text('{"publish": {"branch": "a", "into": "main"}}', encoding="utf-8")
+    with pytest.raises(PreIssuanceFailure, match="run Plan again"):
+        load_locked(path, hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 @pytest.mark.parametrize("ending", ["contract.json", "contract.md"])

@@ -160,10 +160,14 @@ class Board:
         names = [book.name for book in self._set.books]
         # Which environment an earlier run was for isn't known, so it can't be used.
         earlier = not self._set.environments
-        return self._set.value(
-            self._set.books[self._at], template, self._environment,
-            lambda name: self._drivers[names.index(name)].last_finished(earlier=earlier),
-            self._groups())
+
+        def left(name: str, what: str) -> str | None:
+            driver = self._drivers[names.index(name)]
+            find = driver.last_finished if what == "run" else driver.last_fingerprint
+            return find(earlier=earlier)
+
+        return self._set.value(self._set.books[self._at], template, self._environment,
+                               left, self._groups())
 
     def _hidden(self) -> dict[str, Value]:
         """What the set decides, so it gets no box."""

@@ -25,12 +25,13 @@ from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     difference, ignored_files, put_back, tree_id, tree_of,
 )
+from .checks import check_problems
 from .job import Job, JobStage
 from .record import Attempt, Record, Verdict, load_record
 from .roles import ATTEMPTS
 from .runlog import Level, Speaker
 from .setupcheck import (
-    claude_problems, folder_problems, git_problems, head_commit, on_server,
+    claude_problems, folder_problems, git_problems, head_commit, on_server, repo_problems,
 )
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
@@ -108,19 +109,20 @@ class Start(JobStage):
 
     def act(self, ctx: StageContext) -> None:
         build = Build(ctx)
+        commit, publish = build.contract["commit"], build.contract["publish"]
+        branch = publish["into"]
         problems = [*folder_problems(build.work, build.state),
-                    *git_problems(build.work), *claude_problems(self._claude)]
-        commit = build.contract["commit"]
-        if head_commit(build.work) != commit or on_server(build.work, "main") != commit:
-            problems.append("main has moved since the contract was written: plan it again")
+                    *repo_problems(build.work, publish["repo"]),
+                    *git_problems(build.work, branch),
+                    *check_problems(build.contract["checks"], build.tools, build.work),
+                    *claude_problems(self._claude)]
+        if head_commit(build.work) != commit or on_server(build.work, branch) != commit:
+            problems.append(f"{branch} has moved since the contract was written: plan it again")
         if build.contract["limits"]["attempts"] != ATTEMPTS:
             problems.append(f"the contract does not allow exactly {ATTEMPTS} attempts")
-        for name, path in (("contract", build.contract_path), ("python", build.python)):
-            if path.is_relative_to(build.work):
-                problems.append(f"the {name} parameter is inside the work copy, where the "
-                                "agents could change it")
-        if not build.python.is_file():
-            problems.append(f"there is no Python at {build.python}: check the python parameter")
+        if build.contract_path.is_relative_to(build.work):
+            problems.append("the contract parameter is inside the work copy, where the "
+                            "agents could change it")
         if problems:
             build.stop("; ".join(problems))
         hidden = ignored_files(build.work)

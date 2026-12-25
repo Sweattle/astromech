@@ -11,7 +11,8 @@ from astromech.models import Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 from samples.cli.bounded_team import setupcheck
-from samples.cli.bounded_team.setupcheck import CheckSetup
+from samples.cli.bounded_team.checks import read_checks
+from samples.cli.bounded_team.setupcheck import CheckSetup, repo_problems
 from tests.bounded_team import commit, git, make_work_copy
 
 
@@ -30,12 +31,15 @@ def work(tmp_path: Path) -> Path:
 
 
 def _check(work: Path, state: Path, *, claude: tuple[str, ...] = SIGNED_IN,
-           run_id: str = "plan-1", outputs: list[StageOutput] | None = None) -> None:
+           run_id: str = "plan-1", outputs: list[StageOutput] | None = None,
+           changes: dict[str, str] | None = None) -> None:
     kept: list[StageOutput] = [] if outputs is None else outputs
     CheckSetup(claude).act(StageContext(
         runbook_id="bounded-team-plan", run_id=run_id, resource_id="demo",
-        stage=Stage("check-setup"), parameters={"work": str(work), "state": str(state),
-                                                 "job": str(state.parent / "job.txt")},
+        stage=Stage("check-setup"), parameters={
+            "work": str(work), "state": str(state), "job": str(state.parent / "job.txt"),
+            "repo": str(work.parent / "original"), "branch": "main",
+            "checks": f'"{sys.executable}" -m pytest', **(changes or {})},
         fencing_token=1, _guard=lambda: None, _record=kept.append))
 
 
@@ -58,6 +62,63 @@ def test_a_work_copy_that_is_not_at_main_is_refused(work: Path, tmp_path: Path) 
     commit(work, "something else")
     with pytest.raises(PreIssuanceFailure, match="not at the latest main"):
         _check(work, tmp_path / "state")
+
+
+def test_a_clean_work_copy_is_brought_up_to_date(work: Path, tmp_path: Path) -> None:
+    commit(tmp_path / "original", "something new")
+    _check(work, tmp_path / "state")
+    assert git(work, "rev-parse", "HEAD") == git(tmp_path / "original", "rev-parse", "main")
+
+
+def test_a_work_copy_with_changes_is_left_where_it_is(work: Path, tmp_path: Path) -> None:
+    before = git(work, "rev-parse", "HEAD")
+    commit(tmp_path / "original", "something new")
+    (work / "leftover.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(PreIssuanceFailure, match="changes that aren't committed"):
+        _check(work, tmp_path / "state")
+    assert git(work, "rev-parse", "HEAD") == before
+
+
+def test_the_team_works_from_the_branch_it_is_given(work: Path, tmp_path: Path) -> None:
+    git(tmp_path / "original", "switch", "-q", "-c", "next")
+    commit(tmp_path / "original", "only on next")
+    _check(work, tmp_path / "state", changes={"branch": "next"})
+    assert git(work, "rev-parse", "HEAD") == git(tmp_path / "original", "rev-parse", "next")
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"repo": "someone/else"}, "not of someone/else"),
+    ({"repo": " "}, "--parameter repo="),
+    ({"branch": "gone"}, "could not get the latest gone"),
+    ({"checks": " ; "}, "--parameter checks="),
+    ({"checks": 'python "never ends'}, "quote that never ends"),
+    ({"checks": "no-such-command-here -q"}, "no program called no-such-command-here"),
+])
+def test_what_the_project_gives_is_checked(
+    work: Path, tmp_path: Path, changes: dict[str, str], message: str,
+) -> None:
+    with pytest.raises(PreIssuanceFailure, match=message):
+        _check(work, tmp_path / "state", changes=changes)
+
+
+@pytest.mark.parametrize(("origin", "repo", "same"), [
+    ("https://github.com/Me/tool.git", "me/tool", True),
+    ("git@github.com:me/tool.git", "me/tool", True),
+    ("https://github.com/me/tool", "https://github.com/me/tool.git", True),
+    ("https://github.com/me/tool.git", "me/other", False),
+    ("https://github.com/notme/tool.git", "me/tool", False),
+])
+def test_the_work_copy_must_be_of_that_repo(
+    work: Path, origin: str, repo: str, same: bool,
+) -> None:
+    git(work, "remote", "set-url", "origin", origin)
+    assert (repo_problems(work, repo) == []) is same
+
+
+def test_checks_are_split_into_commands() -> None:
+    assert read_checks('python -m pytest -q; npm test\n"C:\\My Tools\\lint.exe" --all #1;') == [
+        ["python", "-m", "pytest", "-q"], ["npm", "test"],
+        ["C:\\My Tools\\lint.exe", "--all", "#1"]]
 
 
 def test_a_work_copy_without_its_own_identity_is_refused(

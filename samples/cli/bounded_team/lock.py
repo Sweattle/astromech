@@ -35,21 +35,33 @@ class LockContract:
 
     def act(self, ctx: StageContext) -> None:
         log = open_log(ctx)
-        data = _read(_file(ctx, "contract.json"))
-        fingerprint = hashlib.sha256(data).hexdigest()
-
-        # The owner read the .md file, and the team will work from the .json
-        # one. Make sure they still say the same thing.
-        if not data or _read(_file(ctx, "contract.md")) != _readable(data, fingerprint):
-            problem = ("the contract files have changed since the Planner wrote them. Put "
-                       "them back, or change the job file and start a new run")
-            log.write(Speaker.ASTROMECH, problem, Level.ERROR)
-            raise PreIssuanceFailure(problem)
+        try:
+            data, fingerprint = _unchanged(ctx)
+        except PreIssuanceFailure as error:
+            log.write(Speaker.ASTROMECH, str(error), Level.ERROR)
+            raise
 
         ctx.ensure_lease()  # still our run? Then it is safe to write.
         write_whole(_file(ctx, "locked.json"), data)
         log.write(Speaker.ASTROMECH, f"Approved and locked. Fingerprint: {fingerprint}")
         ctx.record_output(StageOutput(digests=(fingerprint,), text="contract locked"))
+
+
+    def for_approval(self, ctx: StageContext) -> str:
+        data, fingerprint = _unchanged(ctx)
+        return as_markdown(json.loads(data), fingerprint, plain=True)
+
+
+def _unchanged(ctx: StageContext) -> tuple[bytes, str]:
+    """The contract and its fingerprint. The owner may read the .md file, and the
+    team will work from the .json one, so they must still say the same thing."""
+    data = _read(_file(ctx, "contract.json"))
+    fingerprint = hashlib.sha256(data).hexdigest()
+    if not data or _read(_file(ctx, "contract.md")) != _readable(data, fingerprint):
+        raise PreIssuanceFailure(
+            "the contract files have changed since the Planner wrote them. Put "
+            "them back, or change the job file and start a new run")
+    return data, fingerprint
 
 
 def load_locked(path: Path, fingerprint: str) -> dict[str, Any]:
@@ -60,6 +72,9 @@ def load_locked(path: Path, fingerprint: str) -> dict[str, Any]:
     if hashlib.sha256(data).hexdigest() != fingerprint.strip().lower():
         raise PreIssuanceFailure(f"{path} is not the contract with that fingerprint")
     contract: dict[str, Any] = json.loads(data)
+    if "repo" not in contract["publish"]:
+        raise PreIssuanceFailure(
+            "this contract is from before contracts named their repo: run Plan again")
     return contract
 
 
