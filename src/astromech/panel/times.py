@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..audit import StoredAuditRecord
-from ..runner import _LATE
+from ..runner import _LATE, NOTHING_TO_DO
 
 PAST_RUNS = 3  # how many earlier runs a stage is compared with
 LOOK_BACK = 10  # how many runs to look through for them
@@ -56,8 +56,9 @@ def read_times(trail: Sequence[StoredAuditRecord], *, going: bool) -> Times:
                 continue  # the same stage goes on
             if action == "stage-still-running":
                 waited.add(str(stage))
-            late = _LATE in str(row.payload.get("after_state"))
-            if action == "stage-completed" and stage not in waited and not late:
+            after = str(row.payload.get("after_state"))
+            told = _LATE not in after and not after.endswith(NOTHING_TO_DO)
+            if action == "stage-completed" and stage not in waited and told:
                 times.stages[str(stage)] = (at - stage_began).total_seconds()
             stage_began = at
     if started is not None:

@@ -18,7 +18,7 @@ from .sets import Book, RunbookSet, SetError, Value, list_sets, load_set
 OpenBook = Callable[[Book], Driver]
 
 _MOST = 100_000  # characters of a file to show
-_LIT = ("id", "state", "gated", "approved_by")  # what a stage's light shows
+_LIT = ("id", "state", "gated", "approved_by", "idle")  # what a stage's light shows
 
 
 def _missing(hidden: Mapping[str, Value]) -> str:
@@ -336,8 +336,9 @@ class Board:
             values = {name: ran.get(name) or "" for name in values}
         elif needs:
             now = {**now, "buttons": []}
-        left = now.pop("left", None)
-        link = ({"name": label, "url": left, "picture": self.pictures.state(left)}
+        left, your_turn = now.pop("left", None), now.pop("your_turn", False)
+        link = ({"name": label, "url": left, "your_turn": your_turn,
+                 "picture": self.pictures.state(left)}
                 if label and left else None)
         return {**now, "link": link, "needs": needs, "hidden": values, "page": page,
                 "environment": environment,
@@ -358,7 +359,7 @@ class Board:
             if not new or new[-1] + 1 == len(every):
                 return
             assert self._set is not None
-            if self._set.books[new[-1]].link and every[new[-1]]["left"]:
+            if self._set.books[new[-1]].link and every[new[-1]]["your_turn"]:
                 return  # it left something for a person to do
             after = every[new[-1] + 1]
             try:

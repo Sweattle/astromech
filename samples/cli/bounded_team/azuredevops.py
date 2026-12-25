@@ -1,4 +1,4 @@
-"""Opens the pull request on Azure DevOps. It never merges anything.
+"""Opens and merges the pull request on Azure DevOps.
 
 It asks Azure DevOps directly, signed in as whoever ran `az login`. The words an
 AI wrote go in the request itself, never on a command line, where `az` on
@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -20,7 +21,9 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from astromech.operations import PreIssuanceFailure
 
 from .agent import clean_environment
-from .hosts import PullRequest
+from .hosts import CHANGED, CLOSED, PullRequest, Standing
+
+_MERGE_SECONDS = 60.0  # Azure DevOps merges in the background
 
 # What `az` calls Azure DevOps when it is asked for a token.
 _AZURE_DEVOPS = "499b84ac-1321-427f-aa17-267ca6975798"
@@ -70,12 +73,13 @@ class AzureDevOps:
         # Always this host, so the token is never sent anywhere else.
         self._project = f"https://dev.azure.com/{organization}/{project}"
         self._repo = repo
+        self._pulls = f"git/repositories/{repo}/pullrequests"
 
     def signed_in(self) -> bool:
         return bool(self._token())
 
     def find(self, branch: str) -> list[PullRequest]:
-        found = self._ask("could not ask Azure DevOps for pull requests", {
+        found = self._ask("could not ask Azure DevOps for pull requests", self._pulls, {
             "searchCriteria.sourceRefName": f"refs/heads/{branch}",
             "searchCriteria.status": "all"})
         try:
@@ -87,7 +91,7 @@ class AzureDevOps:
                 f"Azure DevOps gave an answer that makes no sense: {error}") from error
 
     def create(self, *, branch: str, into: str, title: str, body: str) -> str:
-        made = self._ask("Azure DevOps did not open the pull request", {}, {
+        made = self._ask("Azure DevOps did not open the pull request", self._pulls, {}, {
             "sourceRefName": f"refs/heads/{branch}", "targetRefName": f"refs/heads/{into}",
             "title": title, "description": body})
         try:
@@ -96,6 +100,46 @@ class AzureDevOps:
             # Safe to try again: the next try looks for one first.
             raise PreIssuanceFailure(
                 f"Azure DevOps gave an answer that makes no sense: {error}") from error
+
+    def standing(self, url: str, commit: str) -> Standing:
+        problem = "could not ask Azure DevOps about the pull request"
+        number = url.rsplit("/", 1)[-1]
+        found = self._ask(problem, f"{self._pulls}/{number}", {})
+        try:
+            if found["status"] == "completed":
+                return Standing(merged=True)
+            if found["status"] != "active":
+                return Standing(problem=CLOSED)
+            last = (found.get("lastMergeSourceCommit") or {}).get("commitId", "")
+            if last not in ("", commit):
+                return Standing(problem=CHANGED)
+            merging = found.get("mergeStatus")
+            if merging == "conflicts":
+                return Standing(problem="the pull request clashes with newer changes, so "
+                                        "Azure DevOps can't merge it")
+            if merging in ("failure", "rejectedByPolicy"):
+                return Standing(problem="Azure DevOps can't merge it: look at the pull request")
+            rules = self._ask(problem, "policy/evaluations", {
+                "artifactId": "vstfs:///CodeReview/CodeReviewId/"
+                              f"{found['repository']['project']['id']}/{number}"},
+                version="7.1-preview.1")
+            return _with_rules(rules["value"] if isinstance(rules, dict) else rules,
+                               ready=merging == "succeeded" and bool(last))
+        except (KeyError, TypeError, AttributeError) as error:
+            raise PreIssuanceFailure(
+                f"Azure DevOps gave an answer that makes no sense: {error}") from error
+
+    def merge(self, url: str, commit: str) -> None:
+        self._ask("Azure DevOps did not merge the pull request",
+                  f"{self._pulls}/{url.rsplit('/', 1)[-1]}", {},
+                  {"status": "completed", "lastMergeSourceCommit": {"commitId": commit}},
+                  method="PATCH")
+        end = time.monotonic() + _MERGE_SECONDS
+        while not (now := self.standing(url, commit)).merged:
+            if (now.problem and not now.waiting) or time.monotonic() > end:
+                raise PreIssuanceFailure("Azure DevOps has not merged the pull request: "
+                                         f"{now.problem or 'it is taking too long'}")
+            time.sleep(2)
 
     def _page(self, pull_request: Mapping[str, Any]) -> str:
         return f"{self._project}/_git/{self._repo}/pullrequest/{int(pull_request['pullRequestId'])}"
@@ -112,24 +156,49 @@ class AzureDevOps:
             return ""
         return done.stdout.strip() if done.returncode == 0 else ""
 
-    def _ask(self, problem: str, search: Mapping[str, str],
-             body: Mapping[str, str] | None = None) -> Any:
+    def _ask(self, problem: str, what: str, search: Mapping[str, str],
+             body: Mapping[str, Any] | None = None, *, method: str | None = None,
+             version: str = "7.1") -> Any:
         token = self._token()
         if not token:
             raise PreIssuanceFailure(f"{problem}: signed out. Run `{self.sign_in}`")
-        url = (f"{self._project}/_apis/git/repositories/{self._repo}/pullrequests?"
-               + urlencode({**search, "api-version": "7.1"}))
-        status, text = send(url, token, None if body is None else json.dumps(body).encode())
+        url = (f"{self._project}/_apis/{what}?"
+               + urlencode({**search, "api-version": version}))
+        status, text = send(url, token, None if body is None else json.dumps(body).encode(),
+                            method)
         try:
             answer = json.loads(text)
         except ValueError:
             answer = None  # a sign-in page, most likely
-        if status in (200, 201) and isinstance(answer, dict):
+        if status in (200, 201) and isinstance(answer, (dict, list)):
             return answer
         why = answer.get("message") if isinstance(answer, dict) else None
         if not why and status in (203, 302, 401):  # it sends you to a page to sign in
             why = f"it did not accept the sign-in. Run `{self.sign_in}` with an account that can use it"
         raise PreIssuanceFailure(f"{problem}: {why or f'it answered {status}'}")
+
+
+def _with_rules(rules: Sequence[Mapping[str, Any]], *, ready: bool) -> Standing:
+    """What the project's own rules say, such as a build that must pass."""
+    failed, going = [], []
+    needed = [rule for rule in rules
+              if rule["configuration"]["isBlocking"] and rule["configuration"]["isEnabled"]]
+    for rule in needed:
+        name = rule["configuration"]["type"]["displayName"]
+        if rule["status"] in ("rejected", "broken"):
+            failed.append(name)
+        elif rule["status"] in ("queued", "running"):
+            going.append(name)
+    if failed:
+        return Standing(problem=f"Azure DevOps' checks failed: {', '.join(failed)}")
+    if going:
+        return Standing(problem=f"Azure DevOps is still waiting for: {', '.join(going)}",
+                        waiting=True)
+    if not ready:
+        return Standing(problem="Azure DevOps is still getting the pull request ready",
+                        waiting=True)
+    return Standing(checks="Azure DevOps' checks passed." if needed
+                    else "This project has no checks on Azure DevOps that must pass.")
 
 
 class _StayHere(urllib.request.HTTPRedirectHandler):
@@ -139,9 +208,9 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def send(url: str, token: str, body: bytes | None) -> tuple[int, str]:
+def send(url: str, token: str, body: bytes | None, method: str | None) -> tuple[int, str]:
     """One request to Azure DevOps: its status, and what it said."""
-    request = urllib.request.Request(url, data=body, headers={
+    request = urllib.request.Request(url, data=body, method=method, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/json",
         "Content-Type": "application/json"})
     try:

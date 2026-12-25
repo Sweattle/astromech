@@ -105,6 +105,7 @@ from .clock import Clock, SystemClock
 from .ledger import LedgerError, OperationLedger
 from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
+from .operations import PreIssuanceFailure
 from .runner import (
     ParameterError,
     RunOutcome,
@@ -1133,6 +1134,9 @@ def _show_for_approval(
     text = problem = None
     try:
         text = read_for_approval(runbook, run, runbook.definition.stage(str(run.current_stage)))
+    except PreIssuanceFailure as exc:  # the runbook says why not, in its own words
+        problem = str(exc)
+        out.issue("warning", problem)
     except Exception as exc:  # the runbook's own code: a file it can't find, say
         problem = f"what you would be approving can't be shown: {exc}"
         out.issue("warning", problem)

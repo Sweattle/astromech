@@ -121,11 +121,18 @@ class StageOutput:
 
     `exit_codes` go to the record's `native_exit_codes`, `digests` to its
     `artifact_digests`, and `text` (keep it short) is added to its `after_state`.
+    `nothing_to_do` says the stage wasn't needed this time, such as a second try
+    after the first one worked. The panel leaves its light off and says it was skipped.
     """
 
     exit_codes: tuple[int, ...] = ()
     digests: tuple[str, ...] = ()
     text: str | None = None
+    nothing_to_do: bool = False
+
+
+# What such a stage's audit record ends with.
+NOTHING_TO_DO = "(nothing to do)"
 
 
 def _ignore_output(output: StageOutput) -> None:
@@ -1377,6 +1384,8 @@ class Runner:
             if output.text:
                 after_state = (f"{after_state}\n{output.text}" if after_state
                                else output.text)
+            if output.nothing_to_do:
+                after_state = f"{after_state or ''}\n{NOTHING_TO_DO}".strip()
         claims = json.dumps(
             {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,

@@ -25,7 +25,7 @@ from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     begin_work, difference, ignored_files, put_back, tree_id, tree_of,
 )
-from .job import Job, JobStage
+from .job import NOT_NEEDED, Job, JobStage
 from .record import Attempt, Record, Verdict, load_record
 from .roles import ATTEMPTS
 from .runlog import Level, Speaker
@@ -69,15 +69,17 @@ class Build(Job):
                        else Record(self.fingerprint))
         self.same_contract()
 
-    def attempt(self, number: int) -> Attempt | None:
-        """This attempt, if it has begun and is still waiting for verdicts."""
-        if len(self.record.attempts) < number:
-            return None
-        attempt = self.record.attempts[number - 1]
-        if attempt.rejection or attempt.accepted:
-            return None
+    def judged(self, ctx: StageContext, number: int, by: Speaker) -> bool:
+        """Whether `by` has nothing left to say about this attempt: it already has,
+        there was no such attempt, or someone else has turned it down."""
+        attempt = self.record.attempts[number - 1] if len(self.record.attempts) >= number else None
+        if attempt is not None and attempt.judged_by(by):
+            return True
+        if attempt is None or attempt.rejection:
+            ctx.record_output(NOT_NEEDED)
+            return True
         self.get_back(attempt.tree)
-        return attempt
+        return False
 
     def judge(self, attempt: Attempt, by: Speaker, findings: Sequence[str] = (),
               notes: Sequence[str] = ()) -> None:
@@ -147,8 +149,9 @@ class Code(JobStage):
         if len(attempts) >= self._number:
             return  # this attempt was written down just before the run was cut off
         rejection = attempts[-1].rejection if attempts else None
-        if attempts and rejection is None:
-            return  # the last attempt was accepted
+        if attempts and rejection is None:  # the last attempt was accepted
+            ctx.record_output(NOT_NEEDED)
+            return
         build.say(f"Attempt {self._number} of {ATTEMPTS}")
 
         base = tree_of(build.work, build.contract["commit"])
@@ -192,9 +195,9 @@ class AgreedFiles(JobStage):
 
     def act(self, ctx: StageContext) -> None:
         build = Build(ctx)
-        attempt = build.attempt(self._number)
-        if attempt is None or attempt.judged_by(Speaker.ASTROMECH):
+        if build.judged(ctx, self._number, Speaker.ASTROMECH):
             return
+        attempt = build.record.attempts[self._number - 1]
 
         extra = build.not_agreed(tree_of(build.work, build.contract["commit"]))
         if not extra:
@@ -213,9 +216,9 @@ class Review(JobStage):
 
     def act(self, ctx: StageContext) -> None:
         build = Build(ctx)
-        attempt = build.attempt(self._number)
-        if attempt is None or attempt.judged_by(self._judge):
+        if build.judged(ctx, self._number, self._judge):
             return
+        attempt = build.record.attempts[self._number - 1]
         build.same_code(attempt)
         tree = attempt.tree
 

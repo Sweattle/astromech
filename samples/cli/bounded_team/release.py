@@ -1,4 +1,5 @@
-"""The Release runbook: is everything that was promised there? Then a pull request.
+"""The Release runbook: is everything that was promised there? Then a pull request,
+and the merge.
 
     astromech run --store sqlite --runbook samples.cli.bounded_team.release:runbook \\
         --run-id release-1 --resource <the project> \\
@@ -13,7 +14,8 @@ DevOps (`az login`). Approve it, run the same command again, and the pull reques
     astromech approve --store sqlite --runbook samples.cli.bounded_team.release:runbook \\
         --run-id release-1 --stage open-pr --by "<your name>"
 
-It never merges.
+Then it stops once more, and approving `merge` merges the pull request. There is
+nothing to approve until the host's checks have passed.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from astromech.runner import Runbook
 
 from .build import CONTRACT
 from .setupcheck import STATE, WORK
-from .ship import Checklist, Judge, OpenPullRequest, Prepare, Start
+from .ship import Checklist, Judge, MergePullRequest, OpenPullRequest, Prepare, Start
 
 runbook = Runbook("bounded-team-release", [
     (Stage("start"), Start()),
@@ -31,6 +33,7 @@ runbook = Runbook("bounded-team-release", [
     (Stage("verdict"), Judge()),
     (Stage("prepare"), Prepare()),
     (Stage("open-pr", gated=True), OpenPullRequest()),
+    (Stage("merge", gated=True), MergePullRequest()),
 ], parameters=[
     Parameter("build", "What Build did: the .build.json file it wrote", required=True),
     *CONTRACT, WORK, STATE,

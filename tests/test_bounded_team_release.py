@@ -57,6 +57,17 @@ if command[:2] == ["pr", "create"]:
     opened.write_text(json.dumps(
         [{{"url": "{URL}", "state": "OPEN", "headRefOid": commit}}]))
     print("{URL}")
+if command[:2] == ["pr", "view"]:
+    [found] = json.loads(opened.read_text())
+    checks = folder / "checks.json"
+    print(json.dumps({{
+        "mergeable": "MERGEABLE", "createdAt": "2026-01-01T00:00:00Z",
+        "statusCheckRollup": json.loads(checks.read_text()) if checks.exists() else [],
+        **found}}))
+if command[:2] == ["pr", "merge"]:
+    (folder / "merged").write_text(json.dumps(command))
+    [found] = json.loads(opened.read_text())
+    opened.write_text(json.dumps([{{**found, "state": "MERGED"}}]))
 """
 
 
@@ -111,8 +122,14 @@ class ReleaseRun:
                       for part in ("--parameter", f"{name}={value}")]
         return self._main("run", "--resource", "demo", *parameters)
 
-    def approve(self) -> int:
-        return self._main("approve", "--stage", "open-pr", "--by", "The Owner")
+    def approve(self, stage: str = "open-pr") -> int:
+        return self._main("approve", "--stage", stage, "--by", "The Owner")
+
+    def shown(self) -> dict[str, Any]:
+        """What the owner is asked to approve."""
+        self._main("status", "--json")
+        shown: dict[str, Any] = json.loads(self.printed)["for_approval"]
+        return shown
 
     def manager(self, answer: dict[str, Any] = READY) -> None:
         self.claude.answer({"items": CHECKLIST})
@@ -136,6 +153,8 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReleaseRun:
         for name, command in (("_claude", started.claude.command), ("_gh", started.gh)):
             if hasattr(handler, name):
                 monkeypatch.setattr(handler, name, command)
+        if isinstance(handler, ship.MergePullRequest):
+            monkeypatch.setattr(handler, "_seen", None)  # what another test saw
     return started
 
 
@@ -153,7 +172,7 @@ def test_nothing_is_public_until_the_owner_approves(waiting: ReleaseRun) -> None
     assert not (waiting.github / "opened.json").exists()
 
     assert waiting.approve() == DONE
-    assert waiting.run() == DONE, waiting.printed
+    assert waiting.run() == WAITING, waiting.printed
     # What was pushed is one commit on main, holding exactly the reviewed code.
     head = waiting.pushed
     assert git(waiting.server, "rev-parse", f"{head}^") == git(waiting.work, "rev-parse", "HEAD")
@@ -165,8 +184,72 @@ def test_nothing_is_public_until_the_owner_approves(waiting: ReleaseRun) -> None
     # What was sent is what the owner read.
     body = (waiting.github / "body").read_text(encoding="utf-8")
     assert waiting.text.read_text(encoding="utf-8") == f"# Set x to 2\n\n{body}"
-    assert waiting.run() == DONE  # asking again opens nothing new
-    assert git(waiting.server, "rev-parse", "main") != head  # and nothing is merged
+    assert waiting.run() == WAITING  # asking again opens nothing new
+    assert not (waiting.github / "merged").exists()
+
+
+@pytest.fixture
+def opened(waiting: ReleaseRun) -> ReleaseRun:
+    """A run whose pull request is open and waiting to be merged."""
+    waiting.approve()
+    assert waiting.run() == WAITING, waiting.printed
+    return waiting
+
+
+def _checks(run: ReleaseRun, *checks: dict[str, str]) -> None:
+    (run.github / "checks.json").write_text(json.dumps(checks), encoding="utf-8")
+
+
+PASSED = {"name": "python", "status": "COMPLETED", "conclusion": "SUCCESS"}
+GOING = {"name": "python", "status": "IN_PROGRESS", "conclusion": ""}
+BROKE = {"name": "python", "status": "COMPLETED", "conclusion": "FAILURE"}
+
+
+def test_the_owner_has_the_last_word_on_the_merge(opened: ReleaseRun) -> None:
+    _checks(opened, PASSED)
+    shown = opened.shown()
+    assert shown["problem"] is None
+    for part in ("into main", "Set x to 2", URL, "GitHub's checks passed."):
+        assert part in shown["text"]
+    assert not (opened.github / "merged").exists()
+
+    assert opened.approve("merge") == DONE
+    assert opened.run() == DONE, opened.printed
+    assert json.loads((opened.github / "merged").read_text()) == [
+        "pr", "merge", URL, "--merge", "--match-head-commit", opened.pushed]
+
+
+@pytest.mark.parametrize(("checks", "found", "problem"), [
+    ([GOING], {}, "GitHub's checks are still running: python"),
+    ([PASSED, BROKE, GOING], {}, "GitHub's checks failed: python"),
+    ([{"context": "old", "state": "PENDING"}], {}, "GitHub's checks are still running: old"),
+    ([{"context": "old", "state": "ERROR"}], {}, "GitHub's checks failed: old"),
+    ([PASSED], {"mergeable": "CONFLICTING"}, "clashes with newer changes"),
+    ([PASSED], {"mergeable": "UNKNOWN"}, "still getting the pull request ready"),
+    ([], {"createdAt": "2999-01-01T00:00:00Z"}, "still getting the pull request ready"),
+    ([PASSED], {"headRefOid": "0" * 40}, "has changed since you read it"),
+    ([PASSED], {"state": "CLOSED"}, "was closed without being merged"),
+])
+def test_a_pull_request_that_is_not_ready_is_not_merged(
+    opened: ReleaseRun, checks: list[dict[str, str]], found: dict[str, str], problem: str,
+) -> None:
+    file = opened.github / "opened.json"
+    file.write_text(json.dumps([{**json.loads(file.read_text())[0], **found}]))
+    _checks(opened, *checks)
+    shown = opened.shown()
+    assert shown["text"] is None and problem in shown["problem"]
+    opened.approve("merge")  # from the command line, without looking
+    assert opened.run() == FAILED
+    assert problem in opened.printed and "Nothing was merged" in opened.printed
+    assert not (opened.github / "merged").exists()
+
+
+def test_a_merge_the_owner_made_themselves_is_enough(opened: ReleaseRun) -> None:
+    file = opened.github / "opened.json"
+    file.write_text(json.dumps([{**json.loads(file.read_text())[0], "state": "MERGED"}]))
+    opened.approve("merge")
+    assert opened.run() == DONE, opened.printed
+    assert not (opened.github / "merged").exists()
 
 
 def test_accepted_code_can_be_released_after_the_copy_was_cleared(run: ReleaseRun) -> None:
@@ -180,7 +263,7 @@ def test_accepted_code_can_be_released_after_the_copy_was_cleared(run: ReleaseRu
     # Even cleared again, what was approved is what goes out.
     assert set_aside(run.work)
     run.approve()
-    assert run.run() == DONE, run.printed
+    assert run.run() == WAITING, run.printed
     assert git(run.server, "rev-parse", f"{run.pushed}^{{tree}}") == run.built.attempts[-1].tree
 
 
@@ -291,7 +374,7 @@ def test_an_edited_pull_request_is_not_sent(waiting: ReleaseRun) -> None:
     assert waiting.pushed == ""
 
     waiting.text.write_bytes(original)  # put it back, and the same run carries on
-    assert waiting.run() == DONE, waiting.printed
+    assert waiting.run() == WAITING, waiting.printed
 
 
 def test_if_github_fails_after_the_push_the_same_run_carries_on(waiting: ReleaseRun) -> None:
@@ -303,7 +386,7 @@ def test_if_github_fails_after_the_push_the_same_run_carries_on(waiting: Release
     assert head
 
     (waiting.github / "down").unlink()
-    assert waiting.run() == DONE, waiting.printed
+    assert waiting.run() == WAITING, waiting.printed
     assert waiting.pushed == head
 
 
@@ -313,7 +396,7 @@ def test_a_pull_request_that_is_already_open_is_not_opened_twice(waiting: Releas
     (waiting.github / "opened.json").write_text(json.dumps(
         [{"url": URL, "state": "OPEN", "headRefOid": saved["commit"]}]))
     waiting.approve()
-    assert waiting.run() == DONE, waiting.printed
+    assert waiting.run() == WAITING, waiting.printed
     assert not (waiting.github / "command").exists()
 
 
@@ -340,14 +423,26 @@ class PretendAzureDevOps:
         self.opened: list[dict[str, Any]] = []
         self.asked: list[tuple[str, str]] = []
         self.answer: tuple[int, str] | None = None  # say this, whatever is asked
+        self.rules: list[dict[str, Any]] = []
 
-    def send(self, url: str, token: str, body: bytes | None) -> tuple[int, str]:
+    def send(
+        self, url: str, token: str, body: bytes | None, method: str | None,
+    ) -> tuple[int, str]:
         self.asked.append((url, token))
         if self.answer:
             return self.answer
+        if "/policy/evaluations?" in url:
+            return 200, json.dumps({"value": self.rules})
+        if "/pullrequests/7?" in url:
+            if body is not None:
+                assert method == "PATCH"
+                self.opened[0] |= json.loads(body)
+            return 200, json.dumps(self.opened[0])
         if body is None:
             return 200, json.dumps({"value": self.opened})
-        self.opened.append({**json.loads(body), "pullRequestId": 7, "status": "active"})
+        self.opened.append({**json.loads(body), "pullRequestId": 7, "status": "active",
+                            "mergeStatus": "succeeded",
+                            "repository": {"project": {"id": "a-project"}}})
         return 201, json.dumps(self.opened[-1])
 
 
@@ -370,7 +465,7 @@ def test_a_pull_request_on_azure_devops(azure: PretendAzureDevOps, run: ReleaseR
     assert run.run() == WAITING, run.printed
     assert azure.opened == []
     run.approve()
-    assert run.run() == DONE, run.printed
+    assert run.run() == WAITING, run.printed
     [opened] = azure.opened
     assert (opened["sourceRefName"], opened["targetRefName"], opened["title"]) == (
         f"refs/heads/{BRANCH}", "refs/heads/main", "Set x to 2")
@@ -379,8 +474,34 @@ def test_a_pull_request_on_azure_devops(azure: PretendAzureDevOps, run: ReleaseR
     assert PAGE in (run.state / "release-1.log").read_text(encoding="utf-8")
     assert run.pushed
     for url, token in azure.asked:
-        assert url.startswith("https://dev.azure.com/my%20org/app/_apis/git/repositories/tool/")
+        assert url.startswith("https://dev.azure.com/my%20org/app/_apis/")
         assert token == "a-token"
+
+
+def _rule(status: str, *, blocking: bool = True) -> dict[str, Any]:
+    return {"status": status, "configuration": {
+        "isBlocking": blocking, "isEnabled": True, "type": {"displayName": "Build"}}}
+
+
+@pytest.mark.parametrize(("rules", "problem"), [
+    ([], ""), ([_rule("approved"), _rule("rejected", blocking=False)], ""),
+    ([_rule("running")], "Azure DevOps is still waiting for: Build"),
+    ([_rule("rejected")], "Azure DevOps' checks failed: Build"),
+])
+def test_merging_on_azure_devops(
+    azure: PretendAzureDevOps, run: ReleaseRun, rules: list[dict[str, Any]], problem: str,
+) -> None:
+    run.manager()
+    run.run()
+    run.approve()
+    assert run.run() == WAITING, run.printed
+    azure.opened[0]["lastMergeSourceCommit"] = {"commitId": run.pushed}
+    azure.rules = rules
+    assert problem in (run.shown()["problem"] or "")
+    run.approve("merge")
+    assert run.run() == (FAILED if problem else DONE), run.printed
+    assert problem in run.printed
+    assert azure.opened[0]["status"] == ("active" if problem else "completed")
 
 
 def test_azure_devops_is_not_asked_for_a_second_one(
@@ -390,7 +511,7 @@ def test_azure_devops_is_not_asked_for_a_second_one(
     run.run()
     azure.opened.append({"pullRequestId": 7, "status": "active"})  # it hasn't said the commit yet
     run.approve()
-    assert run.run() == DONE, run.printed
+    assert run.run() == WAITING, run.printed
     assert len(azure.opened) == 1
 
 
@@ -463,7 +584,7 @@ def test_nothing_is_sent_to_another_repo(waiting: ReleaseRun, tmp_path: Path) ->
 def test_main_moving_on_is_only_a_warning(waiting: ReleaseRun) -> None:
     commit(waiting.server, "something new")
     waiting.approve()
-    assert waiting.run() == DONE, waiting.printed
+    assert waiting.run() == WAITING, waiting.printed
     assert "main has moved since" in (
         waiting.state / "release-1.log").read_text(encoding="utf-8")
 

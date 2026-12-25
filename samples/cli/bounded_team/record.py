@@ -77,6 +77,7 @@ class ReleaseRecord(RunRecord):
     result: dict[str, Any] = field(default_factory=dict)  # the Release Manager's answer
     commit: str = ""
     text: str = ""  # the fingerprint of the pull request's text
+    url: str = ""  # the pull request
 
 
 def load_release(path: Path) -> ReleaseRecord:

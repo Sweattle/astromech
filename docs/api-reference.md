@@ -138,9 +138,10 @@ stage started with a plain REST call (no SDK poller):
 `runbook_id`, `run_id`, `resource_id`, `stage`, `parameters: Mapping[str, str]`,
 `fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
 gone; call it between side effects inside a long `act`), and
-`record_output(StageOutput(exit_codes=(), digests=(), text=None))`, which puts
+`record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False))`, which puts
 those on the stage's terminal audit record (`native_exit_codes`,
-`artifact_digests`, and `text` added to `after_state`). The last call wins; it is
+`artifact_digests`, and `text` added to `after_state`). `nothing_to_do=True` says the
+stage wasn't needed this time: the panel leaves it dark and says "Skipped". The last call wins; it is
 kept only for the run in progress.
 
 `save_operation(url)` saves the URL Azure gave for a request it accepted (the
