@@ -6,6 +6,7 @@
 <title>Astromech</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="page.css">
+<script src="hologram.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
@@ -158,8 +159,7 @@
     </section>
     <div id="pad-pane" aria-hidden="true">
       <div id="pad">
-        <div id="beam" hidden></div>
-        <div id="hologram" hidden><div id="projection"><img id="holo-image" alt="" hidden><span id="holo-name"></span></div></div>
+        <canvas id="hologram" hidden></canvas>
       </div>
     </div>
   </div>

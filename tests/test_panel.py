@@ -487,7 +487,7 @@ def _ask(
 
 
 def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelServer) -> None:
-    for path in ("/", "/page.css", "/page.js"):
+    for path in ("/", "/page.css", "/page.js", "/hologram.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
     css = _ask(server, "GET", "/page.css")[1].decode()
