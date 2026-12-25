@@ -21,7 +21,6 @@ from .answers import NOT_ORDERS, list_in, quote, tidy
 from .verdict import an_object, check_evidence
 
 RELEASE, HOLD = "RELEASE", "HOLD"
-_MOST_ITEMS = 30
 _LONGEST_TITLE = 70
 
 _TEXT = {"type": "string"}
@@ -46,14 +45,14 @@ code is in this folder. You can't add to the job, change the contract, or merge.
 {NOT_ORDERS}
 """
 
-_CHECKLIST = f"""\
+_CHECKLIST = """\
 Write the checklist for this release, before you judge anything. Start from the
 owner's own words, not from the numbered requirements: those were worked out
 from the owner's words, and something may have been missed.
 
 Think about what the owner would see, each requirement, parts that must work
 together, the documents and tests that should come with it, and what had to be
-left alone. Don't add ideas of your own. At most {_MOST_ITEMS} items.
+left alone. Don't add ideas of your own. At most {most} items.
 
 Fill in:
 - items: "what" is one thing that must be true. "requirement" is the id of the
@@ -81,8 +80,15 @@ Fill in:
 """
 
 
-def checklist_prompt(contract: str) -> str:
-    return "\n".join([_WHO, _CHECKLIST, "The contract, with the owner's words as \"job\":",
+def _most_items(requirements: int) -> int:
+    """How long a checklist may be. Every requirement needs an item, so a big job
+    has room for a long one."""
+    return max(30, 2 * requirements)
+
+
+def checklist_prompt(contract: str, requirements: int) -> str:
+    ask = _CHECKLIST.format(most=_most_items(requirements))
+    return "\n".join([_WHO, ask, "The contract, with the owner's words as \"job\":",
                       quote("contract", contract)])
 
 
@@ -102,8 +108,9 @@ def check_checklist(answer: Mapping[str, Any], wanted: Sequence[int]) -> list[di
                  for number, item in enumerate(list_in(answer, "items"), start=1)]
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswer(f"part of the answer is missing or the wrong shape: {error}") from error
-    if len(items) > _MOST_ITEMS:
-        raise BadAnswer(f"it has more than {_MOST_ITEMS} items")
+    most = _most_items(len(wanted))
+    if len(items) > most:
+        raise BadAnswer(f"it has more than {most} items")
     named = [item["requirement"] for item in items]
     unknown = [number for number in named if number not in (0, *wanted)]
     if unknown:

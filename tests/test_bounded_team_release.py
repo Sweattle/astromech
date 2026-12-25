@@ -18,7 +18,7 @@ from samples.cli.bounded_team import azuredevops, release, ship
 from samples.cli.bounded_team.azuredevops import AzureDevOps, read_address
 from samples.cli.bounded_team.agent import BadAnswer
 from samples.cli.bounded_team.candidate import begin_work, set_aside, tree_id
-from samples.cli.bounded_team.manager import check_checklist, check_verdict
+from samples.cli.bounded_team.manager import check_checklist, check_verdict, checklist_prompt
 from samples.cli.bounded_team.record import JUDGES, Attempt, Record, Verdict
 from samples.cli.bounded_team.roles import terms
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
@@ -353,6 +353,16 @@ def test_a_checklist_with_holes_is_refused(items: Any) -> None:
     assert check_checklist({"items": CHECKLIST}, [1]) == NUMBERED
     with pytest.raises(BadAnswer):
         check_checklist({"items": items}, [1])
+
+
+def test_a_big_job_has_room_for_a_long_checklist() -> None:
+    wanted = list(range(1, 37))
+    items = [{"what": "x", "requirement": number} for number in wanted * 2]
+    assert len(check_checklist({"items": items}, wanted)) == 72
+    with pytest.raises(BadAnswer, match="more than 72"):
+        check_checklist({"items": [*items, items[0]]}, wanted)
+    assert "At most 72 items" in checklist_prompt("the contract", len(wanted))
+    assert "At most 30 items" in checklist_prompt("the contract", 1)
 
 
 def test_builds_retries_count_here_too(run: ReleaseRun) -> None:
