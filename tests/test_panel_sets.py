@@ -39,6 +39,7 @@ class Ask(Step):
 ask = Runbook("ask", [(Stage("look"), Step("looked")), (Stage("open"), Ask("opened"))],
               parameters=PARAMETERS)
 class Idle(Step):
+    def desired(self, ctx): return None
     def act(self, ctx): ctx.record_output(StageOutput(nothing_to_do=True))
 
 askagain = Runbook("askagain", [
