@@ -22,11 +22,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from astromech.runner import StageContext
+
 from .agentlog import EXPLAIN, AgentLog
 from .runlog import RunLog, Speaker
 
 # Claude Code signs some of its own notices with this instead of a model name.
 _NOT_A_MODEL = "<synthetic>"
+
+# The token counts in Claude Code's final result: what the log calls each, and its name there.
+_COUNTS = (
+    ("normal input", "input_tokens"),
+    ("cache writes", "cache_creation_input_tokens"),
+    ("cache reads", "cache_read_input_tokens"),
+    ("output", "output_tokens"),
+)
 
 
 class BadAnswer(Exception):
@@ -56,12 +66,17 @@ def ask(
     *,
     folder: Path,
     log: RunLog,
+    ctx: StageContext,
+    attempt: int | None = None,
     claude: Sequence[str] = ("claude",),
 ) -> dict[str, Any]:
     """Run the agent in `folder` and return its answer.
 
     `answer_format` is a JSON Schema. It controls the shape of the answer, not
     whether the answer makes sense: the caller must check that itself.
+
+    However the call ends, the log gets the tokens it used, named after the
+    stage in `ctx` and, in Build, the `attempt`.
     """
     command = [
         *claude, "-p",
@@ -78,7 +93,12 @@ def ask(
         # Nobody is there to say yes to each edit. This says yes to edits in
         # `folder` only: anywhere else, and Git's own files, are still refused.
         command += ["--permission-mode", "acceptEdits"]
-    result, model_named = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log)
+    results: list[dict[str, Any]] = []
+    try:
+        model_named = _run(command, f"{prompt}\n\n{EXPLAIN}", role, folder, log, results)
+    finally:
+        _log_tokens(log, role, ctx, attempt, results[-1] if results else None)
+    result = results[-1]
 
     if result.get("is_error"):
         # Claude Code gives up by itself after several badly shaped answers.
@@ -99,16 +119,44 @@ def ask(
     return answer
 
 
+def _log_tokens(
+    log: RunLog, role: Role, ctx: StageContext, attempt: int | None,
+    result: Mapping[str, Any] | None,
+) -> None:
+    """Write one line with the tokens a call used. A count we don't have is never a 0."""
+    usage = result.get("usage") if result else None
+    if not isinstance(usage, dict):
+        usage = {}
+    counts: list[str] = []
+    reported = False
+    for label, key in _COUNTS:
+        value = usage.get(key)
+        # Not isinstance: true and false would pass for 1 and 0.
+        if type(value) is int and value >= 0:
+            counts.append(f"{label} {value}")
+            reported = True
+        else:
+            counts.append(f"{label} not reported")
+    tokens = ", ".join(counts)
+    if not reported:
+        tokens = f"Claude Code reported no token counts ({tokens})"
+    which = "" if attempt is None else f", attempt {attempt}"
+    log.write(Speaker.ASTROMECH,
+              f"Tokens for the {role.speaker.value} ({role.model}), runbook {ctx.runbook_id}, "
+              f"run {ctx.run_id}, stage {ctx.stage.value}{which}: {tokens}")
+
+
 def _run(
     command: Sequence[str], prompt: str, role: Role, folder: Path, log: RunLog,
-) -> tuple[dict[str, Any], bool]:
+    results: list[dict[str, Any]],
+) -> bool:
     """Run the command to its end.
 
-    Returns the last thing it reports, and whether it named the model we asked for.
+    Each final result it reports is added to `results` as it arrives, so the caller
+    has it even if this raises. Returns whether it named the model we asked for.
     """
     name = role.speaker.value
     agent_log = AgentLog(log, role.speaker, folder)
-    result: dict[str, Any] | None = None
     model_named = False
     out_of_time = threading.Event()
 
@@ -139,7 +187,7 @@ def _run(
                 event = _read(line)
                 model_named = _check_model(event, role) or model_named
                 if event.get("type") == "result":
-                    result = event
+                    results.append(event)
             process.wait()
         finally:
             timer.cancel()
@@ -149,12 +197,12 @@ def _run(
 
         if out_of_time.is_set():
             raise AgentStopped(f"the {name} ran past its {role.minutes:g} minutes")
-        if result is None:
+        if not results:
             errors.seek(0)
             said = errors.read().decode("utf-8", "replace").strip().splitlines()
             raise AgentStopped(f"the {name} ended without reporting back: "
                                f"{said[-1] if said else 'it gave no reason'}")
-    return result, model_named
+    return model_named
 
 
 def _read(line: str) -> dict[str, Any]:

@@ -168,7 +168,7 @@ class Code(JobStage):
                 "", f"What the {rejection.by} said must be put right:",
                 quote("findings", "\n".join(rejection.findings))])
         summary, conflict = build.ask(
-            Speaker.CODER, prompt, _CODER_FORMAT, _check_coder, self._claude)
+            Speaker.CODER, prompt, _CODER_FORMAT, _check_coder, self._claude, self._number)
         if head_commit(build.work) != build.contract["commit"]:
             build.give_up("the work copy moved to another commit while the Coder worked")
         if conflict:
@@ -225,11 +225,12 @@ class Review(JobStage):
             wanted = [item["id"] for item in build.contract["requirements"]]
             verdict, findings, notes = build.ask(
                 self._judge, enforcer_prompt(build.for_agents(), change), ENFORCER_FORMAT,
-                lambda answer: check_enforcer(answer, wanted, build.work, tree), self._claude)
+                lambda answer: check_enforcer(answer, wanted, build.work, tree), self._claude,
+                self._number)
         else:
             verdict, findings, notes = build.ask(
                 self._judge, reviewer_prompt(build.for_agents(), change), REVIEW_FORMAT,
-                check_review, self._claude)
+                check_review, self._claude, self._number)
 
         build.same_code(attempt)  # a verdict on code that has since changed is worth nothing
         if verdict == CONFLICT:

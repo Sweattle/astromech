@@ -107,7 +107,7 @@ class WriteContract:
         commit = head_commit(work)
 
         try:
-            plan = self._ask_planner(job, work, log)
+            plan = self._ask_planner(job, work, log, ctx)
         except AgentStopped as error:
             _stop_if([str(error)], log)
             raise  # not reached: _stop_if always stops when given a problem
@@ -135,7 +135,9 @@ class WriteContract:
         ctx.record_output(StageOutput(
             digests=(fingerprint,), text=f"contract {fingerprint[:12]} for {commit[:7]}"))
 
-    def _ask_planner(self, job: str, work: Path, log: RunLog) -> dict[str, Any]:
+    def _ask_planner(
+        self, job: str, work: Path, log: RunLog, ctx: StageContext,
+    ) -> dict[str, Any]:
         """Ask until the answer can be used, or there are no retries left."""
         prompt = _PROMPT.format(job=job)
         problem = ""
@@ -146,7 +148,8 @@ class WriteContract:
                     if problem else "")
             try:
                 return check_plan(ask(PLANNER, prompt + note, ANSWER_FORMAT,
-                                      folder=work, log=log, claude=self._claude), work)
+                                      folder=work, log=log, ctx=ctx,
+                                      claude=self._claude), work)
             except BadAnswer as error:
                 problem = str(error)
                 log.write(Speaker.ASTROMECH,
