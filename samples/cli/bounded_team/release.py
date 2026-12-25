@@ -4,8 +4,7 @@
         --run-id release-1 --resource <the project> \\
         --parameter work=<the agents' copy> --parameter state=<the state folder> \\
         --parameter contract=<the locked contract> --parameter fingerprint=<its fingerprint> \\
-        --parameter build=<the Build run's .build.json file> \\
-        --parameter tools=<the folder with the programs the checks use>
+        --parameter build=<the Build run's .build.json file>
 
 It stops for you to read <run id>.pr.md, which is exactly what will be made
 public. The project can be on GitHub (sign in with `gh auth login`) or on Azure
@@ -23,17 +22,16 @@ from astromech.models import Parameter, Stage
 from astromech.runner import Runbook
 
 from .build import CONTRACT
-from .setupcheck import STATE, TOOLS, WORK
-from .ship import Checklist, FinalChecks, Judge, OpenPullRequest, Prepare, Start
+from .setupcheck import STATE, WORK
+from .ship import Checklist, Judge, OpenPullRequest, Prepare, Start
 
 runbook = Runbook("bounded-team-release", [
     (Stage("start"), Start()),
-    (Stage("checks"), FinalChecks()),
     (Stage("checklist"), Checklist()),
     (Stage("verdict"), Judge()),
     (Stage("prepare"), Prepare()),
     (Stage("open-pr", gated=True), OpenPullRequest()),
 ], parameters=[
     Parameter("build", "What Build did: the .build.json file it wrote", required=True),
-    *CONTRACT, TOOLS, WORK, STATE,
+    *CONTRACT, WORK, STATE,
 ])

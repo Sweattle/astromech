@@ -9,7 +9,6 @@ command again.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -21,12 +20,9 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import clean_environment
 from .candidate import set_aside
-from .checks import check_problems, read_checks
 from .runlog import Level, RunLog, Speaker
 
 # The parameters that all three runbooks have.
-TOOLS = Parameter("tools", "The folder with the programs the checks use. Leave it empty if "
-                           "they are on this computer's PATH", default="")
 WORK = Parameter("work", "The agents' own copy of the project", required=True)
 STATE = Parameter("state", "The folder for the team's files: specs, records and logs",
                   required=True)
@@ -49,12 +45,6 @@ def text_parameter(parameters: Mapping[str, str], name: str) -> str:
     if not value:
         raise PreIssuanceFailure(f"start a new run with --parameter {name}=<something>")
     return value
-
-
-def tools_parameter(parameters: Mapping[str, str]) -> str:
-    """The tools folder, or nothing if there isn't one."""
-    tools = parameters.get("tools", "").strip()
-    return os.path.abspath(tools) if tools else ""
 
 
 def open_log(ctx: StageContext) -> RunLog:
@@ -93,14 +83,12 @@ class CheckSetup:
         work = path_parameter(ctx.parameters, "work")
         state = path_parameter(ctx.parameters, "state")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
-        checks = read_checks(ctx.parameters.get("checks", ""))
         log = open_log(ctx)
         log.write(Speaker.ASTROMECH, "Checking the setup")
 
         problems = [
             *_job_problems(ctx.parameters),
             *get_ready(work, state, repo, branch, log),
-            *check_problems(checks, tools_parameter(ctx.parameters), work),
             *claude_problems(self._claude),
         ]
         for problem in problems:

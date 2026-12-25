@@ -4,13 +4,11 @@
         --run-id plan-1 --resource <the project> \\
         --parameter job=<a text file describing the job> \\
         --parameter repo=<the repo's full address> --parameter branch=<the branch to work from> \\
-        --parameter "checks=<a command that tests the project>; <another>" \\
-        --parameter tools=<the folder with the programs they use> \\
         --parameter work=<the agents' copy> --parameter state=<the state folder>
 
 It gets the latest code, has the Planner write the contract, then stops for you to
-read it. The repo, the branch and the checks go in the contract, so Build and
-Release never ask for them. In a runbook set, keep them in a variable group.
+read it. The repo and the branch go in the contract, so Build and Release never
+ask for them. In a runbook set, keep them in a variable group.
 
 Approve it, run the same command again, and the contract is locked:
 
@@ -25,7 +23,7 @@ from astromech.runner import Runbook
 
 from .contract import WriteContract
 from .lock import LockContract
-from .setupcheck import STATE, TOOLS, WORK, CheckSetup
+from .setupcheck import STATE, WORK, CheckSetup
 
 runbook = Runbook("bounded-team-plan", [
     (Stage("check-setup"), CheckSetup()),
@@ -38,7 +36,5 @@ runbook = Runbook("bounded-team-plan", [
               required=True),
     Parameter("branch", "The branch to work from, which the pull request goes into",
               required=True),
-    Parameter("checks", "The commands that test the project, with a ; between them",
-              required=True),
-    TOOLS, WORK, STATE,
+    WORK, STATE,
 ])

@@ -5,8 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +20,7 @@ from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
 DONE, FAILED = 0, 1  # Astromech's exit codes
 
-# The pretend repo's one file. Running it is the pretend repo's test.
+# The pretend repo's one file.
 FILE = "src/cli.py"
 GOOD_CODE = {FILE: "x = 2\n"}
 
@@ -46,7 +44,7 @@ class BuildRun:
             "requirements": [{"id": 1, "must": "x is 2", "proof": "Run it"}],
             "files": [{"path": FILE, "new": False, "controls_checks": False}],
             "not_in_scope": [], "suggestions": ["Rename x to y"], "questions": [],
-            **terms("plan-1", str(folder / "original"), "main", [[sys.executable, FILE]])}
+            **terms("plan-1", str(folder / "original"), "main")}
         self.parameters = {"work": str(self.work), "state": str(self.state)}
         self.lock()
         self._common = ["--store", "sqlite", "--sqlite-path", str(folder / "state.db"),
@@ -201,18 +199,17 @@ def test_three_rejections_end_the_run_for_good(run: BuildRun) -> None:
     assert len(run.claude.prompts) == 6
 
 
-def test_failing_tests_reject_and_nobody_reviews(run: BuildRun) -> None:
-    run.code({FILE: "raise SystemExit('it broke')\n"})
-    run.code(GOOD_CODE)
+def test_the_code_is_never_run(run: BuildRun, tmp_path: Path) -> None:
+    ran = tmp_path / "ran"
+    run.code({FILE: f"open({str(ran)!r}, 'w')\n"})
     run.enforcer()
     run.reviewer()
     assert run.run() == DONE, run.printed
-    assert run.verdicts == [[("Astromech", False)], ALL_PASS]
-    assert "it broke" in run.claude.prompts[1]
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize("path", ["extra.py", "src/.venv/pytest.py"])
-def test_a_file_not_in_the_contract_rejects_before_anything_is_run(
+def test_a_file_not_in_the_contract_is_rejected_and_nothing_is_run(
     run: BuildRun, path: str, tmp_path: Path,
 ) -> None:
     ran = tmp_path / "ran"
@@ -332,64 +329,10 @@ def test_accepted_code_that_changes_before_the_end_is_not_accepted(
     assert "not what the Coder handed in" in run.printed
 
 
-def test_tests_that_change_gits_settings_stop_the_run(run: BuildRun) -> None:
-    run.code({FILE: "open('.git/hooks/pre-push', 'w').close()\n"})
-    run.enforcer()
-    assert run.run() == FAILED
-    assert "Git settings changed while the tests ran" in run.printed
-    assert len(run.claude.prompts) == 1
-
-
-@pytest.mark.parametrize("name", ["plan-1.locked.json", "build-1.build.json"])
-def test_tests_that_touch_the_contract_or_the_record_stop_the_run(
-    run: BuildRun, name: str,
-) -> None:
-    path = str(run.state / name)
-    run.code({FILE: f"open({path!r}, 'a').write(' ')\n"})
-    run.enforcer()
-    assert run.run() == FAILED
-    assert len(run.claude.prompts) == 1
-    assert run.verdicts == [[]]  # not even the tests' own pass is kept
-
-
-def test_tests_that_change_the_code_are_rejected(run: BuildRun) -> None:
-    run.code({FILE: "open('left.txt', 'w').close()\n"})
-    run.code(GOOD_CODE)
-    run.enforcer()
-    run.reviewer()
-    assert run.run() == DONE, run.printed
-    assert "Running the tests changed files: left.txt" in run.claude.prompts[1]
-
-
-def test_the_tests_get_no_tokens_and_a_throwaway_home(
-    run: BuildRun, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GH_TOKEN", "secret-token")
-    home = os.path.expanduser("~")
-    run.code({FILE: "import getpass, os\n"
-                    "assert getpass.getuser()\n"  # Astromech itself needs this one
-                    "assert 'secret-token' not in os.environ.values()\n"
-                    f"assert os.path.expanduser('~') != {home!r}\n"})
-    run.enforcer()
-    run.reviewer()
-    assert run.run() == DONE, run.log
-
-
-def test_tests_that_hang_are_stopped(run: BuildRun) -> None:
-    run.contract["limits"]["check_minutes"] = 0.05
-    run.lock()
-    run.code({FILE: "import time\ntime.sleep(60)\n"})
-    run.code(conflict="stop here")
-    assert run.run() == FAILED
-    assert "ran out of time" in run.claude.prompts[1]
-
-
 @pytest.mark.parametrize(("spoil", "problem"), [
     ("fingerprint", "not the contract with that fingerprint"),
     ("main moved", "main has moved"),
     ("ignored file", "files that Git ignores"),
-    ("broken before", "the checks fail before any change"),
-    ("tools inside", "tools folder is inside the work copy"),
     ("other repo", "not of someone/else"),
 ])
 def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
@@ -400,14 +343,9 @@ def test_start_refuses(run: BuildRun, spoil: str, problem: str) -> None:
     elif spoil == "ignored file":
         (run.work / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
         (run.work / ".env").write_text("x", encoding="utf-8")
-    elif spoil == "broken before":
-        run.contract["checks"] = [[sys.executable, "-c", "raise SystemExit(3)"]]
-        run.lock()
-    elif spoil == "other repo":
+    else:
         run.contract["publish"]["repo"] = "someone/else"
         run.lock()
-    else:
-        run.parameters["tools"] = str(run.work)
     assert run.run() == FAILED
     assert problem in run.printed
     assert run.claude.prompts == []

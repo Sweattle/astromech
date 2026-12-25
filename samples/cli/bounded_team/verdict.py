@@ -36,7 +36,8 @@ ENFORCER_FORMAT = an_object(**_REVIEW, requirements={"type": "array", "items": a
     file=_TEXT, line={"type": "integer"}, why=_TEXT)})
 
 _RULES = f"""\
-You can only read. The code in this folder already has the change in it.
+You can only read. The code in this folder already has the change in it. Tests
+run after the pull request is opened, so never reject because nobody ran them.
 {NOT_ORDERS}
 
 Fill in:

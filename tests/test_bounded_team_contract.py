@@ -41,8 +41,7 @@ class Bench:
     @property
     def parameters(self) -> dict[str, str]:
         return {"work": str(self.work), "state": str(self.state), "job": str(self.job),
-                "repo": "me/tool", "branch": "main",
-                "checks": "python -m pytest -q; python -m mypy"}
+                "repo": "me/tool", "branch": "main"}
 
     def run(self) -> None:
         WriteContract(self.claude.command).act(StageContext(
@@ -83,14 +82,13 @@ def test_the_contract_holds_the_plan_and_the_facts(bench: Bench) -> None:
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
     assert saved["publish"] == {
         "repo": "me/tool", "branch": "bounded-team/plan-1", "into": "main"}
-    assert saved["checks"] == [["python", "-m", "pytest", "-q"], ["python", "-m", "mypy"]]
     for part in ("> Fix the bug.", "1. The bug is gone", "- src/cli.py (change)\n",
                  "- tests/test_new.py (new file)\n",
                  "- Tidy the names", fingerprint,
                  "- Coder: claude-sonnet-5-6, medium effort, up to 30 minutes and $5 a call",
                  "- In me/tool, from branch bounded-team/plan-1 into main",
-                 "- Attempts at the job: 3", "- python -m pytest -q",
-                 "5.8 hours and $49 at list price"):
+                 "- Attempts at the job: 3",
+                 "4.5 hours and $49 at list price"):
         assert part in readable
     assert bench.written == ["plan-1.contract.json", "plan-1.contract.md"]
 
@@ -224,13 +222,13 @@ def test_if_git_cannot_say_the_run_stops(bench: Bench) -> None:
     ("tests/conftest.py", True), ("requirements-dev.txt", True), ("CLAUDE.md", True),
     ("src/cli.py", False), ("tests/test_new.py", False),
 ])
-def test_files_that_control_the_checks_are_pointed_out(
+def test_files_that_affect_the_tests_are_pointed_out(
     bench: Bench, path: str, marked: bool,
 ) -> None:
     bench.claude.answer({**GOOD, "files": [path]})
     bench.run()
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
-    assert ("**Controls the checks**" in readable) is marked
+    assert ("**Affects how the project is tested**" in readable) is marked
 
 
 @pytest.mark.parametrize("hidden", ["a\u200bb", "a\u202eb", "a\ufe0fb", "a\u3164b", "a\x1bb"])
