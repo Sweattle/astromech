@@ -273,6 +273,33 @@ def test_a_box_can_use_the_run_before_it(open_panel: Open, folder: Path) -> None
     _wait(board, "waiting")
 
 
+def test_a_reopened_panel_goes_on_from_where_the_set_was(open_panel: Open, folder: Path) -> None:
+    path = _with_run(folder, environments={}, variables={"Region": "west", "Account": "db"})
+    board = open_panel(f"--set={path}")
+    board.start(_page(board), {"account": "", "file": ""}, "")
+    _wait(board, "succeeded")
+    waiting = _wait(board, "waiting")
+
+    again = open_panel(f"--set={path}")
+    now = again.now()
+    assert again.about()["set"]["at"] == 1
+    assert (now["run_id"], now["state"]) == (waiting["run_id"], "waiting")
+    assert [one["state"] for one in now["boards"]] == ["succeeded", "waiting"]
+
+    # A finished run is lit, and never starts the next runbook a second time.
+    again.driver.new(waiting["run_id"])
+    assert again.now()["state"] == again.now()["state"] == "ready"
+    assert again.now()["boards"][0]["state"] == "succeeded"
+
+    other = open_panel(f"--set={path}", "--resource=another")
+    assert other.now()["run_id"] is None  # those runs were for something else
+
+    board.driver.approve(waiting["run_id"], waiting["stage"], waiting["for_approval"])
+    _wait(board, "succeeded")
+    fresh = open_panel(f"--set={path}").now()  # it has been all the way round
+    assert (fresh["run_id"], fresh["state"]) == (None, "ready")
+
+
 def test_one_environment_never_uses_a_run_from_another(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder)
     board = open_panel(f"--set={path}")
