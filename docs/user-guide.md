@@ -725,7 +725,7 @@ Loading a set never starts anything.
 | In a set | Meaning |
 | --- | --- |
 | `name` | What the page calls it. Default: the file's name |
-| `variables` | Values for the whole set |
+| `variables` | Values for the whole set. To share values between sets, use a [variable group](#variable-groups) |
 | `environments` | Values for each environment. You pick one on the page before the first run, and it stays until every run is put away with **New run** |
 | `required` | Variables that every environment must have a value of its own for. If one is missing, the set doesn't load. A whole-set value doesn't count, so Prod can't quietly use Test's |
 | `runbooks` | The runbooks, in order |
@@ -747,7 +747,8 @@ Loading a set never starts anything.
 `$(Name)` puts a variable's value in `resource` or a parameter. The closest value
 wins: this runbook, then the environment, then the whole set. What you type in a
 box beats them all. A variable with no value stops the run before it starts. The page says
-"From Prod" under a box that the environment you picked fills in.
+"From Prod" under a box that the environment you picked fills in, and names the
+[variable group](#variable-groups) if one did.
 
 `$(Plan.run)` is the id of the run that the set's `Plan` runbook last finished, for
 a parameter like `state/$(Plan.run).json`. If its newest run hasn't finished, there is
@@ -762,6 +763,45 @@ leaves a run that still needs you alone. Gate a stage that shouldn't run unasked
 
 Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's
 parameters as plain text too.
+
+### Variable groups
+
+A variable group is a named list of values that any set can use, so you keep a
+project's repo, branch and folders in one place. A set only says where they go,
+such as `"parameters": { "repo": "$(Repo)" }`. Use another group, and the same set
+works on another project.
+
+Choose **Variable groups** on the panel to add a group, change it or delete it. A
+new group starts with the names your set still needs. Then say what each group is
+for in this set:
+
+| For | Meaning |
+| --- | --- |
+| **Not used** | This set ignores it |
+| **Everything** | Every runbook in the set can use it |
+| **Only** a runbook | Just that runbook can use it |
+
+A set can use several groups. If a name is in more than one place, the first of
+these wins:
+
+1. What you type in a box
+2. A group for only this runbook
+3. The runbook's own `variables` in the set
+4. The environment
+5. A group for everything
+6. The set's `variables`
+
+Two groups for the same thing can't both set a name. The panel refuses it and says
+which name, so you never have to guess which one won.
+
+- **If nothing sets a name,** the page says which one, and the run doesn't start.
+- **A run keeps the values it started with.** Changing a group later doesn't change it.
+- **What a group is for can't change while the set has a run.** Choose **New run** on
+  each runbook first.
+- **Don't put passwords or keys in a group.** Values are kept as plain text.
+- **Groups are kept in** `variable-groups.json`, beside the SQLite file. It also says
+  which sets use them, by where the set's file is. If you move a set, pick its
+  groups again.
 
 ### Scomp Trace
 

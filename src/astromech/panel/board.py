@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .driver import Driver, Refused
+from .groups import GroupError, Library, UsedGroup, read_library, write_library
 from .picture import Pictures
 from .sets import Book, RunbookSet, SetError, Value, list_sets, load_set
 
@@ -32,9 +33,10 @@ class Board:
     def __init__(
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
+        groups: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
-        is where the picker looks for sets."""
+        is where the picker looks for sets, and `groups` the variable groups' file."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -43,6 +45,9 @@ class Board:
         self._environment: str | None = None
         self._done: set[str] = set()  # finished runs the panel has moved on from
         self._page = 0  # changes when the page has to be drawn again
+        self._groups_file = groups
+        self._library = Library()
+        self._version = 0  # changes when the variable groups do
         self._lock = threading.RLock()
         self.pictures = Pictures()
 
@@ -114,6 +119,7 @@ class Board:
     def start(self, page: int, parameters: Mapping[str, str], resource: str) -> None:
         """Start a run. An empty box gets its variable's value back."""
         with self._lock:
+            self._read_groups()  # what the page showed is what the run gets
             self._check_page(page)
             driver = self.driver
             if self._set is not None:
@@ -156,7 +162,8 @@ class Board:
         earlier = not self._set.environments
         return self._set.value(
             self._set.books[self._at], template, self._environment,
-            lambda name: self._drivers[names.index(name)].last_finished(earlier=earlier))
+            lambda name: self._drivers[names.index(name)].last_finished(earlier=earlier),
+            self._groups())
 
     def _hidden(self) -> dict[str, Value]:
         """What the set decides, so it gets no box."""
@@ -173,17 +180,89 @@ class Board:
         if page != self._page:
             raise Refused("The panel has moved on. Look again.")
 
+    # -- variable groups ------------------------------------------------ #
+
+    def _read_groups(self) -> None:
+        """Another panel may have changed them."""
+        if self._groups_file is None or self._set is None:
+            return
+        try:
+            library = read_library(self._groups_file)
+        except GroupError as error:
+            raise Refused(str(error)) from error
+        if library != self._library:
+            self._library = library
+            self._version += 1
+            self._page += 1
+
+    def _set_file(self) -> Path:
+        if self._set is None or self._groups_file is None:
+            raise Refused("Pick a runbook set first.")
+        return self._set.path.resolve()
+
+    def _groups(self) -> list[UsedGroup]:
+        """The groups this set uses. One for a runbook it no longer has counts for nothing."""
+        if self._set is None or self._groups_file is None:
+            return []
+        names = {None, *(book.name for book in self._set.books)}
+        return [group for group in self._library.used_by(self._set_file())
+                if group.runbook in names]
+
+    def _change_groups(self, change: Callable[[Library], Library]) -> None:
+        assert self._groups_file is not None
+        try:
+            write_library(self._groups_file, change(self._library))
+        except GroupError as error:
+            raise Refused(str(error)) from error
+        self._read_groups()
+
+    def save_group(
+        self, version: int, old: str | None, name: str, variables: Sequence[tuple[str, str]],
+    ) -> None:
+        """Add a group, or change the one called `old`."""
+        with self._lock:
+            self._check_version(version)
+            self._change_groups(lambda library: library.save(old, name, variables))
+
+    def delete_group(self, version: int, name: str) -> None:
+        with self._lock:
+            self._check_version(version)
+            self._change_groups(lambda library: library.delete(name))
+
+    def use_group(self, page: int, name: str, used: bool, runbook: str | None) -> None:
+        """Say what a group is for in this set: one runbook, everything or nothing."""
+        with self._lock:
+            place = self._set_file()
+            self._read_groups()
+            self._check_page(page)
+            assert self._set is not None
+            if runbook is not None and runbook not in {book.name for book in self._set.books}:
+                raise Refused("There is no such runbook in this set.")
+            if self._locked():
+                raise Refused("This set has a run. Choose New run on each runbook, "
+                              "then change its groups.")
+            self._change_groups(lambda library: library.use(place, name, runbook) if used
+                                else library.stop_using(place, name))
+
+    def _check_version(self, version: int) -> None:
+        self._set_file()
+        self._read_groups()
+        if version != self._version:
+            raise Refused("The variable groups were changed somewhere else. "
+                          "Go back to the list and open it again.")
+
     # -- what the page shows -------------------------------------------- #
 
     def about(self) -> dict[str, Any]:
         """The runbook that is showing, with its boxes filled in."""
         with self._lock:
+            self._read_groups()
             shown: dict[str, Any] = {
                 "page": self._page, "set": None, "can_pick": self._folder is not None,
                 "runbook": None, "fields": [], "lists_parameters": True, "resource": "",
                 "resource_note": "", "resource_by_variable": False,
                 "resource_hidden": False, "show": None, "tick": None, "user": "",
-                "labels": {},
+                "labels": {}, "groups": None,
             }
             if not self._drivers:
                 return shown
@@ -201,6 +280,15 @@ class Board:
                               "by_variable": value.by_variable}
                 field["browse"] = field["name"] in book.browse
             place = self._value(book.resource)
+            if self._groups_file is not None:
+                used = {group.name: group for group in self._groups()}
+                shown["groups"] = {
+                    "version": self._version, "unset": self._set.unset(list(used.values())),
+                    "all": [{"name": name, "variables": dict(values), "used": name in used,
+                             "runbook": used[name].runbook if name in used else None}
+                            for name, values in sorted(self._library.groups.items(),
+                                                       key=lambda one: one[0].casefold())],
+                }
             return {
                 **shown, "resource": place.text or "", "resource_note": place.note,
                 "resource_by_variable": place.by_variable,
@@ -220,6 +308,7 @@ class Board:
     def now(self) -> dict[str, Any]:
         """Where the runbook that is showing has got to, and the others' stages."""
         with self._lock:
+            self._read_groups()
             page, environment, at = self._page, self._environment, self._at
             drivers = self._drivers
             hidden = self._hidden()

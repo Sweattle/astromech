@@ -3,6 +3,7 @@
 - `driver.py`  starts, watches and approves a run, by running `astromech` itself
 - `times.py`   works out how long it took, from the audit trail
 - `sets.py`    reads a runbook set: runbooks in order, and their variables
+- `groups.py`  keeps the variable groups that sets can use
 - `board.py`   holds what is loaded: one runbook, or a set
 - `picture.py` takes a picture of the web page a run left
 - `server.py`  serves the page and takes its button presses, on this computer only

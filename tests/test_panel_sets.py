@@ -138,7 +138,7 @@ def test_a_variable_with_no_value_is_not_filled_in(folder: Path) -> None:
      r"Prod has no \$\(Account\)"),
     ({"environments": {"Test": {"Account": " "}}}, r"Test has no \$\(Account\)"),
     ({"environments": {}}, r"Failover has no \$\(Account\)"),
-    ({"variables": {}}, r"uses \$\(Region\), but nothing sets it"),
+    ({"runbooks": [{"runbook": "a:b", "resource": "$(Gone.run)"}]}, "no runbook here has that name"),
     ({"variables": {"Region": 5}}, "text values"),
     ({"enviroments": {}}, "enviroments"),
     ({"runbooks": []}, "at least one"),

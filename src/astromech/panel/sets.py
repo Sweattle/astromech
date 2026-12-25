@@ -1,18 +1,20 @@
 """Runbook sets: a JSON file that lists runbooks in the order they are used.
 
-A set can hold variables, and different values for each environment. A parameter
-says ``$(Name)`` to use one. Only the set's file knows about variables: a runbook
-still gets plain text for each parameter.
+A set can hold variables, and different values for each environment. It can also
+use variable groups (see `groups.py`). A parameter says ``$(Name)`` to use one. A
+runbook knows nothing about variables: it gets plain text for each parameter.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .groups import UsedGroup
 
 _VARIABLE = re.compile(r"\$\(([^()]*)\)")
 _RUN = ".run"  # $(Plan.run) is the id of the run that Plan last finished
@@ -64,22 +66,30 @@ class RunbookSet:
     def value(
         self, book: Book, template: str, environment: str | None,
         last_run: Callable[[str], str | None] = lambda name: None,
+        groups: Sequence[UsedGroup] = (),
     ) -> Value:
         """`template` with its variables filled in. The closest value wins: the
-        runbook's own, then the environment's, then the whole set's. `last_run`
-        gives $(Name.run), the run a runbook of this set last finished."""
+        runbook's, then the environment's, then everything's. For a runbook and
+        for everything, a group somebody picked beats what the set's file says.
+        `last_run` gives $(Name.run), the run a runbook of this set last finished."""
         own = self.environments[environment] if environment is not None else {}
+        places: list[tuple[str, Mapping[str, str]]] = [  # where from, and its values
+            *((group.name, group.variables) for group in groups if group.runbook == book.name),
+            ("", book.variables),
+            (environment or "", own),
+            *((group.name, group.variables) for group in groups if group.runbook is None),
+            ("", self.variables),
+        ]
         missing: list[str] = []
-        from_environment = False
+        came_from: list[str] = []
         before: list[str] = []  # the runbooks whose runs it uses
         unfinished: list[str] = []
 
         def fill(found: re.Match[str]) -> str:
-            nonlocal from_environment
             name = found[1]
-            for values in (book.variables, own, self.variables):
+            for place, values in places:
                 if name in values:
-                    from_environment |= values is own
+                    came_from.append(place)
                     return values[name]
             runbook = name.removesuffix(_RUN)
             if runbook != name and runbook in {one.name for one in self.books}:
@@ -90,14 +100,31 @@ class RunbookSet:
             return ""
 
         text = _VARIABLE.sub(fill, template)
-        sources = [*before, *([environment] if environment and from_environment else [])]
-        note = f"From {' and '.join(dict.fromkeys(sources))}" if sources else ""
+        sources = dict.fromkeys(place for place in [*before, *came_from] if place)
+        note = f"From {' and '.join(sources)}" if sources else ""
         if unfinished:
             note = f"Finish {' and '.join(dict.fromkeys(unfinished))} first"
         if missing:
-            note = (f"{environment} has no {' or '.join(dict.fromkeys(missing))}" if environment
-                    else f"Pick {' or '.join(self.environments)}")
+            names = " or ".join(dict.fromkeys(missing))
+            if not any(name in values for name in missing
+                       for values in self.environments.values()):
+                note = f"Nothing sets {names}. Put it in a variable group"
+            elif environment:
+                note = f"{environment} has no {names}"
+            else:
+                note = f"Pick {' or '.join(self.environments)}"
         return Value(None if missing or unfinished else text, note, "$(" in template)
+
+    def unset(self, groups: Sequence[UsedGroup]) -> list[str]:
+        """The variables its runbooks use that nothing gives a value."""
+        somewhere = set(self.variables).union(
+            *self.environments.values(), *(group.variables for group in groups))
+        runs = {f"{book.name}{_RUN}" for book in self.books}
+        found = [name for book in self.books
+                 for text in (book.resource, *book.parameters.values(), *book.tick.values())
+                 for name in _VARIABLE.findall(text)
+                 if name not in somewhere and name not in runs and name not in book.variables]
+        return list(dict.fromkeys(found))
 
 
 def _texts(problems: list[str], where: str, raw: object) -> dict[str, str]:
@@ -227,8 +254,8 @@ def _book(
                 continue
             if not _NAME.fullmatch(variable):
                 problems.append(f"{where}: $({variable}) isn't a variable name.")
-            else:
-                problems.append(f"{where} uses $({variable}), but nothing sets it.")
+            elif variable.endswith(_RUN):  # any other name can come from a variable group
+                problems.append(f"{where} uses $({variable}), but no runbook here has that name.")
     return Book(
         name=plain["name"] or entry["runbook"], runbook=entry["runbook"],
         resource=plain["resource"], parameters=parameters, variables=own,
