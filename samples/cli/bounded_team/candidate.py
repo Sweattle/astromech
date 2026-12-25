@@ -113,8 +113,8 @@ def set_aside(work: Path) -> str:
     branch = ""
     if left != clean:
         commit = make_commit(work, left, head, "What the bounded team left here")
-        branch = f"set-aside/{commit[:12]}"
-        _git(work, "branch", "--no-track", branch, commit)
+        branch = f"set-aside/{left[:12]}"  # named after the code, so the same code is kept once
+        _git(work, "branch", "--force", "--no-track", branch, commit)
         _git(work, "reset", "--quiet")
         try:
             put_back(work, changed_files(work, clean, left), clean)
