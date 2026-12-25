@@ -123,6 +123,11 @@ def test_doing_what_a_missing_value_says_carries_the_trip_on(
     assert "region" not in _parameters(env, "plan", "1-Plan")  # it kept what it began with
     code, text = env.cli(*go, "--run-id", "1", "--parameter", "region=east")
     assert code == EXIT_USAGE and "1-Apply cannot carry on: region" in text
+    assert env.cli("approve", "--set", path, "--name", "Apply", "--run-id", "1",
+                   "--stage", "swap", "--by", "ann")[0] == 0
+    for _ in range(2):  # the same command carries on, and is harmless once all is done
+        code, text = env.cli(*go, "--run-id", "1", "--parameter", "region=west")
+        assert code == 0, text
 
     code, text = env.cli(*go, "--run-id", "2")
     assert "add --name Apply" in text

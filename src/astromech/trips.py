@@ -173,8 +173,8 @@ def check_typed(
 ) -> None:
     """Refuse what was typed, for every runbook it would go to, before any starts.
 
-    A finished run is only skipped, so it can't refuse a value that a runbook
-    still to start would take."""
+    A finished run is only skipped, so it can't refuse a value that is for
+    another runbook: one that isn't finished, or that ran with exactly that."""
     unknown = [name for name in typed
                if not any(name in step.names
                           or name in getattr(records.get(step.book.name), "parameters", {})
@@ -183,9 +183,26 @@ def check_typed(
         who = ("No runbook in this set has" if len(chosen) > 1
                else f"{chosen[0].book.name} doesn't have")
         raise TripError(f"{who} the parameter(s) {', '.join(unknown)}.")
-    to_start = [step for step in chosen if step.book.name not in records]
-    wanted = {name for step in to_start for name in step.names}
-    for step in chosen:
+
+    def finished(step: Step) -> bool:
+        record = records.get(step.book.name)
+        return record is not None and record.state is RunState.SUCCEEDED
+
+    def for_another(name: str) -> bool:
+        for step in chosen:
+            record = records.get(step.book.name)
+            if record is None or not finished(step):
+                if name == "resource" or name in step.names:
+                    return True
+            elif name == "resource":
+                if resource and resource.strip() == record.resource_id:
+                    return True
+            elif record.parameters.get(name) == typed.get(name):
+                return True
+        return False
+
+    # The unfinished ones first: if one refuses, that is the one to hear about.
+    for step in sorted(chosen, key=finished):
         book, record = step.book, records.get(step.book.name)
         saved = record.parameters if record is not None else {}
         mine = {name: value for name, value in typed.items()
@@ -205,9 +222,8 @@ def check_typed(
                                        else saved.get(name) != value)]
         if resource and resource.strip() != record.resource_id:
             differs.append("resource")
-        if record.state is RunState.SUCCEEDED:
-            differs = [name for name in differs if name not in wanted
-                       and not (name == "resource" and to_start)]
+        if finished(step):
+            differs = [name for name in differs if not for_another(name)]
         if differs:
             raise TripError(
                 f"run {trip.run_id(step)} cannot carry on: {', '.join(differs)} differ from "
