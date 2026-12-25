@@ -156,13 +156,14 @@ def on_server(work: Path, branch: str) -> str:
 
 
 def repo_problems(work: Path, repo: str) -> list[str]:
-    """Whether the work copy is a copy of some other project."""
+    """Whether the work copy is a copy of some other project. `repo` is a full
+    address: a short name would mean guessing who hosts it."""
     if not (work / ".git").exists():
         return []  # git_problems says so
     origin = _run(["git", "remote", "get-url", "origin"], work)
     given, wanted = (text.replace("\\", "/").rstrip("/").removesuffix(".git").lower()
                      for text in (origin, repo))
-    if given == wanted or given.endswith((f"/{wanted}", f":{wanted}")):
+    if given == wanted:
         return []
     return [f"the work copy is a copy of {origin or 'nothing'}, not of {repo}: check the work "
             "and repo parameters"]
