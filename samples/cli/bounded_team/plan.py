@@ -7,8 +7,8 @@
         --parameter work=<the agents' copy> --parameter state=<the state folder>
 
 It gets the latest code, has the Planner write the contract, then stops for you to
-read it. The repo and the branch go in the contract, so Build and Release never
-ask for them. In a runbook set, keep them in a variable group.
+read it: <run id>.contract.md in the state folder. The repo and the branch go in
+the contract, so Build and Release never ask for them. In a runbook set, keep them in a variable group.
 
 Approve it, run the same command again, and the contract is locked:
 

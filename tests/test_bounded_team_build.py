@@ -116,7 +116,8 @@ def test_accepted_first_time(run: BuildRun) -> None:
     run.reviewer()
     assert run.run() == DONE, run.printed
     assert run.verdicts == [ALL_PASS]
-    assert f"Accepted on attempt 1. The code's fingerprint: {tree_id(run.work)}" in run.log
+    assert "Accepted on attempt 1" in run.log
+    assert run.record["attempts"][0]["tree"] == tree_id(run.work)
     # Left for you to look at: nothing committed, nothing staged.
     assert git(run.work, "rev-parse", "HEAD") == run.contract["commit"]
     assert git(run.work, "diff", "--cached", "--name-only") == ""

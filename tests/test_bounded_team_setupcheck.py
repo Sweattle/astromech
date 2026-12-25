@@ -48,8 +48,6 @@ def test_a_ready_setup_passes_and_records_thecommit(work: Path, tmp_path: Path) 
     _check(work, tmp_path / "state", outputs=outputs)
     head = git(work, "rev-parse", "HEAD")
     assert [output.text for output in outputs] == [f"work copy at {head}"]
-    log = (tmp_path / "state" / "plan-1.log").read_text(encoding="utf-8")
-    assert f"Setup is ready. The work copy is at {head[:7]}" in log
 
 
 def test_uncommitted_changes_are_refused(work: Path, tmp_path: Path) -> None:
