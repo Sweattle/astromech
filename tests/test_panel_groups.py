@@ -49,7 +49,8 @@ def _board(folder: Path, **changes: Any) -> Board:
 
 def _id(board: Board, name: str) -> int:
     [group] = [one for one in board.about()["groups"]["all"] if one["name"] == name]
-    return group["id"]
+    number: int = group["id"]
+    return number
 
 
 def _save(board: Board, name: str, old: str | None = None, **variables: str) -> None:
