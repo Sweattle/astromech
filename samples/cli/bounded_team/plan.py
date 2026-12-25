@@ -3,7 +3,7 @@
     astromech run --store sqlite --runbook samples.cli.bounded_team.plan:runbook \\
         --run-id plan-1 --resource <the project> \\
         --parameter job=<a text file describing the job> \\
-        --parameter repo=<owner/name> --parameter branch=<the branch to work from> \\
+        --parameter repo=<the repo's full address> --parameter branch=<the branch to work from> \\
         --parameter "checks=<a command that tests the project>; <another>" \\
         --parameter tools=<the folder with the programs they use> \\
         --parameter work=<the agents' copy> --parameter state=<the state folder>
@@ -34,7 +34,8 @@ runbook = Runbook("bounded-team-plan", [
 ], parameters=[
     Parameter("job", "A text file that says what you want done, in your own words",
               required=True),
-    Parameter("repo", "The project's repo, such as owner/name", required=True),
+    Parameter("repo", "The full address of the project's repo, as you would clone it",
+              required=True),
     Parameter("branch", "The branch to work from, which the pull request goes into",
               required=True),
     Parameter("checks", "The commands that test the project, with a ; between them",

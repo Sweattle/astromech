@@ -102,11 +102,13 @@ def test_what_the_project_gives_is_checked(
 
 
 @pytest.mark.parametrize(("origin", "repo", "same"), [
-    ("https://github.com/Me/tool.git", "me/tool", True),
-    ("git@github.com:me/tool.git", "me/tool", True),
+    ("https://github.com/Me/tool.git", "https://github.com/me/tool/", True),
+    ("https://dev.azure.com/me/app/_git/tool", "https://dev.azure.com/me/app/_git/tool", True),
+    ("git@example.com:me/tool.git", "git@example.com:me/tool", True),
     ("https://github.com/me/tool", "https://github.com/me/tool.git", True),
-    ("https://github.com/me/tool.git", "me/other", False),
-    ("https://github.com/notme/tool.git", "me/tool", False),
+    ("https://github.com/me/tool.git", "https://github.com/me/other", False),
+    ("https://github.com/me/tool.git", "https://example.com/me/tool", False),
+    ("https://github.com/me/tool.git", "me/tool", False),
 ])
 def test_the_work_copy_must_be_of_that_repo(
     work: Path, origin: str, repo: str, same: bool,
