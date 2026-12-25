@@ -469,7 +469,9 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
     _wait(board, "succeeded")
     board.choose(_page(board), 0)
     board.driver.new(second)
+    assert board.now()["boards"][1]["state"] == "succeeded"
     board.start(_page(board), {"account": "", "file": ""}, "")
+    assert board.now()["boards"][1]["state"] != "succeeded"  # not done for this job yet
     _wait(board, "succeeded")
     assert board.now()["run_id"] != waiting["run_id"] and board.about()["set"]["at"] == 1
     _wait(board, "waiting")

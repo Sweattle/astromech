@@ -180,6 +180,11 @@ class Board:
                 except SetError as error:
                     raise Refused(str(error)) from error
             driver.start(parameters, resource)
+            # What comes after it hasn't been done for this job yet, so its lights go out.
+            for later in self._drivers[self._at + 1:]:
+                last = later.now()
+                if last["state"] == "succeeded":
+                    later.new(last["run_id"])
 
     def _value(self, template: str, at: int | None = None) -> Value:
         """Filled in for the runbook at `at`, or else the one that is showing."""
