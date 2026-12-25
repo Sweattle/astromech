@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from astromech.cli import EXIT_USAGE, main
+from astromech.groups import read_library
 
 
 def test_the_groups_command_keeps_the_rules(tmp_path: Path) -> None:
@@ -46,3 +47,29 @@ def test_the_groups_command_keeps_the_rules(tmp_path: Path) -> None:
     assert groups("delete", "First", "--even-if-used")[0] == 0
     code, text = groups("list")
     assert code == 0 and text.splitlines() == ["Two: Repo"]
+
+
+def test_groups_set_matches_variable_names_case_insensitively(tmp_path: Path) -> None:
+    file = tmp_path / "groups.json"
+    options = ["--groups-file", str(file)]
+    out = io.StringIO()
+    assert main(["groups", "create", "Demo", "Repo=one", "Branch=develop", *options],
+                environ={}, stdout=out) == 0
+
+    assert main(["groups", "set", "Demo", "repo=two", *options],
+                environ={}, stdout=out) == 0
+    group, = read_library(file).groups.values()
+    assert group.variables == {"Repo": "two", "Branch": "develop"}
+
+
+def test_groups_remove_matches_variable_names_case_insensitively(tmp_path: Path) -> None:
+    file = tmp_path / "groups.json"
+    options = ["--groups-file", str(file)]
+    out = io.StringIO()
+    assert main(["groups", "create", "Demo", "Repo=one", "Branch=develop", *options],
+                environ={}, stdout=out) == 0
+
+    assert main(["groups", "remove", "Demo", "repo", *options],
+                environ={}, stdout=out) == 0
+    group, = read_library(file).groups.values()
+    assert group.variables == {"Branch": "develop"}
