@@ -73,7 +73,8 @@ class Job:
                        *ignored_files(self.work)})
 
     def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
-            check: Callable[[dict[str, Any]], T], claude: Sequence[str]) -> T:
+            check: Callable[[dict[str, Any]], T], claude: Sequence[str],
+            attempt: int | None = None) -> T:
         """Ask until the answer can be used, or this run has no retries left."""
         role = approved_role(self.contract, speaker)
         note = ""
@@ -81,7 +82,8 @@ class Job:
             self.say(f"The {speaker.value} is working")
             try:
                 return check(ask(role, prompt + note, answer_format,
-                                 folder=self.work, log=self.log, claude=claude))
+                                 folder=self.work, log=self.log, attempt=attempt,
+                                 claude=claude))
             except AgentStopped as error:
                 self.stop(str(error))
             except BadAnswer as error:

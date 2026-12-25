@@ -270,6 +270,65 @@ def test_a_bad_answer_is_asked_again(run: BuildRun) -> None:
     assert run.record["retries_used"] == 1
 
 
+def usage(start: int) -> dict[str, int]:
+    """Four different token counts, so a swapped label would show."""
+    return {"input_tokens": start + 1, "cache_creation_input_tokens": start + 2,
+            "cache_read_input_tokens": start + 3, "output_tokens": start + 4}
+
+
+def counted(start: int) -> str:
+    """How the log shows `usage(start)`."""
+    return (f"normal input {start + 1}, cache writes {start + 2}, "
+            f"cache reads {start + 3}, output {start + 4}")
+
+
+def token_lines(run: BuildRun, who: str) -> list[str]:
+    return [line for line in run.log.splitlines() if f"Tokens for the {who} " in line]
+
+
+def test_the_log_shows_what_a_call_used(run: BuildRun) -> None:
+    earlier = json.dumps({"type": "assistant", "message": {
+        "model": "claude-sonnet-5-6", "content": [], "usage": usage(900)}})
+    run.claude.answer({"summary": "Done", "conflict": ""}, model="claude-sonnet-5-6",
+                      changes=GOOD_CODE, first=earlier + "\n", usage=usage(100))
+    run.enforcer()
+    run.reviewer()
+    assert run.run() == DONE, run.printed
+    [line] = token_lines(run, "Coder")
+    assert f"Tokens for the Coder (claude-sonnet-5-6), attempt 1: {counted(100)}]LOG]!>" in line
+    assert 'component="Astromech"' in line
+
+
+def test_a_failed_call_is_counted(run: BuildRun) -> None:
+    run.claude.fail("success", "You've hit your limit", usage=usage(200))
+    assert run.run() == FAILED
+    assert "You've hit your limit" in run.printed
+    [line] = token_lines(run, "Coder")
+    assert counted(200) in line
+
+
+def test_a_call_asked_again_is_counted_both_times(run: BuildRun) -> None:
+    run.code(GOOD_CODE)
+    run.claude.answer({**PASS, "findings": REJECT["findings"], "requirements": [MET]},
+                      usage=usage(300))
+    run.claude.answer({**PASS, "requirements": [MET]}, usage=usage(400))
+    run.reviewer()
+    assert run.run() == DONE, run.printed
+    first, second = token_lines(run, "Enforcer")
+    assert counted(300) in first
+    assert counted(400) in second
+
+
+def test_a_call_with_no_counts_says_so(run: BuildRun) -> None:
+    run.code(GOOD_CODE)
+    run.enforcer()
+    run.reviewer()
+    assert run.run() == DONE, run.printed
+    [line] = token_lines(run, "Coder")
+    assert "attempt 1: Claude Code reported no token counts]LOG]!>" in line
+    assert " 0" not in line.split("]LOG]!>")[0]  # no made-up count
+
+
 def test_retries_are_counted_over_the_whole_run(run: BuildRun) -> None:
     run.code(GOOD_CODE)
     run.claude.answer(None)

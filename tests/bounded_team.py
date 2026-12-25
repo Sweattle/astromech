@@ -86,11 +86,13 @@ class PretendClaude:
 
     def answer(self, answer: Any, *, first: str = "",
                model: str = "claude-opus-5-6",
-               changes: dict[str, str] | None = None, forced: bool = False) -> None:
+               changes: dict[str, str] | None = None, forced: bool = False,
+               usage: dict[str, int] | None = None) -> None:
         """Line up a normal, finished call in which `model` gives this answer.
 
         `changes` are files it writes first: a path and what to put in it. They
         need permission to save edits, unless `forced`: a change that got in anyway.
+        `usage` is the token counts it reports at the end; without it, none.
         """
         if changes:
             (self._folder / f"changes-{self._lined_up}").write_text(
@@ -100,12 +102,15 @@ class PretendClaude:
         says = json.dumps({"type": "assistant", "message": {"model": model, "content": []}})
         self.reply(first + says + "\n" + json.dumps({
             "type": "result", "subtype": "success", "is_error": False,
-            "duration_ms": 2000, "total_cost_usd": 0.05, "structured_output": answer}))
+            "duration_ms": 2000, "total_cost_usd": 0.05, "structured_output": answer,
+            **({} if usage is None else {"usage": usage})}))
 
-    def fail(self, subtype: str, result: str | None = None) -> None:
+    def fail(self, subtype: str, result: str | None = None,
+             usage: dict[str, int] | None = None) -> None:
         """Line up a call that ends in an error."""
         self.reply(json.dumps({
-            "type": "result", "subtype": subtype, "is_error": True, "result": result}))
+            "type": "result", "subtype": subtype, "is_error": True, "result": result,
+            **({} if usage is None else {"usage": usage})}))
 
     @property
     def prompts(self) -> list[str]:
