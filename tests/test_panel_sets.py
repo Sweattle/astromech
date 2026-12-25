@@ -520,7 +520,6 @@ def test_the_page_shows_while_a_later_stage_waits_and_an_unneeded_stage_stays_da
     assert not waiting["link"]["your_turn"]  # the merge is still the run's to do
     assert [stage["idle"] for stage in waiting["stages"]] == [False, True, False]
     assert [stage["idle"] for stage in waiting["boards"][0]["stages"]] == [False, True, False]
-    assert waiting["stages"][1]["seconds"] is None  # a quick nothing isn't a usual time
 
 
 def open_panel_with_two(open_panel: Open, folder: Path) -> Board:

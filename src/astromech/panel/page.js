@@ -473,7 +473,7 @@ let needed = null;  // what the run on show needs you for
 let neededOn = null;
 let speaker = null;
 function callOut(need) {
-  if (need && need !== needed && neededOn === now.page && $("comlink").ariaPressed === "true") beep();
+  if (need && need !== needed && neededOn === now.page && $("comlink").ariaPressed === "true") beep(WAKE_SECONDS);
   needed = need;
   neededOn = now.page;
 }
@@ -482,16 +482,23 @@ function wakeSpeaker() {  // a browser allows no sound until you press something
   speaker ??= new AudioContext();
   if (speaker.state === "suspended") speaker.resume().catch(() => {});
 }
-addEventListener("pointerdown", wakeSpeaker);
-addEventListener("keydown", wakeSpeaker);
+for (const pressed of ["pointerdown", "pointerup", "keydown"]) addEventListener(pressed, wakeSpeaker);
 
 const FADE = [0, 0.6, 0.95, 1, 0.9, 0.7, 0.45, 0.28, 0.16, 0.07, 0];  // how loud a bip is, start to end
 // A struck metal bar's overtones: how high each is, how loud, and how many seconds it rings
 const METAL = [[1, 1, 0.055], [2.76, 0.3, 0.1], [5.4, 0.14, 0.13]];
-function beep() {  // two short bips, whose pitch wobbles fast enough to warble
+const WAKE_SECONDS = 1.5;
+function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to warble
   if (speaker?.state !== "running") return;
+  const start = speaker.currentTime + wake;
+  if (wake) {  // a monitor's speakers sleep when it is quiet: a hum too soft to hear wakes them
+    const hum = new OscillatorNode(speaker, { frequency: 60 });
+    hum.connect(new GainNode(speaker, { gain: 0.002 })).connect(speaker.destination);
+    hum.start();
+    hum.stop(start + 0.5);
+  }
   for (const [wait, loud] of [[0.03, 0.25], [0.25, 0.28]]) {
-    const at = speaker.currentTime + wait;
+    const at = start + wait;
     const wobble = new OscillatorNode(speaker, { frequency: 87 });
     const depth = new GainNode(speaker, { gain: 137 });
     wobble.connect(depth);
