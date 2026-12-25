@@ -12,6 +12,7 @@ twice, by separate calls:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -128,7 +129,7 @@ def check_verdict(
     try:
         result: dict[str, Any] = {
             "verdict": answer["verdict"],
-            "title": tidy(answer["title"]),
+            "title": _title(answer["title"]),
             "items": [{"id": item["id"], "met": item["met"], "file": item["file"],
                        "line": item["line"], "why": tidy(item["why"])}
                       for item in list_in(answer, "items")],
@@ -142,11 +143,6 @@ def check_verdict(
 
     if result["verdict"] not in (RELEASE, HOLD):
         raise BadAnswer(f"{result['verdict']!r} is not a verdict")
-    # A pull request page acts on these: @ tells a person, # links or closes an issue, and
-    # some words in brackets switch the checks off.
-    if len(result["title"]) > _LONGEST_TITLE or set("@#[]") & set(result["title"]):
-        raise BadAnswer(f"the title must be at most {_LONGEST_TITLE} characters, "
-                        "without @, #, [ or ]")
     wanted, ids = [item["id"] for item in checklist], [item["id"] for item in result["items"]]
     if sorted(ids, key=str) != sorted(wanted, key=str):
         raise BadAnswer(f"it must answer items {wanted} once each, not {ids}")
@@ -163,6 +159,18 @@ def check_verdict(
     if result["verdict"] == HOLD and not against:
         raise BadAnswer("it says HOLD but gives no reason")
     return result
+
+
+def _title(text: str) -> str:
+    """The title, made fit for a pull request. The owner reads it before it is sent,
+    so a poor one isn't worth asking for the whole verdict again."""
+    # A pull request page acts on these: @ tells a person, # links or closes an issue, and
+    # some words in brackets switch the checks off.
+    title = tidy(re.sub(r"[@#\[\]]", "", text))
+    if len(title) <= _LONGEST_TITLE:
+        return title
+    whole_words = title[:_LONGEST_TITLE + 1].rpartition(" ")[0]
+    return whole_words.rstrip(" ,;:-") or title[:_LONGEST_TITLE]
 
 
 def reasons(result: Mapping[str, Any], checklist: Sequence[Mapping[str, Any]]) -> list[str]:

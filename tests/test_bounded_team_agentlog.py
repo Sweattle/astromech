@@ -58,6 +58,14 @@ def test_what_it_says_about_a_change_is_shown_with_it(watched: Watched) -> None:
         ("Coder", "1", "  - x = 0"), ("Coder", "1", "  + x = 1")]
 
 
+def test_an_agent_that_only_reads_says_what_it_is_checking(watched: Watched) -> None:
+    watched.add(_said({"type": "text", "text": "Now the tests.\n**CHECKING: 0 is kept.**\n"}))
+    watched.use("Read", file_path=str(watched.folder / "a.py"))
+    watched.add(_said({"type": "text", "text": "CHECKING:"}))
+    watched.add(_said({"type": "text", "text": "CHECKING: a\nCHECKING: b"}))
+    assert watched.messages() == ["CHECKING: 0 is kept", "CHECKING: a", "CHECKING: b"]
+
+
 def test_looking_around_is_not_shown(watched: Watched) -> None:
     watched.add(_said({"type": "text", "text": "I will read cli.py first."}))
     watched.use("Read", file_path=str(watched.folder / "src" / "cli.py"))

@@ -9,17 +9,23 @@ the log shows:
       - best = 0
       + best = xs[0]
 
+or, for an agent that only reads:
+
+    CHECKING: an empty list gives nothing back
+
 The log is for the owner, so it shows what an agent changes and why, and what goes
 wrong. Reading and searching are left out, and so is what it says about them.
 
 An agent's private thinking is never sent to us, only what it says out loud.
-So `EXPLAIN` goes in the prompt of an agent that makes changes, to make it say why.
+So `EXPLAIN` goes in the prompt of an agent that makes changes, to make it say why,
+and `KEEP_POSTED` in the prompt of one that only reads, so it isn't silent for minutes.
 """
 
 from __future__ import annotations
 
 import difflib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +35,14 @@ EXPLAIN = (
     "Before each change to a file, say in one plain sentence what you are about to "
     "change and why. Say nothing about reading or searching."
 )
+KEEP_POSTED = (
+    "The owner is watching you work. Each time you move on to something else, and once "
+    "more before you answer, first write one short line that starts with CHECKING: and "
+    "says in plain words what you are about to check, such as \"CHECKING: an empty list "
+    "gives nothing back\". Say what the software should do. Never name a file, a search "
+    "or a tool."
+)
+_CHECKING = re.compile(r"^[ *_]*CHECKING:[ *_]*(\S.*?)[ *_.\r]*$", re.MULTILINE)
 
 # The actions worth showing: the ones that change a file.
 _CHANGES = ("Edit", "Write")
@@ -63,6 +77,8 @@ class AgentLog:
             for block in event["message"]["content"]:
                 if block["type"] == "text":
                     self._said = block["text"].strip()
+                    for what in _CHECKING.findall(self._said):
+                        self._write(f"CHECKING: {what}")
                 elif block["type"] == "tool_use":
                     if block["name"] in _CHANGES:
                         self._add_change(block["name"], block["input"])

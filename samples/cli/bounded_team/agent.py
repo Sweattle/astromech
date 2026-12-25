@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .agentlog import EXPLAIN, AgentLog
+from .agentlog import EXPLAIN, KEEP_POSTED, AgentLog
 from .runlog import RunLog, Speaker
 
 # Claude Code signs some of its own notices with this instead of a model name.
@@ -91,6 +91,8 @@ def ask(
         # Nobody is there to say yes to each edit. This says yes to edits in
         # `folder` only: anywhere else, and Git's own files, are still refused.
         command += ["--permission-mode", "acceptEdits"]
+    else:
+        prompt = f"{prompt}\n\n{KEEP_POSTED}"
     results: list[dict[str, Any]] = []
     try:
         model_named = _run(command, prompt, role, folder, log, results)
