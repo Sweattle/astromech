@@ -13,7 +13,9 @@ from typing import Any
 import pytest
 
 from astromech.cli import main
-from samples.cli.bounded_team import release
+from astromech.operations import PreIssuanceFailure
+from samples.cli.bounded_team import azuredevops, release, ship
+from samples.cli.bounded_team.azuredevops import AzureDevOps, read_address
 from samples.cli.bounded_team.agent import BadAnswer
 from samples.cli.bounded_team.candidate import tree_id
 from samples.cli.bounded_team.manager import check_checklist, check_verdict
@@ -317,6 +319,124 @@ def test_a_branch_used_for_something_else_is_left_alone(waiting: ReleaseRun, how
     assert waiting.run() == FAILED
     assert "already been used for something else" in waiting.printed
     assert waiting.pushed == before
+
+
+class PretendAzureDevOps:
+    """Answers as Azure DevOps does, and remembers what it was sent."""
+
+    def __init__(self) -> None:
+        self.opened: list[dict[str, Any]] = []
+        self.asked: list[tuple[str, str]] = []
+        self.answer: tuple[int, str] | None = None  # say this, whatever is asked
+
+    def send(self, url: str, token: str, body: bytes | None) -> tuple[int, str]:
+        self.asked.append((url, token))
+        if self.answer:
+            return self.answer
+        if body is None:
+            return 200, json.dumps({"value": self.opened})
+        self.opened.append({**json.loads(body), "pullRequestId": 7, "status": "active"})
+        return 201, json.dumps(self.opened[-1])
+
+
+ADDRESS = ("my org", "app", "tool")
+PAGE = "https://dev.azure.com/my%20org/app/_git/tool/pullrequest/7"
+
+
+@pytest.fixture
+def azure(monkeypatch: pytest.MonkeyPatch) -> PretendAzureDevOps:
+    """The project is on Azure DevOps, and `az` is signed in."""
+    pretend = PretendAzureDevOps()
+    az = (sys.executable, "-c", "print('a-token')")
+    monkeypatch.setattr(azuredevops, "send", pretend.send)
+    monkeypatch.setattr(ship, "host_for", lambda *_: AzureDevOps(az, ADDRESS))
+    return pretend
+
+
+def test_a_pull_request_on_azure_devops(azure: PretendAzureDevOps, run: ReleaseRun) -> None:
+    run.manager()
+    assert run.run() == WAITING, run.printed
+    assert azure.opened == []
+    run.approve()
+    assert run.run() == DONE, run.printed
+    [opened] = azure.opened
+    assert (opened["sourceRefName"], opened["targetRefName"], opened["title"]) == (
+        f"refs/heads/{BRANCH}", "refs/heads/main", "Set x to 2")
+    # What was sent is what the owner read.
+    assert run.text.read_text(encoding="utf-8") == f"# Set x to 2\n\n{opened['description']}"
+    assert PAGE in (run.state / "release-1.log").read_text(encoding="utf-8")
+    assert run.pushed
+    for url, token in azure.asked:
+        assert url.startswith("https://dev.azure.com/my%20org/app/_apis/git/repositories/tool/")
+        assert token == "a-token"
+
+
+def test_azure_devops_is_not_asked_for_a_second_one(
+    azure: PretendAzureDevOps, run: ReleaseRun,
+) -> None:
+    run.manager()
+    run.run()
+    azure.opened.append({"pullRequestId": 7, "status": "active"})  # it hasn't said the commit yet
+    run.approve()
+    assert run.run() == DONE, run.printed
+    assert len(azure.opened) == 1
+
+
+@pytest.mark.parametrize(("status", "text", "problem"), [
+    (203, "<html>Sign in</html>", "did not accept the sign-in"),
+    (302, "", "did not accept the sign-in"),
+    (500, "", "it answered 500"),
+    (404, '{"message": "TF200016: The project does not exist."}', "TF200016"),
+])
+def test_azure_devops_saying_no_stops_the_run_before_any_ai(
+    azure: PretendAzureDevOps, run: ReleaseRun, status: int, text: str, problem: str,
+) -> None:
+    azure.answer = (status, text)
+    assert run.run() == FAILED
+    assert problem in run.printed
+    assert run.claude.prompts == []
+
+
+@pytest.mark.parametrize("az", [
+    (sys.executable, "-c", "raise SystemExit('Please run az login')"),
+    ("no-such-command-here",),
+])
+def test_azure_devops_signed_out(
+    run: ReleaseRun, monkeypatch: pytest.MonkeyPatch, az: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(ship, "host_for", lambda *_: AzureDevOps(az, ADDRESS))
+    assert run.run() == FAILED
+    assert "Azure DevOps is signed out: run `az login`" in run.printed
+
+
+@pytest.mark.parametrize(("repo", "address"), [
+    ("https://dev.azure.com/org/my%20app/_git/tool", ("org", "my app", "tool")),
+    ("https://org@dev.azure.com/org/app/_git/tool/", ("org", "app", "tool")),
+    ("https://dev.azure.com/org/_git/tool", ("org", "tool", "tool")),
+    ("https://org.visualstudio.com/DefaultCollection/app/_git/tool", ("org", "app", "tool")),
+    ("git@ssh.dev.azure.com:v3/org/app/tool", ("org", "app", "tool")),
+    ("https://github.com/me/tool", None),
+    ("https://dev.azure.com.example.com/org/app/_git/tool", None),
+    ("C:\\somewhere\\tool", None),
+])
+def test_which_addresses_are_azure_devops(
+    repo: str, address: tuple[str, str, str] | None,
+) -> None:
+    assert read_address(repo) == address
+
+
+def test_an_azure_devops_address_with_no_repo_is_refused() -> None:
+    with pytest.raises(PreIssuanceFailure, match="It looks like"):
+        read_address("https://dev.azure.com/org/app")
+
+
+def test_a_long_description_is_cut_before_the_owner_reads_it() -> None:
+    text = "# Title\n\n## What\n\n````text\n" + "a \U0001f600 line\n" * 900 + "````\nThe end"
+    short = ship._fit(text, 4000)
+    body = short.removeprefix("# Title\n\n")
+    assert 3900 < len(body.encode("utf-16-le")) // 2 <= 4000
+    assert body.count("````") == 2 and "only 4000 characters fit" in body
+    assert ship._fit(text, None) == text
 
 
 def test_nothing_is_sent_to_another_repo(waiting: ReleaseRun, tmp_path: Path) -> None:

@@ -133,7 +133,7 @@ def check_verdict(
 
     if result["verdict"] not in (RELEASE, HOLD):
         raise BadAnswer(f"{result['verdict']!r} is not a verdict")
-    # GitHub acts on these: @ tells a person, # links or closes an issue, and
+    # A pull request page acts on these: @ tells a person, # links or closes an issue, and
     # some words in brackets switch the checks off.
     if len(result["title"]) > _LONGEST_TITLE or set("@#[]") & set(result["title"]):
         raise BadAnswer(f"the title must be at most {_LONGEST_TITLE} characters, "

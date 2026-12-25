@@ -104,6 +104,7 @@ def test_what_the_project_gives_is_checked(
 @pytest.mark.parametrize(("origin", "repo", "same"), [
     ("https://github.com/Me/tool.git", "https://github.com/me/tool/", True),
     ("https://dev.azure.com/me/app/_git/tool", "https://dev.azure.com/me/app/_git/tool", True),
+    ("https://me@dev.azure.com/me/app/_git/tool", "https://dev.azure.com/me/app/_git/tool", True),
     ("git@example.com:me/tool.git", "git@example.com:me/tool", True),
     ("https://github.com/me/tool", "https://github.com/me/tool.git", True),
     ("https://github.com/me/tool.git", "https://github.com/me/other", False),

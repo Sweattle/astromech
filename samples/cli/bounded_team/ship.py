@@ -18,14 +18,17 @@ import json
 import re
 import textwrap
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from . import github
+from .azuredevops import AzureDevOps, read_address
 from .candidate import difference, make_commit, push, tree_of
 from .checks import check_problems
 from .contract import write_whole
+from .github import GitHub
+from .hosts import Host
 from .job import Job, JobStage
 from .manager import (
     CHECKLIST_FORMAT, HOLD, RELEASE_FORMAT, check_checklist, check_verdict, checklist_prompt,
@@ -38,6 +41,14 @@ from .setupcheck import (
 )
 
 _MANAGER = Speaker.RELEASE_MANAGER
+_GH, _AZ = ("gh",), ("az",)  # the commands that sign in
+
+
+def host_for(repo: str, work: Path, gh: Sequence[str], az: Sequence[str]) -> Host:
+    """Azure DevOps if the address says so. `gh` knows the rest: GitHub, and a
+    company's own GitHub under any name."""
+    address = read_address(repo)
+    return AzureDevOps(az, address) if address else GitHub(gh, work)
 
 
 class Release(Job):
@@ -83,9 +94,11 @@ class Release(Job):
 class Start(JobStage):
     """Is everything ready, and is this exactly the code Build accepted?"""
 
-    def __init__(self, claude: Sequence[str] = ("claude",), gh: Sequence[str] = ("gh",)) -> None:
+    def __init__(self, claude: Sequence[str] = ("claude",), gh: Sequence[str] = _GH,
+                 az: Sequence[str] = _AZ) -> None:
         self._claude = tuple(claude)
         self._gh = tuple(gh)
+        self._az = tuple(az)
 
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
@@ -97,8 +110,15 @@ class Start(JobStage):
             if path.is_relative_to(release.work):
                 problems.append(f"the {name} parameter is inside the work copy, where the "
                                 "agents could change it")
-        if not github.signed_in(self._gh, release.work):
-            problems.append("GitHub is signed out: run `gh auth login`")
+        # Find out now if the host won't answer, not after the owner has said yes.
+        try:
+            host = host_for(release.repo, release.work, self._gh, self._az)
+            if host.signed_in():
+                host.find(release.branch)
+            else:
+                problems.append(f"{host.name} is signed out: run `{host.sign_in}`")
+        except PreIssuanceFailure as error:
+            problems.append(str(error))
         if problems:
             release.stop("; ".join(problems))
         release.same_code()
@@ -187,7 +207,8 @@ class Prepare(JobStage):
         title = record.result["title"]
         record.commit = make_commit(
             release.work, record.tree, release.contract["commit"], title)
-        text = _pull_request(release).encode("utf-8")
+        longest = host_for(release.repo, release.work, _GH, _AZ).longest
+        text = _fit(_pull_request(release), longest).encode("utf-8")
         record.text = hashlib.sha256(text).hexdigest()
         write_whole(release.text_path, text)
         release.save()
@@ -201,8 +222,9 @@ class Prepare(JobStage):
 class OpenPullRequest(JobStage):
     """Push the branch and open the pull request. The owner has approved it."""
 
-    def __init__(self, gh: Sequence[str] = ("gh",)) -> None:
+    def __init__(self, gh: Sequence[str] = _GH, az: Sequence[str] = _AZ) -> None:
         self._gh = tuple(gh)
+        self._az = tuple(az)
 
     def for_approval(self, ctx: StageContext) -> str:
         return _as_written(Release(ctx))
@@ -222,14 +244,15 @@ class OpenPullRequest(JobStage):
             release.stop("; ".join(problems))
 
         # Look first, so that running this again never opens a second one.
-        found = github.find(self._gh, work, branch)
+        host = host_for(release.repo, work, self._gh, self._az)
+        found = host.find(branch)
         there = on_server(work, branch)
         if (there and there != record.commit) or any(
-                pr.commit != record.commit or pr.state != "OPEN" for pr in found):
+                pr.commit not in ("", record.commit) or not pr.open for pr in found):
             release.stop(f"the branch {branch} has already been used for something else")
         if on_server(work, release.into) != release.contract["commit"]:
-            release.say(f"{release.into} has moved since this work began. GitHub will test "
-                        "the two together", Level.WARNING)
+            release.say(f"{release.into} has moved since this work began. The checks have "
+                        "not seen the two together", Level.WARNING)
 
         ctx.ensure_lease()  # still our run? From here on it is public.
         if not there:
@@ -238,8 +261,7 @@ class OpenPullRequest(JobStage):
             url = found[0].url
         else:
             title, body = _split(text)
-            url = github.create(self._gh, work, branch=branch, into=release.into,
-                                title=title, body=body)
+            url = host.create(branch=branch, into=release.into, title=title, body=body)
         release.say(f"The pull request is open: {url}. Merging it is up to you")
         ctx.record_output(StageOutput(digests=(record.commit,), text=url))
 
@@ -265,7 +287,7 @@ def _reviews(built: Record) -> str:
 def _pull_request(release: Release) -> str:
     """The title, then the body.
 
-    Whatever an AI wrote goes in a code block. There GitHub shows it exactly as
+    Whatever an AI wrote goes in a code block. There it is shown exactly as
     it is: nothing hidden, nobody notified, no issue closed.
     """
     record, contract = release.record, release.contract
@@ -287,6 +309,31 @@ def _pull_request(release: Release) -> str:
         "## Facts", "",
         f"- Commit `{record.commit}`, made from `{contract['commit']}`",
         f"- From `{release.branch}` into `{release.into}`", ""])
+
+
+def _fit(text: str, longest: int | None) -> str:
+    """The title and body, with the end of the body left out if the host has no room
+    for it. This is done before the owner reads it, so they see what will be sent."""
+    title, body = _split(text)
+    if longest is None or _length(body) <= longest:
+        return text
+    note = f"\nThe rest is left out: only {longest} characters fit here.\n"
+    kept: list[str] = []
+    fence = ""  # what closes the code block we are in
+    for line in body.splitlines():
+        if _length("\n".join([*kept, line, fence, note])) + len(fence) + 9 > longest:
+            break
+        kept.append(line)
+        if fence:
+            fence = "" if line == fence else fence
+        elif line.startswith("```"):
+            fence = line.removesuffix("text")
+    return "\n".join([f"# {title}", "", *kept, *filter(None, [fence]), note])
+
+
+def _length(text: str) -> int:
+    """As Azure DevOps counts it: an emoji is two."""
+    return len(text.encode("utf-16-le")) // 2
 
 
 def _split(text: str) -> tuple[str, str]:

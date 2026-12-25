@@ -9,7 +9,9 @@
     attempt.py     the Build runbook's stages
     ship.py        the Release runbook's stages
     manager.py     what the Release Manager is asked, and the rules for its answers
-    github.py      opens the pull request
+    hosts.py       what Release needs from the place that hosts the project
+    github.py      opens the pull request on GitHub
+    azuredevops.py opens the pull request on Azure DevOps
     job.py         what Build and Release share
     verdict.py     what the reviewers are asked, and what counts as a pass
     candidate.py   the code as it is now, and its fingerprint
