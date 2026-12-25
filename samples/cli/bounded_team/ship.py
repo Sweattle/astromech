@@ -142,7 +142,7 @@ class Checklist(JobStage):
         release.begin()
         wanted = [item["id"] for item in release.contract["requirements"]]
         checklist = release.ask(
-            _MANAGER, checklist_prompt(release.for_agents()), CHECKLIST_FORMAT,
+            _MANAGER, checklist_prompt(release.for_agents(), len(wanted)), CHECKLIST_FORMAT,
             lambda answer: check_checklist(answer, wanted), self._claude)
         release.same_code()
         release.record.checklist = checklist

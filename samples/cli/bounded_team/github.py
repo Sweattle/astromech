@@ -24,7 +24,7 @@ class GitHub:
 
     name = "GitHub"
     sign_in = "gh auth login"
-    longest: int | None = None
+    longest: int | None = 65_536
 
     def __init__(self, gh: Sequence[str], work: Path) -> None:
         self._gh = tuple(gh)
