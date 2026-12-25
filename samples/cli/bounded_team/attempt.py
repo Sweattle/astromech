@@ -23,7 +23,7 @@ from astromech.runner import StageContext, StageOutput
 from .agent import BadAnswer
 from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
-    difference, ignored_files, put_back, tree_id, tree_of,
+    begin_work, difference, ignored_files, put_back, tree_id, tree_of,
 )
 from .checks import check_problems
 from .job import Job, JobStage
@@ -31,7 +31,7 @@ from .record import Attempt, Record, Verdict, load_record
 from .roles import ATTEMPTS
 from .runlog import Level, Speaker
 from .setupcheck import (
-    claude_problems, folder_problems, git_problems, head_commit, on_server, repo_problems,
+    claude_problems, get_ready, head_commit, on_server,
 )
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
@@ -75,7 +75,10 @@ class Build(Job):
         if len(self.record.attempts) < number:
             return None
         attempt = self.record.attempts[number - 1]
-        return None if attempt.rejection or attempt.accepted else attempt
+        if attempt.rejection or attempt.accepted:
+            return None
+        self.get_back(attempt.tree)
+        return attempt
 
     def judge(self, attempt: Attempt, by: Speaker, findings: Sequence[str] = (),
               notes: Sequence[str] = ()) -> None:
@@ -111,9 +114,7 @@ class Start(JobStage):
         build = Build(ctx)
         commit, publish = build.contract["commit"], build.contract["publish"]
         branch = publish["into"]
-        problems = [*folder_problems(build.work, build.state),
-                    *repo_problems(build.work, publish["repo"]),
-                    *git_problems(build.work, branch),
+        problems = [*get_ready(build.work, build.state, publish["repo"], branch, build.log),
                     *check_problems(build.contract["checks"], build.tools, build.work),
                     *claude_problems(self._claude)]
         if head_commit(build.work) != commit or on_server(build.work, branch) != commit:
@@ -131,6 +132,7 @@ class Start(JobStage):
                        f"{hidden[0]}. Changes to them would not be seen: move them out")
 
         build.save()
+        begin_work(build.work, commit)
         build.say("Running the checks before any change")
         problem = build.run_checks()
         left = build.leftovers(tree_of(build.work, commit))
@@ -159,6 +161,7 @@ class Code(JobStage):
         build.say(f"Attempt {self._number} of {ATTEMPTS}")
 
         base = tree_of(build.work, build.contract["commit"])
+        build.get_back(attempts[-1].tree if attempts else base)
         if rejection:
             # A Coder can't delete files, so it couldn't undo these itself.
             extra = build.not_agreed(base)
@@ -266,6 +269,7 @@ class Accept(JobStage):
             findings = last.rejection.findings if last.rejection else ()
             build.give_up(f"all {len(build.record.attempts)} attempts were rejected. The last "
                           f"one because: {'; '.join(findings)}")
+        build.get_back(last.tree)
         build.same_code(last)
         build.say(f"Accepted on attempt {len(build.record.attempts)}. "
                   f"The code's fingerprint: {last.tree}")

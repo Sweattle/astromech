@@ -12,7 +12,7 @@ from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext
 
 from .agent import AgentStopped, BadAnswer, ask
-from .candidate import changed_files, git_settings, ignored_files, tree_id
+from .candidate import bring_back, changed_files, git_settings, ignored_files, tree_id
 from .checks import run_checks
 from .lock import load_locked
 from .record import RunRecord
@@ -63,6 +63,11 @@ class Job:
         """Stop for good. It takes a new run, and perhaps a new contract."""
         self.say(problem, Level.ERROR)
         raise ProviderTerminalFailure(problem)
+
+    def get_back(self, tree: str) -> None:
+        """Get this job's code back, if a newer job has used the work copy since."""
+        if bring_back(self.work, self.contract["commit"], tree):
+            self.say("Another job has used the work copy since. Put this job's code back")
 
     def leftovers(self, tree: str) -> list[str]:
         """Files that differ from `tree`, and files Git would never mention."""

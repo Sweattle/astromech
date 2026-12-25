@@ -83,6 +83,11 @@ class Release(Job):
             self.stop("that Build run has not ended with accepted code")
         return built
 
+    def begin(self) -> None:
+        """At the start of a stage: the accepted code, whoever used the copy since."""
+        self.get_back(self.record.tree)
+        self.same_code()
+
     def same_code(self) -> None:
         """Stop unless the code is exactly what Build accepted."""
         different = self.leftovers(self.record.tree)
@@ -121,7 +126,7 @@ class Start(JobStage):
             problems.append(str(error))
         if problems:
             release.stop("; ".join(problems))
-        release.same_code()
+        release.begin()
         release.save()
         release.say(f"Ready. This is the code Build accepted: {release.record.tree}")
 
@@ -131,7 +136,7 @@ class FinalChecks(JobStage):
 
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
-        release.same_code()
+        release.begin()
         release.say("Running the checks")
         problem = release.run_checks()
         release.same_code()
@@ -152,7 +157,7 @@ class Checklist(JobStage):
         release = Release(ctx)
         if release.record.checklist:
             return  # written down just before the run was cut off
-        release.same_code()
+        release.begin()
         wanted = [item["id"] for item in release.contract["requirements"]]
         checklist = release.ask(
             _MANAGER, checklist_prompt(release.for_agents()), CHECKLIST_FORMAT,
@@ -175,7 +180,7 @@ class Judge(JobStage):
         release = Release(ctx)
         record = release.record
         if not record.result:
-            release.same_code()
+            release.begin()
             base = tree_of(release.work, release.contract["commit"])
             prompt = verdict_prompt(
                 release.for_agents(), json.dumps(record.checklist, indent=2, ensure_ascii=False),
@@ -203,7 +208,7 @@ class Prepare(JobStage):
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
         record = release.record
-        release.same_code()
+        release.begin()
         title = record.result["title"]
         record.commit = make_commit(
             release.work, record.tree, release.contract["commit"], title)

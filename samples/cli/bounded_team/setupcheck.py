@@ -1,6 +1,7 @@
 """The setup check: is everything ready before any AI is called?
 
-It brings a clean work copy up to date, and changes nothing else. It lists every
+It clears away what the last job left in the work copy, keeping it on a branch,
+and brings the copy up to date. It changes nothing else. It lists every
 problem at once, each with what to do about it. Fix them and run the same
 command again.
 """
@@ -19,6 +20,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .agent import clean_environment
+from .candidate import set_aside
 from .checks import check_problems, read_checks
 from .runlog import Level, RunLog, Speaker
 
@@ -95,11 +97,9 @@ class CheckSetup:
         log = open_log(ctx)
         log.write(Speaker.ASTROMECH, "Checking the setup")
 
-        wrong_place = [*folder_problems(work, state), *repo_problems(work, repo)]
         problems = [
             *_job_problems(ctx.parameters),
-            *(wrong_place or get_latest(work, branch)),
-            *git_problems(work, branch),
+            *get_ready(work, state, repo, branch, log),
             *check_problems(checks, tools_parameter(ctx.parameters), work),
             *claude_problems(self._claude),
         ]
@@ -153,6 +153,18 @@ def head_commit(work: Path) -> str:
 def on_server(work: Path, branch: str) -> str:
     """The commit a branch is at on the server right now, or nothing if we can't ask."""
     return _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], work).split("\t")[0]
+
+
+def get_ready(work: Path, state: Path, repo: str, branch: str, log: RunLog) -> list[str]:
+    """Get the work copy ready for a new job, and return what stops it from being so."""
+    problems = [*folder_problems(work, state), *repo_problems(work, repo)]
+    if not problems and (work / ".git").exists():
+        kept = set_aside(work)
+        if kept:
+            log.write(Speaker.ASTROMECH, "The work copy still had an earlier job's code. It is "
+                                         f"kept there, on the branch {kept}")
+        problems = get_latest(work, branch)
+    return [*problems, *git_problems(work, branch)]
 
 
 def repo_problems(work: Path, repo: str) -> list[str]:
