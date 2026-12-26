@@ -154,7 +154,7 @@ A pipeline acts on the exit code. Both products use the same codes.
 ```
 pip install --require-hashes -r requirements-dev.txt
 pip install --no-deps -e .
-pytest
+pytest                  # or on several cores at once: pytest -n 8 --maxschedchunk=1
 mypy
 pip-audit --disable-pip -r requirements.txt -r requirements-dev.txt
 Invoke-Pester -Path automation/tests

@@ -12,6 +12,8 @@ Run Azurite Table first, e.g.:
 from __future__ import annotations
 
 import contextlib
+import functools
+import socket
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -22,7 +24,6 @@ from azure.core.exceptions import (
     ResourceExistsError,
     ResourceModifiedError,
     ResourceNotFoundError,
-    ServiceRequestError,
 )
 
 from astromech.ledger import OperationLedger
@@ -51,15 +52,32 @@ _T2 = _T0 + timedelta(minutes=10)
 pytest.importorskip("azure.data.tables")
 from azure.data.tables import TableClient  # noqa: E402
 
+_TABLE_PORT, _BLOB_PORT = 10002, 10000
+
+
+@functools.cache
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+    except OSError:
+        return False
+    return True
+
+
+def _need_azurite(*ports: int) -> None:
+    """Skip unless Azurite is running. Asks the port, as the Azure SDK retries
+    for up to two minutes before it says that nothing is there."""
+    for port in ports:
+        if not _listening(port):
+            pytest.skip(f"Azurite is not running on port {port}")
+
 
 @pytest.fixture
 def table_client() -> Iterator[TableClient]:
+    _need_azurite(_TABLE_PORT)
     name = "drtest" + uuid.uuid4().hex
     client = TableClient.from_connection_string(_AZURITE_CONN, table_name=name)
-    try:
-        client.create_table()
-    except ServiceRequestError as exc:  # emulator unreachable -> skip (not fail).
-        pytest.skip(f"Azurite Table emulator not reachable: {exc}")
+    client.create_table()
     try:
         yield client
     finally:
@@ -192,6 +210,7 @@ def test_cli_end_to_end_writes_the_audit_to_its_own_table() -> None:
     from astromech.cli import main
     from tests import cli_runbook
 
+    _need_azurite(_TABLE_PORT)
     cli_runbook.reset()
     suffix = uuid.uuid4().hex[:12]
     common = ["--runbook", "tests.cli_runbook:deploy", "--run-id", "42",
@@ -206,8 +225,6 @@ def test_cli_end_to_end_writes_the_audit_to_its_own_table() -> None:
 
     try:
         code, text = cli("run", "--resource", "/res/db")
-        if code == 3 and "ServiceRequestError" in text:
-            pytest.skip("Azurite Table emulator not reachable")
         assert code == 2, text
         assert cli("approve", "--stage", "apply", "--by", "alice")[0] == 0
         assert cli("run", "--resource", "/res/db")[0] == 0
@@ -248,12 +265,10 @@ from astromech.blobaudit import (  # noqa: E402
 
 @pytest.fixture
 def container() -> Iterator[ContainerClient]:
+    _need_azurite(_BLOB_PORT)
     client = ContainerClient.from_connection_string(
         _AZURITE_BLOB_CONN, container_name="audit" + uuid.uuid4().hex[:20])
-    try:
-        client.create_container()
-    except ServiceRequestError as exc:
-        pytest.skip(f"Azurite Blob emulator not reachable: {exc}")
+    client.create_container()
     try:
         yield client
     finally:
@@ -297,6 +312,7 @@ def test_cli_end_to_end_with_the_blob_audit_store() -> None:
     from astromech.cli import EXIT_USAGE, main
     from tests import cli_runbook
 
+    _need_azurite(_TABLE_PORT, _BLOB_PORT)
     cli_runbook.reset()
     suffix = uuid.uuid4().hex[:12]
     container_name = "astroaudit" + suffix
@@ -312,8 +328,6 @@ def test_cli_end_to_end_with_the_blob_audit_store() -> None:
 
     try:
         code, text = cli("run", "--resource", "/res/db")
-        if code == 3 and "ServiceRequestError" in text:
-            pytest.skip("Azurite not reachable")
         # No immutability policy on the emulator: refused before anything runs.
         assert code == EXIT_USAGE and "no immutability policy" in text, text
         assert cli_runbook.ACTS == {}
@@ -354,13 +368,10 @@ def test_approval_store_is_insert_only_on_azurite(table_client: TableClient) -> 
 
 
 def test_a_missing_approvals_table_reads_as_none_on_azurite() -> None:
+    _need_azurite(_TABLE_PORT)
     client = TableClient.from_connection_string(
         _AZURITE_CONN, table_name="nevermade" + uuid.uuid4().hex[:12])
-    try:
-        rows = AzureTableApprovalStore(_backend(client)).list("deploy", "1")
-    except ServiceRequestError as exc:
-        pytest.skip(f"Azurite Table emulator not reachable: {exc}")
-    assert rows == []
+    assert AzureTableApprovalStore(_backend(client)).list("deploy", "1") == []
 
 
 
