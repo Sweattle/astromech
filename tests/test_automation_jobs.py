@@ -21,10 +21,15 @@ import pytest
 from astromech.approvals import Approval
 from astromech.automation_jobs import AutomationRunbookStage
 from astromech.models import OperationState, Reversibility, Stage
-from astromech.operations import Progress, automation_job_status, is_automation_job_url
-from astromech.runner import RunOutcome, Runbook, RunResult
+from astromech.operations import (
+    Progress,
+    ProviderTerminalFailure,
+    automation_job_status,
+    is_automation_job_url,
+)
+from astromech.runner import RunOutcome, Runbook, RunResult, StageContext
 from astromech.scripts import from_parameter
-from tests.test_runner import Env, _waiting_runner
+from tests.test_runner import Env, _UnreadableLock, _waiting_runner
 
 ACCOUNT = ("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ops/"
            "providers/Microsoft.Automation/automationAccounts/ops-aa")
@@ -112,6 +117,84 @@ def test_needs_an_automation_account_before_it_starts_anything(
 
     # Once it is set, the same run id goes ahead.
     monkeypatch.setenv("ASTROMECH_AUTOMATION_ACCOUNT_ID", ACCOUNT)
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED
+    assert azure.creates == 1
+
+
+@pytest.mark.parametrize("code", [404, 410])
+def test_a_job_azure_does_not_have_is_gone(code: int) -> None:
+    assert automation_job_status(code, "").progress is Progress.GONE
+
+
+def test_no_single_unreadable_lease_strands_a_job_that_was_never_created() -> None:
+    child = Stage("child", Reversibility.IRREVERSIBLE)
+    looks = 1
+    while True:
+        env, azure = Env(), FakeAccount()
+        env.lock = lock = _UnreadableLock(env, looks)
+        rb = Runbook("parent", [(child, _stage(azure))])
+        first = _run(env, rb)
+        if lock.looks < looks:
+            break  # every look has had its turn
+        if first.outcome is not RunOutcome.SUCCEEDED:
+            assert "safe to re-run" in (first.message or ""), f"look {looks}"
+            assert azure.creates == 0
+        assert _run(env, rb).outcome is RunOutcome.SUCCEEDED, f"look {looks} failed"
+        assert azure.creates == 1
+        looks += 1
+    assert looks > 5
+
+
+def test_a_parameter_that_cannot_be_worked_out_starts_no_job() -> None:
+    env, azure = Env(), FakeAccount()
+    answers = iter([KeyError("region"), "westeurope"])
+
+    def region(ctx: StageContext) -> str:
+        answer = next(answers)
+        if isinstance(answer, KeyError):
+            raise answer
+        return str(answer)
+
+    child = Stage("child", Reversibility.IRREVERSIBLE)
+    rb = Runbook("parent", [(child, _stage(azure, parameters={"region": region}))])
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.FAILED
+    assert "safe to re-run" in (first.message or "")
+    assert "parameter 'region' could not be worked out: KeyError" in (first.message or "")
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED
+    assert azure.creates == 1
+
+
+def test_a_parameter_may_refuse_the_work_for_good() -> None:
+    def region(ctx: StageContext) -> str:
+        raise ProviderTerminalFailure("region is closed")
+
+    env, azure = Env(), FakeAccount()
+    rb = Runbook("parent", [(CHILD, _stage(azure, parameters={"region": region}))])
+    result = _run(env, rb)
+    assert result.outcome is RunOutcome.FAILED
+    assert "region is closed" in (result.message or "")
+    assert "safe to re-run" not in (result.message or "")
+    assert _record(env, rb).state is OperationState.FAILED
+
+
+def test_an_unreadable_lease_right_before_the_create_starts_no_job() -> None:
+    env, azure = Env(), FakeAccount()
+    env.lock = lock = _UnreadableLock(env)
+
+    def region(ctx: StageContext) -> str:
+        # Worked out right before the lease is checked and the job created.
+        if not azure.creates and not lock.fail_on:
+            lock.fail_on = {lock.looks + 1}
+        return "westeurope"
+
+    rb = Runbook("parent", [(CHILD, _stage(azure, parameters={"region": region}))])
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.FAILED
+    assert "safe to re-run" in (first.message or "")
+    assert azure.creates == 0
+    assert _record(env, rb).state is OperationState.INTENDED
+
     assert _run(env, rb).outcome is RunOutcome.SUCCEEDED
     assert azure.creates == 1
 
@@ -380,7 +463,7 @@ def test_maps_every_job_status_the_rest_api_lists(status: str, progress: Progres
 
 
 @pytest.mark.parametrize("code, body", [
-    (404, ""), (500, ""), (200, "not json"), (200, '{"properties":{}}'),
+    (500, ""), (200, "not json"), (200, '{"properties":{}}'),
 ])
 def test_an_unclear_job_answer_is_unknown(code: int, body: str) -> None:
     assert automation_job_status(code, body).progress is Progress.UNKNOWN

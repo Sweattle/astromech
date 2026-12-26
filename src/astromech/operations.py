@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from enum import Enum, unique
 from typing import Callable, Protocol
 
+from .leasekeeper import LeaseLostError
 from .ledger import LedgerRecord, OperationLedger, PostConditionError, ReplayError
 from .models import OperationState
 
@@ -58,6 +59,7 @@ class Progress(Enum):
     FAILED = "failed"        # Azure says it failed or was cancelled
     STUCK = "stuck"          # will not finish by itself: a person must act
                              # (an Automation job that is Suspended, say)
+    GONE = "gone"            # Azure has no record of it (any more)
     UNKNOWN = "unknown"      # could not find out (no answer, or no way to ask)
 
 
@@ -81,7 +83,8 @@ def arm_operation_status(status_code: int, body: str | None) -> OperationStatus:
       "Updating", "Dequeued"...) while it is still working.
     * Location URL: HTTP 202 while it is still working, then 200 or 204.
 
-    Anything that is not a clear answer comes back as UNKNOWN, never as a
+    404 and 410 are GONE: Azure keeps an operation's record only for a while.
+    Anything else that is not a clear answer comes back as UNKNOWN, never as a
     guess: "failed" would condemn a change that may yet finish, and
     "succeeded" would skip the wait.
     """
@@ -114,7 +117,7 @@ def arm_operation_status(status_code: int, body: str | None) -> OperationStatus:
     if status_code in (404, 410):
         # Azure only keeps an operation's record for a while.
         return OperationStatus(
-            Progress.UNKNOWN, f"Azure no longer has the operation (HTTP {status_code})")
+            Progress.GONE, f"Azure no longer has the operation (HTTP {status_code})")
     return OperationStatus(Progress.UNKNOWN, f"HTTP {status_code}")
 
 
@@ -151,13 +154,13 @@ def automation_job_status(status_code: int, body: str | None) -> OperationStatus
       Stopping, Removing) is RUNNING.
 
     As for any operation, an answer that is not clear is UNKNOWN, never a
-    guess. 404 means Azure has no job by that name: it was never created, or
+    guess. 404 is GONE: Azure has no job by that name: it was never created, or
     it is older than Automation keeps jobs. (Astromech.Automation's
     Get-AstroJobState is the twin.)
     """
     if status_code in (404, 410):
         return OperationStatus(
-            Progress.UNKNOWN,
+            Progress.GONE,
             f"Azure has no such Automation job (HTTP {status_code}): it was never "
             "created, or it is older than Automation keeps jobs")
     if status_code != 200:
@@ -228,6 +231,11 @@ class OperationWatch:
     busy: Callable[[], bool | None]
     pause: Callable[[], bool]
     act_only_starts: bool = False
+
+
+class BadBusyAnswer(TypeError):
+    """A handler's `busy` returned something other than True, False or None. That is
+    a mistake in the runbook, not Azure being out of reach."""
 
 
 class StillRunning(Exception):
@@ -573,18 +581,20 @@ def _finalize(
 def _wait_while_busy(watch: OperationWatch | None) -> None:
     """Wait until the resource's busy check stops saying "mid-change".
 
-    Returns at once when there is no busy check, or it cannot tell.
+    Returns at once when there is no busy check, or it cannot tell from the start.
 
     Raises:
         StillRunning: The resource is still busy and the waiting time is used up.
     """
     if watch is None:
         return
-    while watch.busy() is True:
+    check = _BusyCheck(watch)
+    while True:
+        busy, detail = check.ask()
+        if busy is False or not check.said_running:
+            return
         if not watch.pause():
-            raise StillRunning(
-                "Azure is still working on this step. Nothing is wrong: run "
-                "the same run id again to keep waiting")
+            raise StillRunning(_why_paused(detail, now_silent=busy is None))
 
 
 def _describe(exc: BaseException) -> str:
@@ -670,38 +680,130 @@ def _resume(
     )
 
 
-# What one look at Azure found. "settled" is the busy check saying the resource
+# What looking at Azure came to. "settled" is the busy check saying the resource
 # is not changing; unlike "succeeded" it says nothing about how the change went.
 # "stuck" is work that will not finish without a person (a Suspended job).
-_RUNNING, _SUCCEEDED, _FAILED, _STUCK, _SETTLED, _UNKNOWN = (
-    "running", "succeeded", "failed", "stuck", "settled", "unknown")
+# "unread" is a saved URL that could not be asked (throttled, no connection);
+# "unknown" is having nothing that could answer: no URL Azure still knows, and
+# no busy check.
+_SUCCEEDED, _FAILED, _STUCK, _SETTLED, _UNREAD, _UNKNOWN = (
+    "succeeded", "failed", "stuck", "settled", "unread", "unknown")
+
+_FINAL = {Progress.SUCCEEDED: _SUCCEEDED, Progress.FAILED: _FAILED,
+          Progress.STUCK: _STUCK}
+
+# How many looks in a row without an answer it takes to believe there is none. One
+# throttled or dropped request must not settle a stage, or end a wait.
+_LOOKS_WITHOUT_ANSWER = 3
 
 
-def _look(url: str | None, watch: OperationWatch | None) -> tuple[str, str | None]:
-    """One look at how a started operation is getting on: (what, detail)."""
+class _BusyCheck:
+    """The resource's busy check, and what it has said so far in this wait."""
+
+    def __init__(self, watch: OperationWatch) -> None:
+        self._ask = watch.busy
+        self.failures = 0  # in a row; cleared by the caller when the URL answers
+        self.said_running = False
+
+    def ask(self, *, url_is_silent: bool = False) -> tuple[bool | None, str | None]:
+        """Its answer (None: it cannot tell), and why it failed, if it did.
+
+        A failure is "cannot tell" while the saved URL is silent too: both ask
+        Azure, so both fail when Azure is out of reach. It is also forgiven for a
+        few looks once the check has said "running". Any other time it is an
+        error, because the check may be the only witness there is.
+        """
+        try:
+            busy = self._ask()
+        except (LeaseLostError, BadBusyAnswer):
+            raise
+        except Exception as exc:
+            self.failures += 1
+            passing = self.said_running and self.failures < _LOOKS_WITHOUT_ANSWER
+            if not url_is_silent and not passing:
+                raise
+            return None, f"the busy check failed: {_describe(exc)}"
+        self.failures = 0
+        self.said_running = self.said_running or busy is True
+        return busy, None
+
+
+def _silence_is_believed(
+    url: Progress | None, *, looks: int, idle: bool,
+    url_said_running: bool, busy_said_running: bool,
+) -> bool:
+    """Whether to stop waiting after `looks` looks in a row at which nothing said
+    that Azure is working on the step.
+
+    `url` is what the saved URL gave: UNKNOWN (it could not be asked), GONE, or
+    None when there is no URL to ask. `idle` is the busy check saying so; if it is
+    False, the check could not tell.
+    """
+    enough = looks >= _LOOKS_WITHOUT_ANSWER
+    if url is Progress.UNKNOWN:
+        # "Idle" does not outweigh it: the resource may not show the change yet.
+        return enough and not url_said_running and (idle or not busy_said_running)
+    if url is Progress.GONE:
+        return idle or (enough and not busy_said_running)
+    assert url is None, url
+    return idle or not busy_said_running
+
+
+def _look_until_settled(
+    url: str | None, watch: OperationWatch | None
+) -> tuple[str, str | None]:
+    """Look at Azure, waiting between looks, until it is no longer working on the
+    step. Returns what that came to, and Azure's own words if there are any.
+
+    The saved URL is the best witness: it speaks for this very request. The busy
+    check only knows about the resource.
+
+    Raises:
+        StillRunning: The waiting time is used up, and Azure was working when it
+            last answered.
+    """
     if watch is None:
         return _UNKNOWN, None
-    detail: str | None = None
-    # 1. The saved URL is the best witness: it speaks for this very request.
-    if url is not None and watch.poll is not None:
-        status = watch.poll(url)
-        if status.progress is Progress.RUNNING:
-            return _RUNNING, status.detail
-        if status.progress is Progress.SUCCEEDED:
-            return _SUCCEEDED, status.detail
-        if status.progress is Progress.FAILED:
-            return _FAILED, status.detail
-        if status.progress is Progress.STUCK:
-            return _STUCK, status.detail
-        detail = status.detail  # no clear answer: fall through to the busy check
-    # 2. The busy check only knows about the resource, not about our request,
-    #    but it can still tell "mid-change" from "nothing is happening".
-    busy = watch.busy()
-    if busy is True:
-        return _RUNNING, detail
-    if busy is False:
-        return _SETTLED, detail
-    return _UNKNOWN, detail
+    check = _BusyCheck(watch)
+    url_said_running = False
+    looks = 0  # in a row, at which nothing said "running"
+    while True:
+        status = watch.poll(url) if url is not None and watch.poll is not None else None
+        progress = status.progress if status is not None else None
+        detail = status.detail if status is not None else None
+        if progress in _FINAL:
+            return _FINAL[progress], detail
+        no_answer = _UNREAD if progress is Progress.UNKNOWN else _UNKNOWN
+        if progress is Progress.RUNNING:
+            url_said_running = True
+            looks = 0
+            check.failures = 0
+        else:
+            busy, trouble = check.ask(url_is_silent=progress is Progress.UNKNOWN)
+            detail = "; ".join(filter(None, (detail, trouble))) or None
+            looks = 0 if busy is True else looks + 1
+            if looks and _silence_is_believed(
+                    progress, looks=looks, idle=busy is False,
+                    url_said_running=url_said_running,
+                    busy_said_running=check.said_running):
+                return (_SETTLED if busy is False else no_answer), detail
+        # Wait one interval and look again, until the time allowed runs out.
+        if not watch.pause():
+            if url_said_running or check.said_running:
+                raise StillRunning(_why_paused(detail, now_silent=looks > 0))
+            # Never heard that it is working, and no time to ask again. Say so
+            # now: with a short limit every run would end here, "paused" for ever.
+            return no_answer, detail
+
+
+def _why_paused(detail: str | None, *, now_silent: bool) -> str:
+    more = f" ({detail})" if detail else ""
+    if not now_silent:
+        return (f"Azure is still working on this step{more}. Nothing is wrong: "
+                "run the same run id again to keep waiting")
+    return ("Azure was still working on this step when it last answered; since "
+            f"then it could not be asked{more}. Run the same run id again to "
+            "keep waiting")
 
 
 def _wait_for_azure(
@@ -724,7 +826,8 @@ def _wait_for_azure(
     counts as evidence), False when an earlier run died part way.
 
     Raises:
-        StillRunning: Azure is still working and the waiting time is used up.
+        StillRunning: The waiting time is used up and Azure has not finished, or
+            could not be asked.
     """
     def complete() -> LedgerRecord:
         return _complete_or_fail(ledger, record, observe(), fencing_token=fencing_token)
@@ -740,18 +843,7 @@ def _wait_for_azure(
         return _complete_or_fail(
             ledger, record, desired_state, fencing_token=fencing_token)
 
-    what, detail = _look(url, watch)
-    while what == _RUNNING:
-        # Azure is working on it. Wait one interval and look again, until it
-        # finishes or the time allowed for waiting runs out.
-        assert watch is not None
-        if not watch.pause():
-            raise StillRunning(
-                "Azure is still working on this step"
-                + (f" ({detail})" if detail else "")
-                + ". Nothing is wrong: run the same run id again to keep waiting")
-        what, detail = _look(url, watch)
-
+    what, detail = _look_until_settled(url, watch)
     if what == _FAILED:
         # Azure's own verdict on this very request.
         return ledger.fail(
@@ -770,6 +862,16 @@ def _wait_for_azure(
         # Azure says done. The stage's check still has the last word: if it
         # does not show the desired state, the stage is marked failed.
         return complete()
+    if what == _UNREAD and not starts_only:
+        # The URL could not be asked, and no busy check could stand in for it.
+        # Azure may well be working on it, so a check that does not show the
+        # change yet proves nothing: never mark it failed for that, and never
+        # send it again. With nothing to check, Azure's word is the only
+        # evidence there is, so it is not called done without it either.
+        if desired_state is not None and observe() == desired_state:
+            return _complete_or_fail(
+                ledger, record, desired_state, fencing_token=fencing_token)
+        return _note_unread(ledger, record, url, detail, fencing_token=fencing_token)
     if act_returned:
         # No verdict from Azure, but the stage's own code returned without
         # error on this run, which has always counted as "it did its work".
@@ -806,32 +908,15 @@ def _wait_for_azure(
                 "arrived)"
             ),
         )
-    # Unknown: nothing could be asked, or nothing gave a clear answer.
-    if not record.stage.irreversible:
-        return _invoke(  # reversible: simply try again
+    # Unread or unknown. A reversible step is simply tried again, unless Azure
+    # has it and could not be asked: then it may still be working on it.
+    if not record.stage.irreversible and what != _UNREAD:
+        return _invoke(
             ledger, record, fencing_token=fencing_token,
             desired_state=desired_state, observe=observe, begin=begin, watch=watch,
         )
-    if url is not None and is_automation_job_url(url):
-        # A child job's name is saved BEFORE the job is created, so a saved
-        # name alone does not prove the job exists. Either way it is never
-        # created a second time by itself.
-        return _note_error(
-            ledger, record, fencing_token=fencing_token,
-            error=(
-                "a child job was asked for (its name is saved) but Azure could "
-                "not say how it went" + (f": {detail}" if detail else "")
-            ),
-        )
     if url is not None:
-        return _note_error(
-            ledger, record, fencing_token=fencing_token,
-            error=(
-                "Azure accepted the request (its operation URL is saved) but "
-                "could not be asked how it went"
-                + (f": {detail}" if detail else "")
-            ),
-        )
+        return _note_unread(ledger, record, url, detail, fencing_token=fencing_token)
     if record.last_error is not None:
         return record  # keep the original reason
     return _note_error(
@@ -841,3 +926,21 @@ def _wait_for_azure(
             "probably stopped mid-step)"
         ),
     )
+
+
+def _note_unread(
+    ledger: OperationLedger, record: LedgerRecord, url: str | None,
+    detail: str | None, *, fencing_token: int,
+) -> LedgerRecord:
+    """Leave the stage IN_PROGRESS, saying that Azure could not tell how it went."""
+    if url is not None and is_automation_job_url(url):
+        # A child job's name is saved BEFORE the job is created, so a saved
+        # name alone does not prove the job exists. Either way it is never
+        # created a second time by itself.
+        what = ("a child job was asked for (its name is saved) but Azure could "
+                "not say how it went")
+    else:
+        what = ("Azure accepted the request (its operation URL is saved) but "
+                "could not be asked how it went")
+    return _note_error(ledger, record, fencing_token=fencing_token,
+                       error=what + (f": {detail}" if detail else ""))

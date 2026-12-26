@@ -148,7 +148,9 @@ fencing token. `renew` and `release` are compare-and-set against the exact row
 snapshot the holder observed, so a released or expired lease can never bring itself
 back to life. Every ledger write carries the token, so a stale worker is fenced out.
 `is_held(lease)` is the "still mine?" check. `LeaseKeeper` renews in the
-background and turns a lost lease into `LeaseLostError` at the next check.
+background and turns a lost lease into `LeaseLostError` at the next check. A store
+that can't be read is a different error, `LeaseCheckError`: nothing new starts, but
+work already under way is not stopped for it.
 
 ## 4. Operation ledger — `ledger.py`
 

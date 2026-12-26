@@ -94,7 +94,7 @@ Anything that can start an Automation job can drive this: an Azure DevOps or Git
 | `lease-lost` | 3 | This job lost the lease and stopped | Failed |
 | `busy` | 4 | Another job holds the lease; nothing was done | Completed |
 | `runbook-changed` | 5 | The code is not what the run began with | Failed |
-| `paused` | 6 | Time budget nearly spent, or Azure is still working on a step; start a new job | Completed |
+| `paused` | 6 | Time budget nearly spent, Azure is still working on a step, or the lease could not be stretched to cover the next stage; start a new job | Completed |
 
 The codes match the Astromech CLI.
 
@@ -149,7 +149,7 @@ Invoke-Pester -Path automation/tests
 
 | Sandbox behavior | How the module handles it |
 |---|---|
-| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. |
+| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. If the lease can't be stretched, the job ends `paused` and starts nothing. |
 | A job may not be able to read its own runbook file | The stage script blocks are hashed from memory for the pin. The file is hashed too when it can be read. |
 | No warning before the 3-hour stop | The job stops between stages at 2h45m. |
 

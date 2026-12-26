@@ -36,6 +36,11 @@ function New-AstroStage {
     RunbookId, RunId, ResourceId, StageId, Parameters, FencingToken, and
     EnsureLease() to re-check the lease inside a long Act.
 
+    An error in Observe, Desired or Busy, thrown or only reported, means the
+    question could not be answered. If "not found" is one of the answers, tell it
+    from "could not ask": list and filter, or catch the error and look at it.
+    -ErrorAction SilentlyContinue hides both alike.
+
     .PARAMETER MaxMinutes
     The longest this stage may take. The lease is stretched to cover it, and
     a job will not start the stage unless that much of its time budget is
@@ -138,9 +143,12 @@ function Stop-AstroStage {
     End a stage's Act block early, telling Astromech what kind of failure it is.
 
     .DESCRIPTION
-    By default, an error thrown inside Act means "outcome unknown": Astromech
-    cannot tell whether the change happened, so an irreversible stage is then
-    left for a person to check. When your code DOES know, say so:
+    By default, an error inside Act means "outcome unknown", whether it was
+    thrown or only reported, as most cmdlets do: Astromech cannot tell whether
+    the change happened, so an irreversible stage is then left for a person to
+    check. An error you expect needs try/catch or -ErrorAction SilentlyContinue.
+    What a program writes to stderr does not count, and nor does its exit code:
+    check $LASTEXITCODE yourself. When your code DOES know, say so:
 
       Stop-AstroStage -NotStarted 'throttled, nothing was sent'
         Nothing was started. The stage goes back to "intended" and the next
@@ -201,8 +209,9 @@ function Save-AstroOperation {
         throw 'Save-AstroOperation needs the https URL from the Azure-AsyncOperation or Location header'
     }
 
-    # Still our lease? A job that lost it must not write.
-    Assert-AstroLease $active.S.Ctx $active.S.Keeper
+    # Still our lease? A job that lost it must not write. A failed read must not
+    # throw away the only handle to work Azure has already accepted.
+    Assert-AstroLeaseNotLost $active.S.Ctx $active.S.Keeper
     # Write it now, not when Act returns. The write is guarded by the fencing
     # token and re-reads the stored row first, like every ledger write.
     [void](Update-AstroLedger $active.S.Ctx $active.Record token $active.S.Token "$script:AstroArmOperation$text")
@@ -225,7 +234,8 @@ function Invoke-AstroRunbook {
 
       succeeded             all stages done
       waiting-for-approval  stopped at a gate; approve, then start a new job
-      paused                time budget nearly spent; start a new job
+      paused                nothing is wrong, but this job must end (its time
+                            is nearly spent, say); start a new job
       failed                a stage failed
       indeterminate         a person needs to look before anything more runs
       lease-lost            this job lost the lease part way and stopped
