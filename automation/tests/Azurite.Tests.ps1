@@ -142,16 +142,17 @@ Describe 'A gated run against Azurite' -Skip:(-not $script:AzuriteUp) {
     }
 
     It 'keeps the lease alive in the background during a slow stage' {
-        # A 3-second lease with a 1-second heartbeat; the stage takes 5 seconds
-        # and declares no extra time, so only the heartbeat keeps the lease.
+        # A 12-second lease with a 1-second heartbeat, held until after the
+        # lease would have run out: only the heartbeat keeps it. The heartbeat
+        # needs a few seconds to start on a busy machine, so the lease is not
+        # made shorter.
         $ctx = New-AzuriteContext
-        $book = New-AstroRunbook -Name 'slow' -Path '' -Stages @(New-AstroStage -Id 'wait' -Act { Start-Sleep -Seconds 5 })
         InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
-            $lease = Lock-AstroResource $ctx '/res' ([timespan]::FromSeconds(3))
-            $keeper = New-AstroKeeper $lease ([timespan]::FromSeconds(3))
+            $lease = Lock-AstroResource $ctx '/res' ([timespan]::FromSeconds(12))
+            $keeper = New-AstroKeeper $lease ([timespan]::FromSeconds(12))
             Start-AstroHeartbeat $ctx $keeper 1
             try {
-                Start-Sleep -Seconds 5
+                while ((Get-AstroNow $ctx) -le $lease.ExpiresAt.AddSeconds(1)) { Start-Sleep -Milliseconds 200 }
                 { Assert-AstroLease $ctx $keeper } | Should -Not -Throw
                 { Lock-AstroResource $ctx '/res' ([timespan]::FromSeconds(3)) } | Should -Throw '*another job holds the lease*'
             } finally { Stop-AstroKeeper $ctx $keeper }

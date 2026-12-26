@@ -21,6 +21,19 @@
 $script:AstroHttp = [System.Net.Http.HttpClient]::new()
 $script:AstroHttp.Timeout = [timespan]::FromSeconds(100)
 
+function New-AstroRequestLimit {
+    # When to give up on a request: a context may ask for less than the client's
+    # own limit with RequestDeadline, a UTC time that all its requests share (see
+    # Watch-AstroLease). Dispose of it after.
+    param($Context)
+    $limit = [System.Threading.CancellationTokenSource]::new()
+    if ($Context.RequestDeadline) {
+        $left = $Context.RequestDeadline - [datetime]::UtcNow
+        if ($left -gt [timespan]::Zero) { $limit.CancelAfter($left) } else { $limit.Cancel() }
+    }
+    return $limit
+}
+
 # --------------------------------------------------------------------------- #
 # Signing in
 # --------------------------------------------------------------------------- #
@@ -53,8 +66,11 @@ function Get-AstroBearerToken {
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $url)
     [void]$request.Headers.TryAddWithoutValidation('X-IDENTITY-HEADER', $header)
     [void]$request.Headers.TryAddWithoutValidation('Metadata', 'true')
-    $response = $script:AstroHttp.Send($request)
-    $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    $limit = New-AstroRequestLimit $Context
+    try {
+        $response = $script:AstroHttp.Send($request, $limit.Token)
+        $text = $response.Content.ReadAsStringAsync($limit.Token).GetAwaiter().GetResult()
+    } finally { $limit.Dispose() }
     if (-not $response.IsSuccessStatusCode) {
         throw (New-AstroException 'Auth' "managed identity sign-in failed (HTTP $([int]$response.StatusCode)): $text")
     }
@@ -255,14 +271,17 @@ function Send-AstroRequest {
     }
     foreach ($name in $all.Keys) { [void]$request.Headers.TryAddWithoutValidation($name, [string]$all[$name]) }
 
-    $response = $script:AstroHttp.Send($request)
+    $limit = New-AstroRequestLimit $Context
+    $response = $null
     try {
-        $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        $response = $script:AstroHttp.Send($request, $limit.Token)
+        $bytes = $response.Content.ReadAsByteArrayAsync($limit.Token).GetAwaiter().GetResult()
         $responseHeaders = @{}
         foreach ($h in $response.Headers) { $responseHeaders[$h.Key] = ($h.Value -join ',') }
         return @{ Status = [int]$response.StatusCode; Headers = $responseHeaders; Bytes = $bytes }
     } finally {
-        $response.Dispose()
+        if ($response) { $response.Dispose() }
+        $limit.Dispose()
     }
 }
 

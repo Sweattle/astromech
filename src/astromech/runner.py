@@ -63,7 +63,7 @@ from . import __version__
 from .approvals import Approval, ApprovalLog, Repin
 from .audit import AuditEmitter, AuditReader, StoredAuditRecord
 from .clock import Clock
-from .leasekeeper import LeaseKeeper, LeaseLostError
+from .leasekeeper import LeaseCheckError, LeaseKeeper, LeaseLostError
 from .ledger import FenceError, LedgerRecord, OperationLedger
 from .locking import FencedLock, LockConflictError
 from .models import (
@@ -75,10 +75,12 @@ from .models import (
 )
 from .operations import (
     ARM_OPERATION,
+    BadBusyAnswer,
     LongRunningOperation,
     OperationStatus,
     OperationWatch,
     PreIssuanceFailure,
+    Progress,
     ProviderTerminalFailure,
     StillRunning,
     is_automation_job_url,
@@ -139,6 +141,10 @@ NOTHING_TO_DO = "(nothing to do)"
 SENT_BACK = "(sent back)"
 
 
+def _no_deadline() -> None:
+    """Behind `ensure_lease_in_date` where there is no lease."""
+
+
 def _ignore_output(output: StageOutput) -> None:
     return None
 
@@ -176,14 +182,24 @@ class StageContext:
     _save: Callable[[str], None] = field(default=_cannot_save, repr=False)
     _saved: Callable[[], str | None] = field(default=_nothing_saved, repr=False)
     _recorded: Callable[[str], tuple[str, ...]] = field(default=_nothing_recorded, repr=False)
+    _in_date: Callable[[], None] = field(default=_no_deadline, repr=False)
 
     def ensure_lease(self) -> None:
-        """Raise `LeaseLostError` if this worker no longer holds the lease.
+        """Raise `LeaseLostError` if this worker no longer holds the lease, or
+        `LeaseCheckError` if the store could not be asked.
 
         The Runner already checks before every observe and act; call this inside
         a long `act` between side effects of your own.
         """
         self._guard()
+
+    def ensure_lease_in_date(self) -> None:
+        """Raise `LeaseLostError` if the lease is known to be lost or is about to
+        run out. Unlike `ensure_lease` it never waits for the store, so it tells
+        you in time to stop work that is already under way. It is not enough to
+        start something new on.
+        """
+        self._in_date()
 
     def record_output(self, output: StageOutput) -> None:
         """Attach `output` to this stage's audit record. A later call replaces
@@ -337,7 +353,7 @@ def stage_busy(handler: StageHandler, ctx: StageContext) -> bool | None:
     # 0 by mistake would otherwise be read the wrong way round, and this
     # answer decides whether a run keeps waiting.
     if answer is not None and not isinstance(answer, bool):
-        raise TypeError(
+        raise BadBusyAnswer(
             f"stage {ctx.stage.value!r}: busy() must return True, False or None, "
             f"not {answer!r}")
     return answer
@@ -1194,23 +1210,20 @@ class Runner:
                                    after_state=message, output=_last(reported))
             return _Stop(RunOutcome.PAUSED, RunState.RUNNING,
                          message + _audit_note(error))
-        except PreIssuanceFailure as exc:
+        except Exception as exc:
+            current = self._ledger.lookup(rb, run_id, stage, resource_id)
+            # The same error can come from a look at the world: a check whose
+            # interpreter has gone raises it too. While the record is IN_PROGRESS
+            # `act` has run, so it does not mean that nothing was started.
+            acted = current is not None and current.state is OperationState.IN_PROGRESS
+            if not isinstance(exc, PreIssuanceFailure) or acted:
+                return self._outcome_unknown(run, stage, token, exc, current,
+                                             approval, _last(reported))
             message = f"rejected before anything started (safe to re-run): {exc}"
             error = self._try_emit(run, stage, "stage-pre-issuance-failure",
                                    fencing_token=token, approval=approval,
                                    after_state=message)
             return _Stop(RunOutcome.FAILED, RunState.FAILED,
-                         message + _audit_note(error))
-        except Exception as exc:
-            _log.exception("run %s stage %s", run.key, stage.value)
-            current = self._ledger.lookup(rb, run_id, stage, resource_id)
-            message = _unknown_outcome(
-                stage, current, f"{type(exc).__name__}: {exc}"
-            )
-            error = self._try_emit(run, stage, "stage-error", fencing_token=token,
-                                   record=current, approval=approval,
-                                   after_state=message, output=_last(reported))
-            return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
                          message + _audit_note(error))
 
         if result.state is OperationState.COMPLETED:
@@ -1277,11 +1290,13 @@ class Runner:
         def save(url: str) -> None:
             # Behind ctx.save_operation. Check the lease first: a worker that
             # lost it must not write. Then store the URL on this stage's
-            # ledger record, which is IN_PROGRESS by the time `act` runs. The
+            # ledger record, which is IN_PROGRESS by the time `act` runs. A
+            # failed read of the lease must not throw away the only handle to
+            # work Azure has already accepted. The
             # ledger write is fenced by the token and re-reads the stored row,
             # so `record` (set further down, before `act` can run) only has to
             # name the right row.
-            keeper.ensure_held()
+            keeper.ensure_not_lost()
             assert record is not None
             self._ledger.record_lro_token(
                 record, fencing_token=token, lro_token=f"{ARM_OPERATION}{url}")
@@ -1298,22 +1313,27 @@ class Runner:
             resource_id=run.resource_id, stage=stage,
             parameters=_stage_parameters(runbook, run.parameters),
             fencing_token=token, _guard=keeper.ensure_held,
+            _in_date=keeper.ensure_in_date,
             _record=reported.append, _save=save, _saved=saved,
             _recorded=_recorded_by(self._audit_reader, run),
         )
 
         def observe() -> str:
-            keeper.ensure_held()
+            keeper.ensure_not_lost()  # it only looks
             return handler.observe(ctx)
 
         def begin() -> LongRunningOperation:
             # The "still mine?" check right before the side effect. Raised as a
             # pre-issuance failure so the ledger puts the record back to INTENDED
-            # (nothing was issued) instead of leaving it torn.
+            # (nothing was issued) instead of leaving it torn. A lease that
+            # could not be checked is no reason to act, and nothing was issued
+            # then either.
             try:
                 keeper.ensure_held()
             except LeaseLostError as exc:
                 raise _LeaseLostBeforeAct(str(exc)) from exc
+            except LeaseCheckError as exc:
+                raise PreIssuanceFailure(str(exc)) from exc
             if unneeded:  # nobody approved it, so `act` must not be called
                 reported.append(StageOutput(nothing_to_do=True))
                 return _FinishedOperation(f"{_SYNC_DONE}{stage.value}")
@@ -1336,20 +1356,31 @@ class Runner:
             return operation
 
         # How run_operation waits for a step that Azure is still working on.
+        # These only look and wait, so one failed read of the lease does not end
+        # a wait for work that is already under way.
         waiting_since = self._clock.now()
 
         def poll(url: str) -> OperationStatus:
-            keeper.ensure_held()
+            keeper.ensure_not_lost()
             assert isinstance(handler, PollsOperation)
-            return handler.operation_status(ctx, url)
+            try:
+                status: object = handler.operation_status(ctx, url)
+            except LeaseLostError:
+                raise
+            except Exception as exc:  # could not ask, whatever the reason
+                return OperationStatus(Progress.UNKNOWN, f"{type(exc).__name__}: {exc}")
+            if not isinstance(status, OperationStatus):
+                raise TypeError(f"stage {stage.value}: operation_status must return "
+                                f"an OperationStatus, not {status!r}")
+            return status
 
         def busy() -> bool | None:
-            keeper.ensure_held()
+            keeper.ensure_not_lost()
             return stage_busy(handler, ctx)
 
         def pause() -> bool:
             # Still our lease? (The keeper renews it in the background.)
-            keeper.ensure_held()
+            keeper.ensure_not_lost()
             # Stop waiting once another interval would pass the limit.
             waited = self._clock.now() - waiting_since
             if waited + self._operation_poll > self._operation_wait:
@@ -1365,7 +1396,7 @@ class Runner:
             act_only_starts=bool(getattr(handler, "act_only_starts", False)),
         )
 
-        keeper.ensure_held()
+        keeper.ensure_not_lost()
         desired = None if unneeded else handler.desired(ctx)
         record = existing
         if record is None:
@@ -1392,6 +1423,19 @@ class Runner:
             poller_factory=_StagePollerFactory(handler, ctx),
             watch=watch,
         )
+
+    def _outcome_unknown(
+        self, run: RunRecord, stage: Stage, token: int, exc: Exception,
+        record: LedgerRecord | None, approval: Approval | None,
+        output: StageOutput | None,
+    ) -> _Stop:
+        _log.error("run %s stage %s", run.key, stage.value, exc_info=exc)
+        message = _unknown_outcome(stage, record, f"{type(exc).__name__}: {exc}")
+        error = self._try_emit(run, stage, "stage-error", fencing_token=token,
+                               record=record, approval=approval,
+                               after_state=message, output=output)
+        return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
+                     message + _audit_note(error))
 
     def _lease_lost(
         self, run: RunRecord, stage: Stage, token: int, exc: Exception

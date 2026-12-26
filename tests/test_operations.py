@@ -906,6 +906,7 @@ import pytest as _pytest  # noqa: E402
 from astromech.operations import (  # noqa: E402
     ARM_OPERATION,
     Progress,
+    _silence_is_believed,
     arm_operation_status,
     saved_operation_url,
 )
@@ -926,7 +927,8 @@ from astromech.operations import (  # noqa: E402
     (200, "", Progress.SUCCEEDED),
     (200, '{"id": "/subscriptions/0/x", "properties": {}}', Progress.SUCCEEDED),
     # Not an answer: never guessed at.
-    (404, "", Progress.UNKNOWN),
+    (404, "", Progress.GONE),
+    (410, "", Progress.GONE),
     (401, "", Progress.UNKNOWN),
     (429, "", Progress.UNKNOWN),
     (500, "oops", Progress.UNKNOWN),
@@ -936,6 +938,33 @@ def test_arm_operation_status_reads_both_styles_of_answer(
     code: int, body: str | None, progress: Progress,
 ) -> None:
     assert arm_operation_status(code, body).progress is progress
+
+
+@pytest.mark.parametrize("url, idle, url_ran, busy_ran, believed_after", [
+    # The URL could not be asked. "Idle" does not outweigh it.
+    (Progress.UNKNOWN, False, False, False, 3),
+    (Progress.UNKNOWN, True, False, False, 3),
+    (Progress.UNKNOWN, True, False, True, 3),
+    (Progress.UNKNOWN, False, False, True, None),
+    (Progress.UNKNOWN, True, True, False, None),
+    (Progress.UNKNOWN, False, True, False, None),
+    # Azure has no record of it.
+    (Progress.GONE, True, True, True, 1),
+    (Progress.GONE, False, True, False, 3),
+    (Progress.GONE, False, False, True, None),
+    # There is no URL.
+    (None, True, False, True, 1),
+    (None, False, False, False, 1),
+    (None, False, False, True, None),
+])
+def test_when_silence_is_believed(
+    url: Progress | None, idle: bool, url_ran: bool, busy_ran: bool,
+    believed_after: int | None,
+) -> None:
+    first = next((looks for looks in range(1, 50) if _silence_is_believed(
+        url, looks=looks, idle=idle, url_said_running=url_ran,
+        busy_said_running=busy_ran)), None)
+    assert first == believed_after
 
 
 def test_a_failed_operation_carries_azures_reason() -> None:

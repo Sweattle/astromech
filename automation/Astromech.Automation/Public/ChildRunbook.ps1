@@ -226,7 +226,14 @@ function Start-AstroChildJob {
     $values = [ordered]@{}
     foreach ($key in $child.Params.Keys) {
         $value = $child.Params[$key]
-        $values[$key] = if ($value -is [scriptblock]) { Invoke-AstroBlock $value $StageContext } else { [string]$value }
+        try { $values[$key] = Invoke-AstroBlock 'it' $value $StageContext }
+        catch {
+            # No job has been asked for yet, so this one is safe to run again.
+            # An error with a kind (Stop-AstroStage -Rejected, a lost lease) says
+            # itself what it means.
+            if ((Get-AstroErrorKind $_) -notin '', 'LeaseCheck') { throw }
+            Stop-AstroStage -NotStarted "parameter '$key' could not be worked out: $(Get-AstroErrorText $_)"
+        }
     }
     $body = ConvertTo-AstroJson @{
         properties = @{
@@ -235,8 +242,13 @@ function Start-AstroChildJob {
             runOn      = $(if ($child.RunOn) { $child.RunOn } else { '' })
         }
     } -Compact -Unicode
-    # The "still mine?" check right before the side effect.
-    $StageContext.EnsureLease()
+    # The "still mine?" check right before the side effect. If it could not be
+    # made, no job has been asked for: safe to run again.
+    try { Assert-AstroLease $ctx $S.Keeper }
+    catch {
+        if ((Get-AstroErrorKind $_) -ne 'LeaseCheck') { throw }
+        Stop-AstroStage -NotStarted $_.Exception.Message
+    }
     $answer = Send-AstroArmRequest $ctx 'PUT' $url $body
     $where = if ($child.RunOn) { "on Hybrid Worker group '$($child.RunOn)'" } else { 'in Azure' }
     if ($answer.StatusCode -in 200, 201) {
