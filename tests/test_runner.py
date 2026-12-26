@@ -14,7 +14,7 @@ import pytest
 from astromech.approvals import ApprovalLog
 from astromech.audit import AuditEmitter
 from astromech.ledger import OperationLedger
-from astromech.locking import FencedLock
+from astromech.locking import FencedLock, Lease
 from astromech.models import Parameter, OperationState, Reversibility, Stage
 from astromech.operations import (
     ARM_OPERATION,
@@ -542,6 +542,48 @@ def test_lease_lost_right_before_act_stops_and_hands_over_cleanly() -> None:
     after = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
     assert after.outcome is RunOutcome.SUCCEEDED
     assert world.acts["prep"] == 1
+
+
+class _UnreadableLock(FencedLock):
+    """A lock whose "still mine?" read fails on the looks numbered in `fail_on`."""
+
+    def __init__(self, env: Env, *fail_on: int) -> None:
+        super().__init__(env.lock_store, env.clock)
+        self.fail_on = set(fail_on)
+        self.looks = 0
+
+    def is_held(self, lease: Lease) -> bool:
+        self.looks += 1
+        if self.looks in self.fail_on:
+            raise ConnectionError("network blip")
+        return super().is_held(lease)
+
+
+def test_an_unreadable_lease_right_before_act_starts_nothing_and_strands_nothing() -> None:
+    looks_before_act: list[int] = []
+
+    class Counts(SetState):
+        def act(self, ctx: StageContext) -> LongRunningOperation | None:
+            looks_before_act.append(lock.looks)
+            return super().act(ctx)
+
+    # A run where nothing fails shows which look is the last one before act.
+    apply = Stage("apply", Reversibility.IRREVERSIBLE)
+    env = Env()
+    env.lock = lock = _UnreadableLock(env)
+    _run(env, Runbook("deploy", [(apply, Counts(World(), "apply"))]))
+
+    env, world = Env(), World()
+    env.lock = lock = _UnreadableLock(env, looks_before_act[0])
+    rb = Runbook("deploy", [(apply, Counts(world, "apply"))])
+    first = _run(env, rb)
+    assert first.outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    assert "rejected before anything started (safe to re-run)" in (first.message or "")  # type: ignore[attr-defined]
+    assert world.acts == {}
+    assert env.ledger.stage_state("deploy", "42", apply, RESOURCE) is OperationState.INTENDED
+
+    assert _run(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"apply": 1}
 
 
 def test_stage_policy_drift_is_refused() -> None:
@@ -1208,7 +1250,7 @@ def test_with_no_url_and_an_idle_account_a_person_still_decides() -> None:
 
 def test_an_unreadable_url_falls_back_to_the_busy_check() -> None:
     env, world = Env(), World()
-    gone = OperationStatus(Progress.UNKNOWN, "Azure no longer has the operation (HTTP 404)")
+    gone = OperationStatus(Progress.GONE, "Azure no longer has the operation (HTTP 404)")
     handler = Failover(world, answers=[gone, gone, gone], busy_for=1)
     rb = Runbook("deploy", [(FAILOVER, handler)])
     _dead_worker(env, rb)
@@ -1236,6 +1278,293 @@ def test_act_may_return_after_saving_and_leave_the_waiting_to_the_runner() -> No
     rb = Runbook("deploy", [(FAILOVER, handler)])
     result = _go(env, rb)
     assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1} and handler.polls == 3
+
+
+THROTTLED = OperationStatus(Progress.UNKNOWN, "HTTP 503")
+GONE = OperationStatus(Progress.GONE, "Azure no longer has the operation (HTTP 404)")
+
+
+@pytest.mark.parametrize("answers", [
+    [RUNNING, THROTTLED, RUNNING, DONE],
+    [RUNNING, THROTTLED, THROTTLED, THROTTLED, THROTTLED, DONE],  # a longer outage
+    [THROTTLED, RUNNING, DONE],                                   # the very first look
+])
+def test_an_unreadable_look_does_not_end_a_wait(answers: list[OperationStatus]) -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=answers)
+    looks = len(answers)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb, minutes=10)
+    assert result.outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1} and handler.polls == looks
+
+
+class NoGoal(Failover):
+    """A failover that cannot say what it should lead to."""
+
+    def desired(self, ctx: StageContext) -> str | None:
+        return None
+
+
+class Idle(Failover):
+    """A failover whose busy check says "idle" although Azure is at work, as it
+    may just after the request was accepted."""
+
+    def busy(self, ctx: StageContext) -> bool | None:
+        return False
+
+
+class IdleNoGoal(Idle, NoGoal):
+    pass
+
+
+@pytest.mark.parametrize("kind", [Idle, IdleNoGoal])
+@pytest.mark.parametrize("answers", [
+    [RUNNING, THROTTLED, THROTTLED, THROTTLED, RUNNING, DONE],
+    [THROTTLED, RUNNING, DONE],
+])
+def test_an_idle_resource_does_not_outweigh_a_url_that_could_not_be_asked(
+    kind: type[Failover], answers: list[OperationStatus],
+) -> None:
+    env, world = Env(), World()
+    handler = kind(world, die=None, answers=answers)
+    looks = len(answers)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb, minutes=10).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert handler.polls == looks
+
+
+def test_a_reversible_stage_is_not_sent_twice_because_the_resource_looks_idle() -> None:
+    env, world = Env(), World()
+    handler = Idle(world, answers=[RUNNING, THROTTLED, DONE])
+    rb = Runbook("deploy", [(Stage("failover"), handler)])
+    _dead_worker(env, rb)
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_reversible_stage_azure_was_working_on_is_not_sent_again_by_the_next_run() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None)  # "InProgress" until time is up
+    rb = Runbook("deploy", [(Stage("failover"), handler)])
+    assert _go(env, rb).outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    handler.answers = [THROTTLED] * 3
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "could not be asked how it went: HTTP 503" in (result.message or "")  # type: ignore[attr-defined]
+    handler.answers = [DONE]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+@pytest.mark.parametrize("kind", [Failover, NoGoal])
+def test_a_url_that_could_never_be_asked_settles_nothing(kind: type[Failover]) -> None:
+    env, world = Env(), World()
+    handler = kind(world, die=None, answers=[THROTTLED] * 3)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb).outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert handler.polls == 3
+    handler.answers = [DONE]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("kind", [Failover, NoGoal])
+def test_an_unreadable_first_look_with_no_time_left_settles_nothing(
+    kind: type[Failover],
+) -> None:
+    env, world = Env(), World()
+    handler = kind(world, die=None, answers=[THROTTLED])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb, minutes=0.25)  # less than one interval
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "could not be asked how it went: HTTP 503" in (result.message or "")  # type: ignore[attr-defined]
+    handler.answers = [DONE]
+    assert _go(env, rb, minutes=0.25).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_an_operation_azure_forgets_part_way_is_settled_by_the_check() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING] + [GONE] * 9)
+    ask = handler.operation_status
+
+    def status(ctx: StageContext, url: str) -> OperationStatus:
+        answer = ask(ctx, url)
+        if answer is GONE:
+            world.state["region"] = "westus"  # it had landed
+        return answer
+
+    handler.operation_status = status  # type: ignore[method-assign]
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb, minutes=60).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert handler.polls == 4  # not the whole hour
+
+
+def test_a_handler_that_raises_when_asked_is_asked_again() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING, RUNNING, DONE])
+    ask = handler.operation_status
+
+    def status(ctx: StageContext, url: str) -> OperationStatus:
+        answer = ask(ctx, url)
+        if handler.polls == 2:
+            raise ConnectionError("reset")
+        return answer
+
+    handler.operation_status = status  # type: ignore[method-assign]
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+
+
+def test_a_busy_check_that_fails_with_the_url_does_not_end_the_wait() -> None:
+    class BusyFails(Failover):
+        def busy(self, ctx: StageContext) -> bool | None:
+            raise ConnectionError("throttled")
+
+    env, world = Env(), World()
+    handler = BusyFails(world, die=None, answers=[RUNNING, THROTTLED, DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("stage", [FAILOVER, Stage("failover")])
+@pytest.mark.parametrize("no_goal", [False, True])
+def test_a_forgotten_operation_is_not_settled_when_the_busy_check_fails(
+    stage: Stage, no_goal: bool,
+) -> None:
+    class BusyBreaks(Failover):
+        looks = 0
+
+        def desired(self, ctx: StageContext) -> str | None:
+            return None if no_goal else super().desired(ctx)
+
+        def busy(self, ctx: StageContext) -> bool | None:
+            self.looks += 1
+            if self.looks == 1:
+                return True
+            raise PermissionError("HTTP 403 reading the resource")
+
+    env, world = Env(), World()
+    handler = BusyBreaks(world, die=None, answers=[RUNNING] + [GONE] * 9)
+    rb = Runbook("deploy", [(stage, handler)])
+    assert _go(env, rb, minutes=10).outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert _go(env, rb, minutes=10).outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_short_time_limit_does_not_pause_for_ever_on_a_forgotten_operation() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=[GONE] * 9)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    _dead_worker(env, rb)
+    assert _go(env, rb, minutes=0.9).outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+
+
+def test_an_operation_status_that_is_not_one_is_refused() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None)
+    handler.operation_status = lambda ctx, url: None  # type: ignore[method-assign, assignment, return-value]
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.INDETERMINATE  # type: ignore[attr-defined]
+    assert "must return an OperationStatus" in (result.message or "")  # type: ignore[attr-defined]
+
+
+def test_a_busy_check_that_stops_answering_does_not_end_the_wait() -> None:
+    class Forgetful(Failover):
+        looks: list[bool | None] = [True, None, True, False]
+
+        def act(self, ctx: StageContext) -> LongRunningOperation | None:
+            return None  # sent; Azure gave no URL
+
+        def busy(self, ctx: StageContext) -> bool | None:
+            answer = self.looks.pop(0)
+            if answer is False:
+                self.world.state["region"] = "westus"
+            return answer
+
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(FAILOVER, Forgetful(world))])
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+
+
+def test_an_unreadable_lease_does_not_lose_the_url_azure_gave() -> None:
+    class Blinks(Failover):
+        def act(self, ctx: StageContext) -> LongRunningOperation | None:
+            lock.fail_on = {lock.looks + 1}  # the check behind save_operation
+            return super().act(ctx)
+
+    env, world = Env(), World()
+    env.lock = lock = _UnreadableLock(env)
+    rb = Runbook("deploy", [(FAILOVER, Blinks(world, die=None, answers=[RUNNING, DONE]))])
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_an_unverifiable_stage_is_not_called_done_on_an_unreadable_look() -> None:
+    env, world = Env(), World()
+    handler = NoGoal(world, die=None, answers=[RUNNING, THROTTLED, RUNNING, DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    assert _go(env, rb, minutes=10).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert handler.polls == 4  # waited for Azure's own answer
+
+
+@pytest.mark.parametrize("answers", [[RUNNING, THROTTLED, DONE], [THROTTLED, DONE]])
+def test_a_reversible_stage_is_not_sent_twice_on_an_unreadable_look(
+    answers: list[OperationStatus],
+) -> None:
+    env, world = Env(), World()
+    handler = Failover(world, answers=answers)
+    rb = Runbook("deploy", [(Stage("failover"), handler)])  # reversible
+    _dead_worker(env, rb)
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_wait_that_ends_unreadable_is_paused_and_says_so() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING] + [THROTTLED] * 9)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb)
+    assert result.outcome is RunOutcome.PAUSED  # type: ignore[attr-defined]
+    assert "could not be asked (HTTP 503)" in (result.message or "")  # type: ignore[attr-defined]
+    handler.answers = [DONE]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
+    assert world.acts == {"failover": 1}
+
+
+def test_a_url_that_never_answers_is_believed_after_a_few_looks() -> None:
+    # Azure forgot the operation. Nothing said it was running, so the stage is
+    # settled by its check, after a few looks and not after the whole hour.
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[GONE] * 9)
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    result = _go(env, rb, minutes=60)
+    assert result.outcome is RunOutcome.FAILED  # type: ignore[attr-defined]
+    assert "post-condition-failed" in (result.message or "")  # type: ignore[attr-defined]
+    assert handler.polls == 3
+
+
+def test_an_unreadable_lease_does_not_end_a_wait() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING, RUNNING, DONE])
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    env.lock = lock = _UnreadableLock(env)
+
+    def fail_next_look() -> None:
+        lock.fail_on = {lock.looks + 1}
+
+    ask = handler.operation_status
+
+    def status(ctx: StageContext, url: str) -> OperationStatus:
+        answer = ask(ctx, url)
+        if answer is RUNNING:
+            fail_next_look()  # the pause right after this look
+        return answer
+
+    handler.operation_status = status  # type: ignore[method-assign]
+    assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
     assert world.acts == {"failover": 1} and handler.polls == 3
 
 

@@ -151,7 +151,9 @@ an error too, asks for approval. It must only read.
 
 `runbook_id`, `run_id`, `resource_id`, `stage`, `parameters: Mapping[str, str]`,
 `fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
-gone; call it between side effects inside a long `act`), and
+gone, or `LeaseCheckError` if the store could not be asked; call it between side effects
+inside a long `act`), `ensure_lease_in_date()` (looks only at the clock, so it never waits
+for the store; use it to stop work that is under way), and
 `record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False, sent_back=False))`, which puts
 those on the stage's terminal audit record (`native_exit_codes`,
 `artifact_digests`, and `text` added to `after_state`). `nothing_to_do=True` says the
@@ -389,7 +391,9 @@ Entering starts a daemon thread that renews every `renew_every` (default
 | Member | Description |
 | --- | --- |
 | `beat() -> bool` | Renew once. A refused renewal (`FencingError`) marks the lease lost for good; other errors are logged and tolerated. |
-| `ensure_held()` | **Raises** `LeaseLostError` if a renewal was refused, the lease has expired locally, or the store no longer shows this lease (`FencedLock.is_held`). |
+| `ensure_held()` | **Raises** `LeaseLostError` if a renewal was refused, the lease has expired locally, or the store no longer shows this lease (`FencedLock.is_held`); `LeaseCheckError` if the store could not be read. The check before `act` treats that as "nothing started, safe to re-run". |
+| `ensure_in_date()` | **Raises** `LeaseLostError` if the lease is known to be lost or is about to run out. Only looks at the clock, so it answers on time even while a store call hangs. |
+| `ensure_not_lost()` | The same, but a failed read is logged and tolerated while the lease is in date. For waiting on work already under way. |
 | `lease`, `fencing_token`, `lost` | Current lease, its token, and whether it is lost. |
 
 ---
@@ -907,7 +911,12 @@ Execute one operation under the irreversible-op contract. In order:
    first, then the busy check. **Still running** → wait (`pause`), and raise
    `StillRunning` when the time is up (the Runner reports `PAUSED`). **Succeeded** →
    finalise through the post-condition gate. **Failed** → `FAILED`
-   (`operation-failed: ...`). **Settled** (busy check says idle) with the change not
+   (`operation-failed: ...`). **Could not be asked** (`UNKNOWN`: throttled, no
+   connection) → asked again. Once the URL has said "running", until it gives a clear
+   answer or the time is up. Otherwise three times in a row, then the busy check decides;
+   without one the record completes if it shows `desired_state` and is otherwise left
+   `IN_PROGRESS`. **Gone** (`GONE`: 404 or 410) → the busy check and `observe` decide.
+   **Settled** (busy check says idle) with the change not
    there, or **nothing could be asked** → left **`IN_PROGRESS`** (surfaced
    `INDETERMINATE`) with the reason noted; it is **never** re-invoked and **never**
    marked `FAILED` on a guess. A reversible stage with nothing in flight simply retries.
@@ -961,7 +970,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | `args` | Fixed arguments, passed as they are. No shell is involved. |
 | `busy_check` | A read-only script whose last non-empty line is `busy` or `idle` (anything else, or a non-zero exit, raises `CheckFailed`). Pinned with the runbook. `ScriptStage.busy(ctx)` runs it; `None` without one. |
 | `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_parameter("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
-| `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
+| `timeout` | Seconds before the script and everything it started are killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
 | `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). A name from `WITHHELD_VARIABLES` given in `env` is passed on as given. |
 
 | What happens | Result |
@@ -970,8 +979,14 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | exit not 0 | `ProviderTerminalFailure("script x exited N: <end of stderr>")` → `FAILED`. |
 | interpreter not found, launch fails | `ScriptLaunchError` (a `PreIssuanceFailure`) → `FAILED`, safe to re-run. |
 | file no longer matches the pin | `ScriptPinError` (a `PreIssuanceFailure`), checked right before each run of the script or the check. |
-| timeout, lease lost mid-script | the script is killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
+| timeout, lease lost mid-script | the script and everything it started are killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
+| lease can't be read mid-script | the script runs on; it is stopped only if the lease is lost or runs out. |
+| Ctrl+C, SIGTERM, SIGHUP or SIGQUIT to Astromech (not Windows) | the script and everything it started get SIGTERM and five seconds to tidy up, then are killed; Astromech exits. Ctrl+Z does nothing while a script runs. |
 | check exits not 0 | `CheckFailed`: the state is unknown, the stage stops `INDETERMINATE`. |
+
+Two kinds of program can outlive the script on Linux and macOS: one that moves itself to
+another session (`setsid`), and one that runs as another user (`sudo`). The log warns about
+the second.
 
 The script gets `ASTROMECH_PARAMETER_<NAME>` for each run parameter (`parameter_variable(name)`
 gives the name), and `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,

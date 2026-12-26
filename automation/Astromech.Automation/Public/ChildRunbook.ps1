@@ -235,8 +235,13 @@ function Start-AstroChildJob {
             runOn      = $(if ($child.RunOn) { $child.RunOn } else { '' })
         }
     } -Compact -Unicode
-    # The "still mine?" check right before the side effect.
-    $StageContext.EnsureLease()
+    # The "still mine?" check right before the side effect. If it could not be
+    # made, no job has been asked for: safe to run again.
+    try { Assert-AstroLease $ctx $S.Keeper }
+    catch {
+        if ((Get-AstroErrorKind $_) -ne 'LeaseCheck') { throw }
+        Stop-AstroStage -NotStarted $_.Exception.Message
+    }
     $answer = Send-AstroArmRequest $ctx 'PUT' $url $body
     $where = if ($child.RunOn) { "on Hybrid Worker group '$($child.RunOn)'" } else { 'in Azure' }
     if ($answer.StatusCode -in 200, 201) {

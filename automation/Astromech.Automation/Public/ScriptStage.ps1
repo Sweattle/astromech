@@ -411,8 +411,9 @@ function Invoke-AstroScriptFile {
                 $waiting = @(@($outTask, $errTask) | Where-Object { $null -ne $_ })
                 if ($waiting.Count -gt 0) { [void][System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]$waiting, 250) }
             }
-            # Still our lease? Checked about once a second while it runs.
-            if ($clock.Elapsed.TotalSeconds - $lastLease -ge 1) { $StageContext.EnsureLease(); $lastLease = $clock.Elapsed.TotalSeconds }
+            # Still our lease? Checked about once a second while it runs. One
+            # failed read does not kill a healthy script.
+            if ($clock.Elapsed.TotalSeconds - $lastLease -ge 1) { Assert-AstroLeaseNotLost $StageContext._Context $StageContext._Keeper; $lastLease = $clock.Elapsed.TotalSeconds }
             if ($clock.Elapsed.TotalSeconds -gt $Spec.TimeoutSeconds) {
                 throw "$name ran past its $($Spec.TimeoutSeconds)s timeout and was stopped; its outcome is unknown"
             }

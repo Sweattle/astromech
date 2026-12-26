@@ -150,6 +150,27 @@ Describe 'New-AstroRunbookStage: running a child job' {
         (Get-StageRecord $ctx).lro_token | Should -BeLike "*/jobs/$name`?api-version=*"
     }
 
+    It 'is never stranded because the lease could not be read once' {
+        $real = InModuleScope Astromech.Automation { Get-Command Test-AstroLockHeld }
+        $lock = @{ looks = 0; failOn = 0 }
+        Mock Test-AstroLockHeld -ModuleName Astromech.Automation {
+            $lock.looks++
+            if ($lock.looks -eq $lock.failOn) { throw 'HTTP 503 from table storage' }
+            & $real @PesterBoundParameters
+        }
+        for ($lock.failOn = 1; ; $lock.failOn++) {
+            $lock.looks = 0
+            $azure = New-FakeAzure
+            $ctx = New-ChildContext $azure
+            $book = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
+                New-AstroRunbookStage -Id 'child' -Runbook 'Child' -AutomationAccountId $script:Account -Irreversible)
+            [void](Invoke-ChildRun $ctx $book -WarningAction SilentlyContinue)
+            if ($lock.looks -lt $lock.failOn) { break }      # every look has had its turn
+            (Invoke-ChildRun $ctx $book).outcome | Should -Be 'succeeded' -Because "look $($lock.failOn) failed"
+            $azure.Creates | Should -Be 1
+        }
+        $lock.failOn | Should -BeGreaterThan 5
+    }
     It 'runs the child in Azure (empty runOn) when -RunOn is left out' {
         $azure = New-FakeAzure
         $ctx = New-ChildContext $azure
@@ -368,7 +389,7 @@ Describe 'Reading an Automation job''s status' {
             foreach ($s in 'Failed', 'Stopped', 'Failed, waiting for resources') { & $read $s | Should -Be 'failed' }
             foreach ($s in 'Suspended', 'Blocked', 'Disconnected') { & $read $s | Should -Be 'stuck' }
             foreach ($s in 'New', 'Activating', 'Running', 'Resuming', 'Suspending', 'Stopping', 'Removing') { & $read $s | Should -Be 'running' }
-            (Get-AstroJobState 404 '').State | Should -Be 'unknown'
+            (Get-AstroJobState 404 '').State | Should -Be 'gone'
             (Get-AstroJobState 500 '').State | Should -Be 'unknown'
             (Get-AstroJobState 200 'not json').State | Should -Be 'unknown'
             (Get-AstroJobState 200 '{"properties":{}}').State | Should -Be 'unknown'

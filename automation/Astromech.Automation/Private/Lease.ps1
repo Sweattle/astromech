@@ -93,6 +93,8 @@ function New-AstroKeeper {
 
 function Invoke-AstroBeat {
     # Renew the lease once. Returns $false if the lease is lost.
+    # $true does not mean it was renewed: a failed write is tolerated. A caller
+    # that needs a certain expiry asks Test-AstroLeaseCovers afterwards.
     # -MinimumTtl stretches the lease to cover a long stage. A beat never
     # shortens the lease: it only ever moves the expiry later.
     param($Context, $Keeper, [timespan]$MinimumTtl = [timespan]::Zero)
@@ -121,21 +123,53 @@ function Invoke-AstroBeat {
     } finally { [System.Threading.Monitor]::Exit($Keeper.SyncRoot) }
 }
 
+function Test-AstroLeaseCovers {
+    # True if the lease runs for at least this much longer.
+    param($Context, $Keeper, [timespan]$Time)
+    [System.Threading.Monitor]::Enter($Keeper.SyncRoot)
+    try { return $Keeper.Lease.ExpiresAt -ge (Get-AstroNow $Context) + $Time }
+    finally { [System.Threading.Monitor]::Exit($Keeper.SyncRoot) }
+}
+
 function Assert-AstroLease {
     # The "is it still mine?" check, made right before every side effect.
-    # Throws a 'LeaseLost' error unless the lease is live and ours.
+    # Throws a 'LeaseLost' error if the lease has gone, or a 'LeaseCheck' error
+    # if the store could not be asked. Neither is a reason to act.
     param($Context, $Keeper)
     [System.Threading.Monitor]::Enter($Keeper.SyncRoot)
     try {
         if (-not $Keeper.Lost) {
             if ($Keeper.Lease.ExpiresAt -le (Get-AstroNow $Context)) {
                 $Keeper.Lost = 'lease expired before it could be renewed'
-            } elseif (-not (Test-AstroLockHeld $Context $Keeper.Lease)) {
-                $Keeper.Lost = 'the store no longer shows this lease as the holder'
+            } else {
+                try { $held = Test-AstroLockHeld $Context $Keeper.Lease }
+                catch {
+                    # The read may have taken a while to fail: look at the clock
+                    # again before calling the lease merely unchecked.
+                    if ($Keeper.Lease.ExpiresAt -gt (Get-AstroNow $Context)) {
+                        throw (New-AstroException 'LeaseCheck' "lease '$($Keeper.Lease.Key)': could not check it is still held: $(Get-AstroErrorText $_)")
+                    }
+                    $held = $true   # the clock has already decided
+                    $Keeper.Lost = 'lease expired before it could be renewed'
+                }
+                if (-not $held) { $Keeper.Lost = 'the store no longer shows this lease as the holder' }
             }
         }
         if ($Keeper.Lost) { throw (New-AstroException 'LeaseLost' "lease '$($Keeper.Lease.Key)': $($Keeper.Lost)") }
     } finally { [System.Threading.Monitor]::Exit($Keeper.SyncRoot) }
+}
+
+function Assert-AstroLeaseNotLost {
+    # Assert-AstroLease, but a store that cannot be read is only a warning. For
+    # looking, and for work that is already under way, where stopping because of
+    # one failed read would do harm. If reads and renewals keep failing, the
+    # lease runs out and this throws.
+    param($Context, $Keeper)
+    try { Assert-AstroLease $Context $Keeper }
+    catch {
+        if ((Get-AstroErrorKind $_) -ne 'LeaseCheck') { throw }
+        Write-Warning $_.Exception.Message
+    }
 }
 
 function Start-AstroHeartbeat {

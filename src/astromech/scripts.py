@@ -18,7 +18,8 @@ What the Runner and the stage do between them:
   stage: the code and the end of stderr are recorded as the reason. If the
   interpreter cannot be started, or the script is not the file that was pinned,
   nothing ran, so the stage fails as "safe to re-run". A script that runs past
-  its `timeout` is stopped and its outcome is unknown.
+  its `timeout` is stopped, with everything it started, and its outcome is
+  unknown.
 * **Output.** Every line is passed through to the log as it comes, prefixed
   with the stage id. A script that goes quiet for `heartbeat` seconds (30 by
   default) gets a "still running, 4m10s elapsed" line, so a long wait (a
@@ -86,6 +87,7 @@ in the current directory unless `cwd` is given.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -100,10 +102,14 @@ from pathlib import Path
 from typing import IO, TextIO
 
 from .azguard import check_az_account
+from .leasekeeper import LeaseCheckError
 from .nativeedge import redact_for_log
 from .operations import PreIssuanceFailure, ProviderTerminalFailure
+from .processtree import ProcessTree, StopSignals
 from .runner import StageContext, StageOutput, format_duration
 from .versioning import file_digest
+
+_log = logging.getLogger(__name__)
 
 SHELLS = ("python", "pwsh", "powershell", "bash", "dotnet")
 
@@ -358,29 +364,36 @@ class ScriptStage:
             account = check_az_account(environ=env)
             _say(f"{prefix}az account allowed: {account.user_name} in tenant "
                  f"{account.tenant_id}")
+        # A signal that arrives while the script is being started is held until
+        # there is something to stop.
+        with StopSignals() as signals:
+            try:
+                tree = ProcessTree(argv, cwd=self.cwd, env=env)
+            except (OSError, ValueError) as exc:
+                raise ScriptLaunchError(
+                    f"could not start {path.name} with {interpreter}: {exc}") from None
+            return self._follow(ctx, tree, signals, prefix, interpreter)
+
+    def _follow(self, ctx: StageContext, tree: ProcessTree, signals: StopSignals,
+                prefix: str, interpreter: str) -> ScriptResult:
+        """See a started script through to its end, or stop it."""
         started = time.monotonic()
-        try:
-            proc = subprocess.Popen(
-                argv,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=self.cwd,
-                env=env,
-            )
-        except (OSError, ValueError) as exc:
-            raise ScriptLaunchError(
-                f"could not start {path.name} with {interpreter}: {exc}") from None
+        proc = tree.process
         assert proc.stdout is not None and proc.stderr is not None
         out = _Pump(proc.stdout, sys.stdout, prefix, _STDOUT_TAIL_CHARS)
         err = _Pump(proc.stderr, sys.stderr, prefix, _STDERR_TAIL_CHARS)
+        lease = _LeaseWatch(ctx)
         try:
-            self._wait(ctx, proc, started, prefix, (out, err))
+            signals.let_through()
+            self._wait(lease, proc, started, prefix, (out, err))
+        except (KeyboardInterrupt, SystemExit):
+            tree.stop()  # asked to leave: let the script tidy up first
+            raise
         except BaseException:
-            _stop(proc)
+            tree.kill()
             raise
         finally:
+            lease.close()
             # A process the script started can hold the pipes open after the
             # script exits (a build server), so do not wait on them for ever.
             out.join(_DRAIN_SECONDS)
@@ -395,7 +408,7 @@ class ScriptStage:
             interpreter=interpreter,
         )
 
-    def _wait(self, ctx: StageContext, proc: subprocess.Popen[bytes],
+    def _wait(self, lease: _LeaseWatch, proc: subprocess.Popen[bytes],
               started: float, prefix: str, pumps: Sequence[_Pump]) -> None:
         last_beat = started
         while True:
@@ -404,7 +417,7 @@ class ScriptStage:
                 return
             except subprocess.TimeoutExpired:
                 pass
-            ctx.ensure_lease()  # raises LeaseLostError: stop the script
+            lease.check()  # raises LeaseLostError: stop the script
             now = time.monotonic()
             if self.heartbeat is not None:
                 quiet_since = max([last_beat, *(p.last_output for p in pumps)])
@@ -554,15 +567,6 @@ def _say(text: str) -> None:
         pass  # a closed console must not stop the script
 
 
-def _stop(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is None:
-        proc.kill()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
-
-
 def _reason(stderr_tail: str) -> str:
     text = stderr_tail.strip()
     if not text:
@@ -588,6 +592,43 @@ def _output(name: str, digest: str, result: ScriptResult) -> StageOutput:
         ),
         text="\n".join(parts),
     )
+
+
+class _LeaseWatch:
+    """Watches the lease while a script runs.
+
+    The store is asked on a thread of its own. A read can hang for longer than
+    the lease lasts, and the script must be stopped before the lease runs out,
+    not when the read comes back. A read that fails is no reason to kill a
+    healthy script: it is asked again.
+    """
+
+    def __init__(self, ctx: StageContext) -> None:
+        self._ctx = ctx
+        self._problem: Exception | None = None
+        self._closed = threading.Event()
+        threading.Thread(target=self._ask, name="script-lease-watch",
+                         daemon=True).start()
+
+    def _ask(self) -> None:
+        while not self._closed.wait(_POLL_SECONDS):
+            try:
+                self._ctx.ensure_lease()
+            except LeaseCheckError as exc:
+                _log.warning("%s", exc)
+            except Exception as exc:  # handed to the thread that runs the script
+                self._problem = exc
+                return
+
+    def check(self) -> None:
+        """Raise `LeaseLostError` if the script must be stopped."""
+        if self._problem is not None:
+            raise self._problem
+        self._ctx.ensure_lease_in_date()
+
+    def close(self) -> None:
+        """Stop asking. Does not wait for a read that is still under way."""
+        self._closed.set()
 
 
 class _Pump:

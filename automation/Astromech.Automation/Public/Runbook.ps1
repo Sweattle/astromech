@@ -201,8 +201,9 @@ function Save-AstroOperation {
         throw 'Save-AstroOperation needs the https URL from the Azure-AsyncOperation or Location header'
     }
 
-    # Still our lease? A job that lost it must not write.
-    Assert-AstroLease $active.S.Ctx $active.S.Keeper
+    # Still our lease? A job that lost it must not write. A failed read must not
+    # throw away the only handle to work Azure has already accepted.
+    Assert-AstroLeaseNotLost $active.S.Ctx $active.S.Keeper
     # Write it now, not when Act returns. The write is guarded by the fencing
     # token and re-reads the stored row first, like every ledger write.
     [void](Update-AstroLedger $active.S.Ctx $active.Record token $active.S.Token "$script:AstroArmOperation$text")
@@ -225,7 +226,8 @@ function Invoke-AstroRunbook {
 
       succeeded             all stages done
       waiting-for-approval  stopped at a gate; approve, then start a new job
-      paused                time budget nearly spent; start a new job
+      paused                nothing is wrong, but this job must end (its time
+                            is nearly spent, say); start a new job
       failed                a stage failed
       indeterminate         a person needs to look before anything more runs
       lease-lost            this job lost the lease part way and stopped

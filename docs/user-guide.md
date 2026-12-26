@@ -331,6 +331,8 @@ simply return. The Runner then waits: it asks every 30 seconds
 | What the Runner finds | What happens |
 | --- | --- |
 | Azure is still working | It waits. Out of time: outcome `paused` (exit 6). Run the same run id again to keep waiting |
+| Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, the busy check decides. Without one, the stage completes if `observe` shows the desired state; otherwise exit 3, and the same run id asks again |
+| Azure no longer has the operation (it keeps them only for a while) | The busy check and `observe` decide |
 | Azure says succeeded, or the resource has settled and `observe` shows the desired state | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
 | Nothing is in flight and the change is not there | Exit 3, as before. It was refused or never arrived, and nothing can tell which, so a person decides |
@@ -411,7 +413,7 @@ runbook = Runbook("tag-group", [
 | `args` | Fixed arguments, as a list of strings | none |
 | `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_parameter("name", default)`). Give both or neither | none |
 | `busy_check` | A read-only script that prints `busy` or `idle` on its last line: is the resource mid-change? A run that finds the stage started but not finished waits while it says `busy`, and never runs the script twice | none |
-| `timeout` | Seconds before the script is stopped. Its outcome is then unknown | 3600 |
+| `timeout` | Seconds before the script, and everything it started, is stopped at once (no traps run). Its outcome is then unknown | 3600 |
 | `heartbeat` | Seconds of silence before a `still running, 4m10s elapsed` line. `None` turns it off | 30 |
 | `env` | Extra environment variables (not secrets) | none |
 | `cwd` | Where the script runs | current folder |
@@ -1362,7 +1364,7 @@ layer Automation lacks.
 
 | Sandbox behavior | How the module handles it |
 | --- | --- |
-| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus |
+| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. If the lease can't be stretched, the job ends `paused` and starts nothing |
 | A job may not be able to read its own runbook file | Stage script blocks are hashed from memory for the pin; the file is hashed too when readable |
 | No warning before the 3-hour stop | The job stops between stages at 2h45m by default |
 
@@ -1522,6 +1524,8 @@ Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
 | What it finds | What happens |
 | --- | --- |
 | Azure is still working | It waits. At the stage's `-MaxMinutes` the job ends `paused`; the next job (same run id) reads the saved URL and waits on |
+| Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, `-Busy` decides. Without it, the stage completes if `-Observe` shows `-Desired`; otherwise `indeterminate`, and the next job asks again |
+| Azure no longer has the operation (it keeps them only for a while) | `-Busy` and `-Observe` decide |
 | Azure says succeeded, or the resource has settled and `-Observe` shows `-Desired` | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
 | Nothing is in flight and the change is not there | `indeterminate`. It was refused or never arrived, and nothing can tell which, so a person decides |
@@ -1605,8 +1609,19 @@ only the runbook file, and has no Python, Bash or .NET.
 
 ### Failing on purpose
 
-By default an error thrown in `-Act` means "outcome unknown", so an
-irreversible stage waits for a person. When you know better, say so:
+By default an error in `-Act` means "outcome unknown", so an irreversible stage
+waits for a person. That includes an error that did not stop the script, which
+is how most cmdlets report a refusal. Such an error is noticed once `-Act`
+returns, so the lines after it still run. To stop at the first one, begin the
+block with `$ErrorActionPreference = 'Stop'`; commands from some modules ignore
+that, so give those `-ErrorAction Stop`. If an error is expected, handle it:
+use `try`/`catch` or `-ErrorAction SilentlyContinue`.
+
+Programs such as `az` are different. What they write to stderr does not count as
+an error, and neither does their exit code. Check it yourself:
+`if ($LASTEXITCODE -ne 0) { throw 'az failed' }`.
+
+When you know better, say so:
 
 ```powershell
 Stop-AstroStage -NotStarted 'throttled, nothing was sent'      # next job tries again
@@ -1759,7 +1774,7 @@ wait, as above.
 | `lease-lost` | 3 | This job lost the lease and stopped | Failed |
 | `busy` | 4 | Another job holds the lease; nothing was done | Completed |
 | `runbook-changed` | 5 | The code is not what the run began with | Failed |
-| `paused` | 6 | Time budget nearly spent, or Azure is still working on a step; start a new job | Completed |
+| `paused` | 6 | Time budget nearly spent, Azure is still working on a step, or the lease could not be stretched to cover the next stage; start a new job | Completed |
 
 The codes match the CLI. The summary also holds `stage`, `message`, each
 stage's state, and `audit_head`, the hash of the last audit record. Keep it (the

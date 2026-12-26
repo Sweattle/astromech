@@ -26,6 +26,8 @@ from astromech.panel.limits import Limits, from_claude, from_codex
 from astromech.panel.times import Times, read_times
 
 # Its stages leave files behind, because every run is a program of its own.
+# While there is a file named "hold", a stage stays at work: a test decides when it
+# ends, so nothing depends on how fast this computer is.
 RUNBOOK = '''
 import time
 from pathlib import Path
@@ -38,7 +40,10 @@ class Step:
     def observe(self, ctx): return "yes" if Path(self.name).exists() else "no"
     def desired(self, ctx): return "yes"
     def act(self, ctx):
-        if Path("slow").exists(): time.sleep(2)
+        give_up = time.monotonic() + 120
+        while Path("hold").exists():
+            if time.monotonic() > give_up: raise RuntimeError("nobody let go")
+            time.sleep(0.02)
         if Path("crash").exists(): raise RuntimeError("the network went away")
         if Path("fail").exists(): raise PreIssuanceFailure("it said no")
         Path(self.name).write_text(ctx.parameters.get("who", "nobody"), encoding="utf-8")
@@ -129,7 +134,7 @@ def test_opening_the_panel_starts_nothing(open_panel: Open, tmp_path: Path) -> N
 
 
 def test_a_run_goes_on_without_the_panel_that_started_it(open_panel: Open, tmp_path: Path) -> None:
-    (tmp_path / "slow").touch()
+    (tmp_path / "hold").touch()
     first = open_panel()
     first.start({"who": "me"}, "demo")
     run_id = first.now()["run_id"]
@@ -141,6 +146,7 @@ def test_a_run_goes_on_without_the_panel_that_started_it(open_panel: Open, tmp_p
     second = open_panel(f"--run-id={run_id}")
     now = second.now()
     assert now["state"] == "running" and "carry-on" not in now["buttons"]
+    (tmp_path / "hold").unlink()
     assert _wait(second, "waiting")["parameters"]["who"] == "me"
     assert "look done" in _log(second)
 
@@ -321,12 +327,14 @@ def _wait_for(driver: Driver, button: str) -> str:
 
 def test_a_run_can_be_paused_between_stages(open_panel: Open, tmp_path: Path) -> None:
     driver = open_panel(name="free")
-    (tmp_path / "slow").touch()
+    (tmp_path / "hold").touch()
     driver.start({}, "demo")
+    _wait_for_stage(driver, "look")
     run_id = _wait_for(driver, "pause")
     driver.pause(run_id)
     driver.keep_going(_wait_for(driver, "keep-going"))
     driver.pause(_wait_for(driver, "pause"))
+    (tmp_path / "hold").unlink()  # the stage ends only now, with the pause asked for
 
     paused = _wait(driver, "paused")
     assert (paused["stage"], paused["buttons"]) == ("change", ["carry-on", "new"])
@@ -334,18 +342,23 @@ def test_a_run_can_be_paused_between_stages(open_panel: Open, tmp_path: Path) ->
     assert "asked for a pause" in paused["message"]
     assert open_panel(f"--run-id={run_id}", name="free").now()["state"] == "paused"
 
+    (tmp_path / "hold").touch()
     driver.carry_on(run_id)
     last = _wait_for_stage(driver, "change")
     assert last["buttons"] == []  # nothing comes after it
+    (tmp_path / "hold").unlink()
     assert _wait(driver, "succeeded")["message"] is None
 
 
 def _wait_for_stage(driver: Driver, stage: str) -> dict[str, Any]:
     until = time.monotonic() + 60
-    while (now := driver.now())["since"] is None or now["stages"][-1]["state"] != "in-progress":
-        assert now["stage"] == stage and time.monotonic() < until, f"still {now}"
+    while True:
+        now = driver.now()
+        states = {each["id"]: each.get("state") for each in now["stages"]}
+        if now["since"] is not None and states.get(stage) == "in-progress":
+            return now
+        assert now["stage"] in (None, stage) and time.monotonic() < until, f"still {now}"
         time.sleep(0.05)
-    return now
 
 
 def test_a_run_of_older_code_shows_how_to_accept_the_change(tmp_path: Path) -> None:
@@ -398,13 +411,15 @@ def test_the_page_gets_times_from_real_runs(open_panel: Open, tmp_path: Path) ->
     driver = open_panel()
     ready = driver.now()
     assert (ready["worked"], ready["since"]) == (0, None)
-    (tmp_path / "slow").touch()
+    (tmp_path / "hold").touch()
     driver.start({"who": "me"}, "demo")
     until = time.monotonic() + 60
     while (going := driver.now())["since"] is None:
         assert time.monotonic() < until
         time.sleep(0.05)
     assert going["state"] == "running"
+    time.sleep(2)  # it has been at work since before this, so for 2 seconds at least
+    (tmp_path / "hold").unlink()
     waiting = _wait(driver, "waiting")
     assert waiting["since"] is None and waiting["worked"] >= 2
 

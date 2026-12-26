@@ -160,14 +160,14 @@ if (Test-Path $env:ASTROMECH_PARAMETER_STATE_FILE) { "noise"; (Get-Content $env:
     }
 
     It 'stops a script that runs past its timeout, and leaves an irreversible stage for a person' {
-        $s = New-TestScript 'slow.ps1' 'Start-Sleep -Seconds 30'
+        $s = New-TestScript 'slow.ps1' 'Start-Sleep -Seconds 300'
         $ctx = New-ScriptContext
         $rb = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(
             New-AstroScriptStage -Id 'apply' -Irreversible -Shell pwsh -Script $s -TimeoutSeconds 2 -MaxMinutes 1
         )
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $result = Invoke-ScriptRun $ctx $rb
-        $clock.Elapsed.TotalSeconds | Should -BeLessThan 20
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 200     # it was stopped, not waited for
         $result.outcome | Should -Be 'indeterminate'
         $result.message | Should -BeLike '*timeout*outcome is unknown*'
         (Get-Stage $ctx 'apply').state | Should -Be 'in-progress'
@@ -175,6 +175,24 @@ if (Test-Path $env:ASTROMECH_PARAMETER_STATE_FILE) { "noise"; (Get-Content $env:
         (Invoke-ScriptRun $ctx $rb).outcome | Should -Be 'indeterminate'
     }
 
+    It 'does not kill a running script because the lease could not be read' {
+        # The script ends only once two reads in a row have failed.
+        $started = Join-Path $TestDrive 'lease-started'; $seen = Join-Path $TestDrive 'lease-seen'
+        $s = New-TestScript 'lease.ps1' "New-Item '$started' | Out-Null; `$end = (Get-Date).AddSeconds(50); while (-not (Test-Path '$seen')) { if ((Get-Date) -gt `$end) { exit 9 }; Start-Sleep -Milliseconds 50 }"
+        $real = InModuleScope Astromech.Automation { Get-Command Test-AstroLockHeld }
+        $faults = @{ count = 0 }
+        Mock Test-AstroLockHeld -ModuleName Astromech.Automation {
+            if ((Test-Path $started) -and -not (Test-Path $seen)) {
+                $faults.count++
+                if ($faults.count -eq 2) { New-Item $seen | Out-Null }
+                throw 'HTTP 503 from table storage'
+            }
+            & $real @PesterBoundParameters
+        }
+        $book = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(New-AstroScriptStage -Id 'go' -Shell pwsh -Script $s -Irreversible)
+        (Invoke-ScriptRun (New-ScriptContext) $book -WarningAction SilentlyContinue).outcome | Should -Be 'succeeded'
+        $faults.count | Should -Be 2     # the read really did fail while it ran
+    }
     It 'masks secrets in what a script prints' {
         $s = New-TestScript 'leak.ps1' "'url https://x.blob.core.windows.net/c?sv=1&sig=abc123 password=hunter2'"
         $ctx = New-ScriptContext

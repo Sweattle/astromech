@@ -926,7 +926,8 @@ from astromech.operations import (  # noqa: E402
     (200, "", Progress.SUCCEEDED),
     (200, '{"id": "/subscriptions/0/x", "properties": {}}', Progress.SUCCEEDED),
     # Not an answer: never guessed at.
-    (404, "", Progress.UNKNOWN),
+    (404, "", Progress.GONE),
+    (410, "", Progress.GONE),
     (401, "", Progress.UNKNOWN),
     (429, "", Progress.UNKNOWN),
     (500, "oops", Progress.UNKNOWN),

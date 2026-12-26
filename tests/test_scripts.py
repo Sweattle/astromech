@@ -11,13 +11,23 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
+import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from astromech import processtree
 from astromech.approvals import Approval
+from astromech.locking import FencedLock, Lease
 from astromech.models import Reversibility, Stage
+from astromech.processtree import ProcessTree
 from astromech.runner import (
     RunOutcome,
     Runbook,
@@ -35,7 +45,7 @@ from astromech.scripts import (
     inherited_environment,
     parameter_variable,
 )
-from tests.test_runner import Env
+from tests.test_runner import TTL, Env
 
 RESOURCE = "demo"
 
@@ -357,18 +367,57 @@ def test_check_and_want_go_together(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
+# Longer than any of these tests takes. The tests below move the clock instead of
+# waiting, so none depends on how fast this computer starts a program.
+_LONG = 600.0
+
+
+def _time_is_up_once(monkeypatch: pytest.MonkeyPatch, reached: Callable[[], int]) -> None:
+    """For ScriptStage, let `_LONG` seconds go by each time `reached()` goes up:
+    a script then runs past its timeout only once it is known to be at work."""
+    real = time.monotonic
+    clock = SimpleNamespace(monotonic=lambda: real() + reached() * (_LONG + 1))
+    monkeypatch.setattr("astromech.scripts.time", clock)
+
+
+def _wait_until(ready: Callable[[], bool]) -> None:
+    until = time.monotonic() + 60
+    while not ready():
+        assert time.monotonic() < until, "it never happened"
+        time.sleep(0.02)
+
+
+def test_a_script_is_stopped_when_its_seconds_are_up(tmp_path: Path) -> None:
+    # The real clock, and nothing that depends on how far the script got.
+    _write(tmp_path, "slow.py", "import time\ntime.sleep(300)\n")
+    rb = _book(Stage("go"), ScriptStage("slow.py", shell="python", timeout=1, base=tmp_path))
+    result = _run(Env(), rb)
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "ran past its 1s timeout and was stopped" in (result.message or "")
+
+
 def _sleeper(folder: Path) -> Path:
     _write(folder, "slow.py", "import pathlib, sys, time\n"
            "c = pathlib.Path(sys.argv[0]).parent / 'runs.txt'\n"
            "c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1))\n"
-           "time.sleep(30)\n")
+           "time.sleep(300)\n")
     return folder / "runs.txt"
 
 
-def test_an_irreversible_script_that_times_out_is_never_run_again(tmp_path: Path) -> None:
+def _count(runs: Path) -> int:
+    try:
+        return int(runs.read_text())
+    except (OSError, ValueError):  # not there yet, or being written
+        return 0
+
+
+def test_an_irreversible_script_that_times_out_is_never_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runs = _sleeper(tmp_path)
+    _time_is_up_once(monkeypatch, lambda: _count(runs))
     rb = _book(Stage("go", Reversibility.IRREVERSIBLE),
-               ScriptStage("slow.py", shell="python", timeout=1.5, base=tmp_path))
+               ScriptStage("slow.py", shell="python", timeout=_LONG, base=tmp_path))
     env = Env()
     first = _run(env, rb)
     assert first.outcome is RunOutcome.INDETERMINATE
@@ -378,14 +427,340 @@ def test_an_irreversible_script_that_times_out_is_never_run_again(tmp_path: Path
     assert runs.read_text() == "1"
 
 
-def test_a_reversible_script_that_times_out_is_run_again(tmp_path: Path) -> None:
+def test_a_reversible_script_that_times_out_is_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runs = _sleeper(tmp_path)
-    rb = _book(Stage("go"), ScriptStage("slow.py", shell="python", timeout=1.5,
+    _time_is_up_once(monkeypatch, lambda: _count(runs))
+    rb = _book(Stage("go"), ScriptStage("slow.py", shell="python", timeout=_LONG,
                                         base=tmp_path))
     env = Env()
     assert _run(env, rb).outcome is RunOutcome.INDETERMINATE
     assert _run(env, rb).outcome is RunOutcome.INDETERMINATE
     assert runs.read_text() == "2"
+
+
+class _BlinkingLock(FencedLock):
+    """A lock that cannot be read while `down()` is true."""
+
+    def __init__(self, env: Env, down: Callable[[], bool]) -> None:
+        super().__init__(env.lock_store, env.clock)
+        self.down = down
+        self.failed = 0
+
+    def is_held(self, lease: Lease) -> bool:
+        if self.down():
+            self.failed += 1
+            raise ConnectionError("network blip")
+        return super().is_held(lease)
+
+
+def test_an_unreadable_lease_does_not_kill_a_running_script(tmp_path: Path) -> None:
+    _write(tmp_path, "work.py", "import pathlib, sys, time\n"
+           "here = pathlib.Path(sys.argv[0]).parent\n"
+           "(here / 'started').touch()\n"
+           "give_up = time.monotonic() + 120\n"
+           "while not (here / 'seen').exists():\n"
+           "    if time.monotonic() > give_up: sys.exit('the lease was never read')\n"
+           "    time.sleep(0.02)\n")
+    env = Env()
+
+    def down() -> bool:
+        # The script ends only once two reads in a row have failed.
+        if not (tmp_path / "started").exists() or (tmp_path / "seen").exists():
+            return False
+        if lock.failed:
+            (tmp_path / "seen").touch()
+        return True
+
+    env.lock = lock = _BlinkingLock(env, down)
+    rb = _book(Stage("go", Reversibility.IRREVERSIBLE),
+               ScriptStage("work.py", shell="python", base=tmp_path))
+    result = _run(env, rb)
+    assert result.outcome is RunOutcome.SUCCEEDED, result.message
+    assert lock.failed == 2  # the read really did fail while it ran
+
+
+def test_a_script_is_stopped_on_time_while_the_store_hangs(tmp_path: Path) -> None:
+    _write(tmp_path, "work.py", "import time\ntime.sleep(300)\n")
+    env = Env()
+    stopped = threading.Event()
+    waited: list[bool] = []
+
+    class Hangs(FencedLock):
+        def is_held(self, lease: Lease) -> bool:
+            if threading.current_thread().name == "script-lease-watch":
+                env.clock.advance(TTL)  # the lease runs out while this hangs
+                # It hangs until the script has been stopped, so a stop that
+                # waits for this read never comes.
+                waited.append(stopped.wait(60))
+            return super().is_held(lease)
+
+    class Tells(ScriptStage):
+        def act(self, ctx: StageContext) -> None:
+            try:
+                super().act(ctx)
+            finally:
+                stopped.set()
+
+    env.lock = Hangs(env.lock_store, env.clock)
+    rb = _book(Stage("go"), Tells("work.py", shell="python", base=tmp_path))
+    assert _run(env, rb).outcome is RunOutcome.LEASE_LOST
+    _wait_until(lambda: bool(waited))
+    assert waited == [True]
+
+
+# A program that a script starts. It listens on a port, which it writes down, so
+# whether it is alive is a yes or a no: the system answers for it even when this
+# computer is too busy to let it run. It ends when told "stop", or by itself in
+# the end, so a test that fails leaves nothing behind.
+_CHILD = """\
+import os, pathlib, socket, sys
+port = pathlib.Path(sys.argv[1])
+with socket.create_server(("127.0.0.1", 0)) as server:
+    server.settimeout(300)
+    new = port.with_suffix(".new")
+    new.write_text(str(server.getsockname()[1]))
+    os.replace(new, port)
+    said = b""
+    while said != b"stop":
+        caller, _ = server.accept()
+        with caller:
+            said = caller.recv(16)
+"""
+
+
+def _parent(folder: Path) -> Path:
+    """Write `parent.py`, which runs the child and waits for it. Returns the file
+    that the child's port will be in."""
+    _write(folder, "child.py", _CHILD)
+    _write(folder, "parent.py", "import pathlib, subprocess, sys\n"
+           "here = pathlib.Path(sys.argv[0]).parent\n"
+           "subprocess.run([sys.executable, str(here / 'child.py'),\n"
+           "                str(here / 'port')])\n")
+    return folder / "port"
+
+
+def _is_alive(port: Path, say: bytes = b"") -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(port.read_text())), timeout=30) as call:
+            call.sendall(say)
+        return True
+    except ConnectionError:
+        return False
+
+
+def _assert_stopped(port: Path) -> None:
+    assert port.exists(), "it never ran, so this proves nothing"
+    # Windows ends a job's programs a moment after it is asked to. One that was
+    # missed would go on for minutes.
+    until = time.monotonic() + 20
+    while _is_alive(port):
+        assert time.monotonic() < until, "it is still running"
+        time.sleep(0.05)
+
+
+def test_a_timeout_also_stops_what_the_script_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _parent(tmp_path)
+    _time_is_up_once(monkeypatch, port.exists)
+    rb = _book(Stage("go"), ScriptStage("parent.py", shell="python", timeout=_LONG,
+                                        base=tmp_path))
+    result = _run(Env(), rb)
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "was stopped" in (result.message or "")
+    _assert_stopped(port)
+
+
+def test_a_bash_timeout_also_stops_what_the_script_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _has("bash"):
+        pytest.skip("bash is not installed")
+    port = _parent(tmp_path)
+    _time_is_up_once(monkeypatch, port.exists)
+    _write(tmp_path, "run.sh", '"$1" "$2" "$3"\necho never\n')
+    rb = _book(Stage("go"), ScriptStage(
+        "run.sh", shell="bash", timeout=_LONG, base=tmp_path,
+        args=(sys.executable, str(tmp_path / "child.py"), str(port))))
+    assert _run(Env(), rb).outcome is RunOutcome.INDETERMINATE
+    _assert_stopped(port)
+
+
+def test_a_program_left_behind_by_a_finished_script_is_left_alone(tmp_path: Path) -> None:
+    port = tmp_path / "port"
+    _write(tmp_path, "child.py", _CHILD)
+    _write(tmp_path, "parent.py", "import pathlib, subprocess, sys, time\n"
+           "here = pathlib.Path(sys.argv[0]).parent\n"
+           "null = subprocess.DEVNULL\n"
+           "subprocess.Popen([sys.executable, str(here / 'child.py'),\n"
+           "                  str(here / 'port')], stdout=null, stderr=null)\n"
+           "while not (here / 'port').exists(): time.sleep(0.05)\n")
+    rb = _book(Stage("go"), ScriptStage("parent.py", shell="python", base=tmp_path))
+    assert _run(Env(), rb).outcome is RunOutcome.SUCCEEDED
+    assert _is_alive(port, b"stop")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are a POSIX thing")
+@pytest.mark.parametrize("line", ['timeout 300 "$1" "$2" "$3"', 'set -m; "$1" "$2" "$3"'])
+def test_a_program_in_a_group_of_its_own_is_stopped_too(
+    line: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _parent(tmp_path)
+    _time_is_up_once(monkeypatch, port.exists)
+    _write(tmp_path, "run.sh", f"{line}\necho never\n")
+    rb = _book(Stage("go"), ScriptStage(
+        "run.sh", shell="bash", timeout=_LONG, base=tmp_path,
+        args=(sys.executable, str(tmp_path / "child.py"), str(port))))
+    assert _run(Env(), rb).outcome is RunOutcome.INDETERMINATE
+    _assert_stopped(port)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job objects are a Windows thing")
+def test_nothing_starts_before_the_program_is_in_its_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _parent(tmp_path)
+    early: list[bool] = []
+
+    class Slow(processtree._Others):
+        """Puts the program in its job late. One that is already running would
+        use the time to start its child, outside the job."""
+
+        def __init__(self, process: subprocess.Popen[bytes]) -> None:
+            until = time.monotonic() + 3
+            while not port.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            early.append(port.exists())
+            super().__init__(process)
+
+    monkeypatch.setattr(processtree, "_Others", Slow)
+    tree = ProcessTree(["cmd", "/c", sys.executable, str(tmp_path / "child.py"),
+                        str(port)], cwd=None, env=os.environ)
+    try:
+        _wait_until(port.exists)
+    finally:
+        tree.kill()
+    assert early == [False]
+    _assert_stopped(port)
+
+
+def _start_astromech(folder: Path) -> subprocess.Popen[bytes]:
+    """`parent.py` as a stage, in an Astromech of its own, once it is at work."""
+    _write(folder, "main.py", "import sys\n"
+           "from pathlib import Path\n"
+           "from astromech.models import Stage\n"
+           "from astromech.runner import Runbook\n"
+           "from astromech.scripts import ScriptStage\n"
+           "from astromech import processtree\n"
+           "from tests.test_runner import Env\n"
+           "processtree._TIDY_SECONDS = 60\n"
+           "here = Path(sys.argv[0]).parent\n"
+           "rb = Runbook('b', [(Stage('go'), ScriptStage(here / 'parent.py',\n"
+           "                                             shell='python'))])\n"
+           "Env().runner().run(rb, run_id='1', resource_id='r', started_by='t')\n")
+    root = Path(__file__).parent.parent
+    main = subprocess.Popen(
+        [sys.executable, str(folder / "main.py")],
+        env={**os.environ, "PYTHONPATH": f"{root / 'src'}{os.pathsep}{root}"})
+    try:
+        _wait_until((folder / "port").exists)
+    except BaseException:
+        main.kill()
+        raise
+    return main
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGQUIT", "SIGINT"])
+def test_ending_astromech_ends_the_script_and_what_it_started(
+    name: str, tmp_path: Path,
+) -> None:
+    port = _parent(tmp_path)
+    main = _start_astromech(tmp_path)
+    try:
+        main.send_signal(getattr(signal, name))
+        assert main.wait(timeout=60) != 0
+    finally:
+        main.kill()
+    _assert_stopped(port)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_script_may_tidy_up_when_astromech_is_told_to_stop(tmp_path: Path) -> None:
+    _write(tmp_path, "parent.py", "import pathlib, signal, sys, time\n"
+           "here = pathlib.Path(sys.argv[0]).parent\n"
+           "def tidy(*_):\n"
+           "    (here / 'tidied').touch()\n"
+           "    sys.exit(1)\n"
+           "signal.signal(signal.SIGTERM, tidy)\n"
+           "(here / 'port').touch()\n"
+           "time.sleep(300)\n")
+    main = _start_astromech(tmp_path)
+    try:
+        main.terminate()
+        assert main.wait(timeout=60) == 128 + signal.SIGTERM
+    finally:
+        main.kill()
+    assert (tmp_path / "tidied").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_tool_run_by_a_plain_bash_script_may_tidy_up_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("astromech.processtree._TIDY_SECONDS", 60)
+    # Bash without a trap ends at once; the tool it was running needs a second.
+    _write(tmp_path, "tool.py", "import pathlib, signal, sys, time\n"
+           "here = pathlib.Path(sys.argv[0]).parent\n"
+           "def tidy(*_):\n"
+           "    time.sleep(1)\n"
+           "    (here / 'tidied').touch()\n"
+           "    sys.exit(1)\n"
+           "signal.signal(signal.SIGTERM, tidy)\n"
+           "(here / 'ready').touch()\n"
+           "time.sleep(300)\n")
+    _write(tmp_path, "run.sh", '"$1" "$2"\necho never\n')
+    tree = ProcessTree(["bash", str(tmp_path / "run.sh"), sys.executable,
+                        str(tmp_path / "tool.py")], cwd=None, env=os.environ)
+    try:
+        _wait_until((tmp_path / "ready").exists)
+    finally:
+        tree.stop()
+    assert (tmp_path / "tidied").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_tool_that_will_not_end_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("astromech.processtree._TIDY_SECONDS", 0.2)
+    port = tmp_path / "port"
+    _write(tmp_path, "child.py", "import signal\n"
+           "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + _CHILD)
+    tree = ProcessTree([sys.executable, str(tmp_path / "child.py"), str(port)],
+                       cwd=None, env=os.environ)
+    try:
+        _wait_until(port.exists)
+    finally:
+        tree.stop()
+    _assert_stopped(port)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_suspending_astromech_does_not_leave_the_script_unwatched(tmp_path: Path) -> None:
+    _parent(tmp_path)
+    main = _start_astromech(tmp_path)
+    try:
+        main.send_signal(getattr(signal, "SIGTSTP"))
+        time.sleep(0.5)
+        look = getattr(os, "WNOHANG") | getattr(os, "WUNTRACED")
+        assert os.waitpid(main.pid, look) == (0, 0)  # not suspended
+        main.terminate()
+        main.wait(timeout=60)
+    finally:
+        main.kill()
 
 
 # --------------------------------------------------------------------------- #
