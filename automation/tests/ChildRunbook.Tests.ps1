@@ -183,7 +183,11 @@ Describe 'New-AstroRunbookStage: running a child job' {
         $ctx = New-ChildContext (New-FakeAzure)
         $book = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
             New-AstroRunbookStage -Id 'child' -Runbook 'Child' -AutomationAccountId $script:Account -Parameters @{ region = { Write-Error 'refused' } })
-        $all = & { Invoke-ChildRun $ctx $book } 2>&1
+        # The default, as in an Automation job. With 'Stop' (GitHub's pwsh steps)
+        # the error would be thrown, and there would be nothing to show.
+        $before = $global:ErrorActionPreference
+        try { $global:ErrorActionPreference = 'Continue'; $all = & { Invoke-ChildRun $ctx $book } 2>&1 }
+        finally { $global:ErrorActionPreference = $before }
         $shown = "$($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })"
         $shown | Should -BeLike '*refused*ChildRunbook.Tests.ps1: line *'
         $shown | Should -Not -BeLike '*Show-AstroBlockError*'

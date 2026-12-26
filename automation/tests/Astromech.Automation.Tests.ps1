@@ -1093,16 +1093,22 @@ Describe 'Errors Act reports without stopping' {
     BeforeAll {
         # One irreversible stage with no Observe block, so nothing but Act's
         # own word says whether it worked. Runs with PowerShell's default
-        # preference, as an Automation job does.
+        # preference, as an Automation job does, unless told otherwise. It is
+        # set globally too: a block made with GetNewClosure reads only that one,
+        # and GitHub's pwsh steps set it to 'Stop'.
+        $script:PreferenceBefore = $global:ErrorActionPreference
+        $global:ErrorActionPreference = 'Continue'
         function Invoke-ActRun {
             param([scriptblock]$Act)
-            $ErrorActionPreference = 'Continue'
+            $ErrorActionPreference = $global:ErrorActionPreference
             $script:ActContext = New-TestContext
             $script:ActBook = New-AstroRunbook -Name 'act' -Path '' -Stages @(
                 New-AstroStage -Id 'change' -Reversibility 'irreversible' -Act $Act)
             return Invoke-TestRun $script:ActContext $script:ActBook
         }
     }
+    AfterEach { $global:ErrorActionPreference = 'Continue' }
+    AfterAll { $global:ErrorActionPreference = $script:PreferenceBefore }
     It 'does not record a step as done when a cmdlet in it failed' {
         $w = @{ acts = 0 }
         $result = Invoke-ActRun { $w.acts++; Get-Item 'no-such-drive:/x'; Write-Error 'update refused' }.GetNewClosure()
@@ -1110,6 +1116,16 @@ Describe 'Errors Act reports without stopping' {
         $result.exit_code | Should -Be 3
         $result.message | Should -BeLike '*Act reported an error but carried on*no-such-drive*(and 1 more*'
         # And it is never run again by itself.
+        (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
+        $w.acts | Should -Be 1
+    }
+    It 'is as careful when the runbook makes errors stop the script' {
+        $global:ErrorActionPreference = 'Stop'
+        $w = @{ acts = 0; carriedOn = $false }
+        $result = Invoke-ActRun { $w.acts++; Write-Error 'update refused'; $w.carriedOn = $true }.GetNewClosure()
+        $w.carriedOn | Should -BeFalse
+        $result.outcome | Should -Be 'indeterminate'
+        $result.message | Should -BeLike '*update refused*'
         (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
         $w.acts | Should -Be 1
     }
@@ -1142,7 +1158,11 @@ Describe 'Errors Act reports without stopping' {
             if ($LASTEXITCODE) { Write-Error -ErrorRecord @($said)[0] }
         }.GetNewClosure()).outcome | Should -Be 'indeterminate'
     }
-    It 'does not take an Observe that quietly failed for an answer' {
+    It 'does not take an Observe that failed for an answer (errors: <preference>)' -ForEach @(
+        @{ preference = 'Continue'; says = '*Observe reported an error but carried on*429*' }
+        @{ preference = 'Stop'; says = '*429*' }
+    ) {
+        $global:ErrorActionPreference = $preference
         $w = @{ region = 'eastus'; acts = 0; looks = 0 }
         $ctx = New-TestContext
         $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
@@ -1154,7 +1174,7 @@ Describe 'Errors Act reports without stopping' {
         )
         $first = Invoke-TestRun $ctx $book 2>$null
         $first.outcome | Should -Be 'indeterminate'
-        $first.message | Should -BeLike '*Observe reported an error but carried on*429*'
+        $first.message | Should -BeLike $says
         (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'     # the next job looks again
         $w.acts | Should -Be 1
     }
