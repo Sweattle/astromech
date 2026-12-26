@@ -5,4 +5,4 @@ Runbooks declare their own stages and the handler behind each one;
 its heartbeat, the idempotent operation ledger, the run record, gates and audit.
 """
 
-__version__ = "0.0.1"
+__version__ = "1.0.0"
