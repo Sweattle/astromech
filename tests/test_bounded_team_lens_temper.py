@@ -165,7 +165,7 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
     review_run: ReviewRun, monkeypatch: pytest.MonkeyPatch, provider: str,
 ) -> None:
     review_run.parameters["models"] = provider
-    fingerprint = review_run.save_contract()
+    fingerprint = review_run.written = review_run.save_contract()
     contract = review_run.file("contract.json").read_bytes()
     contract_md = review_run.file("contract.md").read_bytes()
     barrier = Barrier(3, timeout=10)
