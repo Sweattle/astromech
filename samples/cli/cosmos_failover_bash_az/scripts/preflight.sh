@@ -2,29 +2,29 @@
 # Check that the account can fail over to the run's `region`. Read-only.
 # Exits 1, before anything changes, if the account writes in more than one
 # region (there is no single write region to move), is not in a Succeeded
-# state, or has no replica in `region`. Inputs: group, account, region.
+# state, or has no replica in `region`. Parameters: group, account, region.
 #
 # Run by the `preflight` stage of samples/cli/cosmos_failover_bash_az/runbook.py. It only
 # reads the account, so the Runner can always run it again safely.
 
 # Stop on any failed command, unset variable or failed pipe.
 set -euo pipefail
-# Astromech hands each run input (--input group=...) to the script as an
-# environment variable named ASTROMECH_INPUT_<NAME>. Stop early if one is missing.
-: "${ASTROMECH_INPUT_GROUP:?set the run input group=<resource group name>}"
-: "${ASTROMECH_INPUT_ACCOUNT:?set the run input account=<Cosmos DB account name>}"
-: "${ASTROMECH_INPUT_REGION:?set the run input region=<region to write in>}"
+# Astromech hands each run parameter (--parameter group=...) to the script as an
+# environment variable named ASTROMECH_PARAMETER_<NAME>. Stop early if one is missing.
+: "${ASTROMECH_PARAMETER_GROUP:?set the run parameter group=<resource group name>}"
+: "${ASTROMECH_PARAMETER_ACCOUNT:?set the run parameter account=<Cosmos DB account name>}"
+: "${ASTROMECH_PARAMETER_REGION:?set the run parameter region=<region to write in>}"
 # Azure shows "West US"; people type "westus". Drop spaces (and the \r that
 # az adds on Windows) and lower-case, so both compare as the same region.
 norm() { local s="${1//[$' \r']/}"; echo "${s,,}"; }
 # One read-only `az cosmosdb show` call, picking out a single field with a
 # JMESPath --query. tsv output prints plain values, one per line.
 show() {
-    az cosmosdb show --resource-group "$ASTROMECH_INPUT_GROUP" \
-        --name "$ASTROMECH_INPUT_ACCOUNT" --query "$1" --output tsv | tr -d '\r'
+    az cosmosdb show --resource-group "$ASTROMECH_PARAMETER_GROUP" \
+        --name "$ASTROMECH_PARAMETER_ACCOUNT" --query "$1" --output tsv | tr -d '\r'
 }
-account="$ASTROMECH_INPUT_ACCOUNT"
-target=$(norm "$ASTROMECH_INPUT_REGION")
+account="$ASTROMECH_PARAMETER_ACCOUNT"
+target=$(norm "$ASTROMECH_PARAMETER_REGION")
 # writeLocations[0] is the region that takes writes today.
 current=$(norm "$(show "writeLocations[0].locationName")")
 # failoverPolicies lists every region the account replicates to, with a

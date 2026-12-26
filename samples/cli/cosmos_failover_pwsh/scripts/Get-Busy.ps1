@@ -1,5 +1,5 @@
 # Say whether the account is in the middle of a change: prints busy or idle.
-# Used as the failover stage's busy check. Inputs: group, account.
+# Used as the failover stage's busy check. Parameters: group, account.
 #
 # Why it exists: `az cosmosdb failover-priority-change` can run for a long
 # time. If the worker dies while az is waiting, the next run finds the failover
@@ -11,8 +11,8 @@
 # This only reads. The last line it prints must be exactly busy or idle.
 $ErrorActionPreference = 'Stop'
 # Read-only: ask Azure for the account.
-$json = az cosmosdb show --resource-group $env:ASTROMECH_INPUT_GROUP `
-    --name $env:ASTROMECH_INPUT_ACCOUNT --output json
+$json = az cosmosdb show --resource-group $env:ASTROMECH_PARAMETER_GROUP `
+    --name $env:ASTROMECH_PARAMETER_ACCOUNT --output json
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $state = ($json | Out-String | ConvertFrom-Json).provisioningState
 # Show the state in the log, then give the answer on the last line.

@@ -164,7 +164,7 @@ def test_a_work_account_stops_the_stage_before_the_script_runs(
     rb, marker = _marker_runbook(tmp_path, needs_az=True)
     env = Env()
 
-    result = env.runner().run(rb, run_id="1", resource_id="r", started_by="t", inputs={})
+    result = env.runner().run(rb, run_id="1", resource_id="r", started_by="t", parameters={})
     # Refused before anything started: FAILED and "safe to re-run", never
     # INDETERMINATE, and the script never ran.
     assert result.outcome is RunOutcome.FAILED
@@ -177,7 +177,7 @@ def test_a_personal_account_lets_the_stage_run(
     tmp_path: Path, az_account: dict[str, Any],
 ) -> None:
     rb, marker = _marker_runbook(tmp_path, needs_az=True)
-    result = Env().runner().run(rb, run_id="1", resource_id="r", started_by="t", inputs={})
+    result = Env().runner().run(rb, run_id="1", resource_id="r", started_by="t", parameters={})
     assert result.outcome is RunOutcome.SUCCEEDED, result.message
     assert marker.read_text() == "ran"
     assert az_account["calls"] == 1
@@ -187,7 +187,7 @@ def test_a_stage_without_needs_az_does_not_check(
     tmp_path: Path, az_account: dict[str, Any],
 ) -> None:
     rb, _ = _marker_runbook(tmp_path, needs_az=False)
-    result = Env().runner().run(rb, run_id="1", resource_id="r", started_by="t", inputs={})
+    result = Env().runner().run(rb, run_id="1", resource_id="r", started_by="t", parameters={})
     assert result.outcome is RunOutcome.SUCCEEDED, result.message
     assert az_account["calls"] == 0
 

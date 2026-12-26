@@ -8,22 +8,28 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import astromech
+from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
-from astromech.panel import Driver, Field, PanelServer, Refused
+from astromech.models import Choice
+from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.driver import Commands
+from astromech.panel.limits import Limits, from_claude, from_codex
+from astromech.panel.times import Times, read_times
 
 # Its stages leave files behind, because every run is a program of its own.
 RUNBOOK = '''
 import time
 from pathlib import Path
-from astromech.models import Input, Reversibility, Stage
+from astromech.models import Choice, Parameter, Reversibility, Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import Runbook
 
@@ -33,14 +39,24 @@ class Step:
     def desired(self, ctx): return "yes"
     def act(self, ctx):
         if Path("slow").exists(): time.sleep(2)
+        if Path("crash").exists(): raise RuntimeError("the network went away")
         if Path("fail").exists(): raise PreIssuanceFailure("it said no")
-        Path(self.name).write_text(ctx.inputs.get("who", "nobody"), encoding="utf-8")
+        Path(self.name).write_text(ctx.parameters.get("who", "nobody"), encoding="utf-8")
+
+class Read(Step):
+    def for_approval(self, ctx): return Path("plan.txt").read_text(encoding="utf-8")
 
 STAGES = [(Stage("look"), Step("looked")),
           (Stage("change", Reversibility.IRREVERSIBLE, gated=True), Step("changed"))]
-runbook = Runbook("demo", STAGES, inputs=[
-    Input("who", "Who it is for.", required=True), Input("size", "How big.", default="small")])
+runbook = Runbook("demo", STAGES, parameters=[
+    Parameter("who", "Who it is for.", required=True),
+    Parameter("size", "How big.", default="small")])
 silent = Runbook("silent", STAGES)
+reads = Runbook("reads", [(Stage("change", gated=True), Read("changed"))])
+picks = Runbook("picks", [(Stage("look"), Step("looked"))], parameters=[
+    Parameter("models", "Which AI does the work", default="One", choices=(
+        Choice("One", "The first", "It is quick"), Choice("Two")))])
+free = Runbook("free", [(Stage("look"), Step("looked")), (Stage("change"), Step("changed"))])
 '''
 
 Open = Callable[..., Driver]
@@ -55,7 +71,7 @@ def open_panel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Open:
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(Path(astromech.__file__).parents[1]))
     opened: list[Driver] = []
-    monkeypatch.setattr("astromech.panel.serve", lambda driver, *_: opened.append(driver))
+    monkeypatch.setattr("astromech.panel.serve", lambda board, *_: opened.append(board.driver))
 
     def open_it(*argv: str, name: str = "runbook") -> Driver:
         out = io.StringIO()
@@ -87,7 +103,7 @@ def test_a_run_stops_for_a_yes_and_then_finishes(open_panel: Open, tmp_path: Pat
 
     waiting = _wait(driver, "waiting")
     assert (waiting["stage"], waiting["resource"]) == ("change", "demo")
-    assert waiting["inputs"] == {"who": "Zo\u00eb \u4e2d", "size": "small"}
+    assert waiting["parameters"] == {"who": "Zo\u00eb \u4e2d", "size": "small"}
     assert waiting["buttons"] == ["approve", "new"]
     assert not (tmp_path / "changed").exists()
 
@@ -106,7 +122,7 @@ def test_a_run_stops_for_a_yes_and_then_finishes(open_panel: Open, tmp_path: Pat
 
 def test_opening_the_panel_starts_nothing(open_panel: Open, tmp_path: Path) -> None:
     before = sorted(tmp_path.iterdir())
-    driver = open_panel("--input=who=me", "--resource=demo")
+    driver = open_panel("--parameter=who=me", "--resource=demo")
     assert driver.now()["run_id"] is None
     assert [field["value"] for field in driver.about()["fields"]] == ["me", "small"]
     assert [p for p in sorted(tmp_path.iterdir()) if p.name != "__pycache__"] == before
@@ -124,8 +140,8 @@ def test_a_run_goes_on_without_the_panel_that_started_it(open_panel: Open, tmp_p
 
     second = open_panel(f"--run-id={run_id}")
     now = second.now()
-    assert (now["state"], now["buttons"]) == ("running", [])
-    assert _wait(second, "waiting")["inputs"]["who"] == "me"
+    assert now["state"] == "running" and "carry-on" not in now["buttons"]
+    assert _wait(second, "waiting")["parameters"]["who"] == "me"
     assert "look done" in _log(second)
 
 
@@ -149,6 +165,8 @@ def test_the_runbooks_own_log_says_who_is_talking(open_panel: Open, tmp_path: Pa
     run_id = _wait(driver, "waiting")["run_id"]
     first = driver.lines("")
     assert {line["who"] for line in first["lines"]} == {"Run"}
+    # The tiles show how each stage went, so only what they can't say is left.
+    assert all(line["text"].startswith("WARNING: ") for line in first["lines"])
 
     said = ('<![LOG[Looking]LOG]!><time="08:51:07.600+480" date="12-23-2026" '
             'component="Coder" context="" type="1" thread="1" file="">\n')
@@ -175,7 +193,7 @@ def test_a_run_id_cannot_point_at_another_log(tmp_path: Path) -> None:
 
 # When a button must not work
 
-def test_a_missing_input_gives_the_boxes_back(open_panel: Open) -> None:
+def test_a_missing_parameter_gives_the_boxes_back(open_panel: Open) -> None:
     driver = open_panel()
     driver.start({"who": ""}, "demo")
     until = time.monotonic() + 60
@@ -183,7 +201,7 @@ def test_a_missing_input_gives_the_boxes_back(open_panel: Open) -> None:
         assert time.monotonic() < until
         time.sleep(0.05)
     now = driver.now()
-    assert "missing required input(s): who" in now["message"]
+    assert "missing required parameter(s): who" in now["message"]
     assert (now["run_id"], now["buttons"]) == (None, ["start"])
 
 
@@ -191,7 +209,7 @@ def test_the_boxes_are_checked(open_panel: Open) -> None:
     driver = open_panel()
     with pytest.raises(Refused, match="acts on"):
         driver.start({"who": "me"}, "  ")
-    with pytest.raises(Refused, match="no input called colour"):
+    with pytest.raises(Refused, match="no parameter called colour"):
         driver.start({"colour": "red"}, "demo")
     assert driver.now()["run_id"] is None
 
@@ -224,6 +242,26 @@ def test_a_runbook_that_changed_while_waiting_is_not_approved(
     assert not (tmp_path / "changed").exists()
 
 
+def test_a_yes_is_only_taken_for_what_was_read(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel(name="reads")
+    driver.start({}, "demo")
+    waiting = _wait(driver, "waiting")
+    run_id = waiting["run_id"]
+    assert waiting["buttons"] == ["new"] and "plan.txt" in waiting["message"]
+    with pytest.raises(Refused):  # there is nothing to read
+        driver.approve(run_id, "change")
+
+    (tmp_path / "plan.txt").write_text("Delete one", encoding="utf-8")
+    waiting = driver.now()
+    assert (waiting["for_approval"], waiting["message"]) == ("Delete one", None)
+    (tmp_path / "plan.txt").write_text("Delete all", encoding="utf-8")
+    with pytest.raises(Refused, match="Read it again"):
+        driver.approve(run_id, "change", "Delete one")
+    assert not (tmp_path / "changed").exists()
+    driver.approve(run_id, "change", "Delete all")
+    _wait(driver, "succeeded")
+
+
 def test_an_out_of_date_page_cannot_approve(open_panel: Open) -> None:
     driver = open_panel()
     driver.start({"who": "me"}, "demo")
@@ -243,10 +281,10 @@ def _with_status(tmp_path: Path, **status: Any) -> Driver:
     stage = {"id": "change", "state": "in-progress", "approved_by": None,
              "reversibility": "irreversible"}
     answer = {"stage": "change", "stages": [stage], "resource_id": "demo", "message": "look",
-              "run": {"inputs": {}}, "runbook_version": {"state": "ok"}, **status}
+              "run": {"parameters": {}}, "runbook_version": {"state": "ok"}, **status}
     return Driver(
         runbook_id="demo", version="1", stages=[stage], fields=[Field("who")],
-        lists_inputs=True, resource="", user="me", folder=tmp_path, run_id="7",
+        lists_parameters=True, resource="", user="me", folder=tmp_path, run_id="7",
         commands=Commands([], [], {}, lambda *words: " ".join(words)),
         read_status=lambda run_id: answer)
 
@@ -257,12 +295,57 @@ def test_nobody_can_carry_on_from_the_page_when_the_outcome_is_unknown(tmp_path:
     assert (now["state"], now["buttons"], now["command"]) == ("unknown", ["new"], "status 7")
     with pytest.raises(Refused):
         driver.carry_on("7")
-    # A stage that can be undone is safe to try again, so that command is shown.
-    undoable = {"id": "change", "approved_by": None, "reversibility": "reversible"}
-    now = _with_status(tmp_path, outcome="indeterminate", stages=[undoable],
-                       run={"inputs": {"who": "me"}}).now()
-    assert now["command"] == "run 7 --resource=demo --input=who=me"
-    assert now["buttons"] == ["new"]
+
+
+def test_a_stage_that_can_be_undone_is_done_again_after_a_crash(
+    open_panel: Open, tmp_path: Path,
+) -> None:
+    driver = open_panel()
+    (tmp_path / "crash").touch()
+    driver.start({"who": "me"}, "demo")
+    crashed = _wait(driver, "unknown")
+    assert (crashed["stage"], crashed["buttons"], crashed["command"]) == (
+        "look", ["carry-on", "new"], None)
+    (tmp_path / "crash").unlink()
+    driver.carry_on(crashed["run_id"])
+    assert _wait(driver, "waiting")["stage"] == "change"
+
+
+def _wait_for(driver: Driver, button: str) -> str:
+    until = time.monotonic() + 60
+    while button not in (now := driver.now())["buttons"]:
+        assert time.monotonic() < until, f"still {now}"
+        time.sleep(0.05)
+    return str(now["run_id"])
+
+
+def test_a_run_can_be_paused_between_stages(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel(name="free")
+    (tmp_path / "slow").touch()
+    driver.start({}, "demo")
+    run_id = _wait_for(driver, "pause")
+    driver.pause(run_id)
+    driver.keep_going(_wait_for(driver, "keep-going"))
+    driver.pause(_wait_for(driver, "pause"))
+
+    paused = _wait(driver, "paused")
+    assert (paused["stage"], paused["buttons"]) == ("change", ["carry-on", "new"])
+    assert [stage["state"] for stage in paused["stages"]] == ["completed", "not-started"]
+    assert "asked for a pause" in paused["message"]
+    assert open_panel(f"--run-id={run_id}", name="free").now()["state"] == "paused"
+
+    driver.carry_on(run_id)
+    last = _wait_for_stage(driver, "change")
+    assert last["buttons"] == []  # nothing comes after it
+    assert _wait(driver, "succeeded")["message"] is None
+
+
+def _wait_for_stage(driver: Driver, stage: str) -> dict[str, Any]:
+    until = time.monotonic() + 60
+    while (now := driver.now())["since"] is None or now["stages"][-1]["state"] != "in-progress":
+        assert now["stage"] == stage and time.monotonic() < until, f"still {now}"
+        time.sleep(0.05)
+    return now
 
 
 def test_a_run_of_older_code_shows_how_to_accept_the_change(tmp_path: Path) -> None:
@@ -283,6 +366,128 @@ def test_run_ids_that_look_alike_get_logs_of_their_own(tmp_path: Path) -> None:
     assert len(logs) == 4 and {log.parent for log in logs} == {tmp_path}
 
 
+# How long things take
+
+def _trail(*rows: tuple[Any, ...]) -> list[StoredAuditRecord]:
+    began = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return [StoredAuditRecord({
+        "action": row[1], "stage": row[2] if len(row) > 2 else None,
+        "emitted_at": (began + timedelta(seconds=row[0])).isoformat()}, "", "") for row in rows]
+
+
+def test_waiting_for_a_yes_is_not_counted_as_work() -> None:
+    times = read_times(_trail(
+        (0, "run-started"), (1, "stage-intent-recorded", "a"), (4, "stage-completed", "a"),
+        (5, "stage-waiting-for-approval", "b"), (5, "run-waiting-for-approval", "b"),
+        (3600, "approval-recorded", "b"), (3601, "run-started"),
+        (3602, "stage-intent-recorded", "b"), (3603, "stage-completed", "b"),
+        (3604, "run-succeeded")), going=False)
+    assert times == Times(worked=8)
+
+
+def test_a_stretch_that_was_cut_off_ends_at_its_last_record() -> None:
+    cut_off = [(0, "run-started"), (2, "stage-completed", "a"), (3, "stage-intent-recorded", "b")]
+    assert read_times(_trail(*cut_off), going=False).worked == 3
+    again = _trail(*cut_off, (900, "run-started"), (904, "stage-completed", "b"))
+    times = read_times(again, going=True)
+    assert times.worked == 3
+    assert times.since == datetime(2026, 1, 1, 0, 15, tzinfo=timezone.utc)
+
+
+def test_the_page_gets_times_from_real_runs(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel()
+    ready = driver.now()
+    assert (ready["worked"], ready["since"]) == (0, None)
+    (tmp_path / "slow").touch()
+    driver.start({"who": "me"}, "demo")
+    until = time.monotonic() + 60
+    while (going := driver.now())["since"] is None:
+        assert time.monotonic() < until
+        time.sleep(0.05)
+    assert going["state"] == "running"
+    waiting = _wait(driver, "waiting")
+    assert waiting["since"] is None and waiting["worked"] >= 2
+
+
+# Tokens, and the Droid hold
+
+def test_the_page_gets_the_tokens_a_run_wrote_down(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel(f"--log-folder={tmp_path}", name="free")
+    assert driver.usage() is None
+    driver.start({}, "demo")
+    run_id = _wait(driver, "succeeded")["run_id"]
+    assert driver.usage() is None  # it has no agents
+    file = tmp_path / f"{run_id}.usage.json"
+    file.write_text(json.dumps({"agents": {"Plan": 30, "Code": 10}, "read": 200,
+                                "cached": 150, "limit": 3}), encoding="utf-8")
+    shown: dict[str, Any] = {
+        "agents": [{"name": "Plan", "tokens": 30}, {"name": "Code", "tokens": 10}],
+        "cached": 75, "limit": 3}
+    shown["written"] = file.stat().st_mtime
+    assert driver.usage() == {**shown, "last": False}
+    driver.new(run_id)
+    assert driver.usage() == {**shown, "last": True}
+    # Before a run, a set shows its last job up to where that ended.
+    board = Board.__new__(Board)
+    later = {**shown, "last": True, "written": shown["written"] + 1}
+    board._drivers = [driver, SimpleNamespace(usage=lambda: later)]  # type: ignore[list-item]
+    assert board._usage(0, running=False) == later
+    assert board._usage(0, running=True) == {**shown, "last": True}
+    for broken in ("{", "[]", '{"agents": 1}', '{"agents": {"Plan": "x"}}'):
+        file.write_text(broken, encoding="utf-8")
+        assert driver.usage() is None
+
+
+def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) -> None:
+    assert open_panel(name="picks").droids() is None  # plain buttons do
+    driver = _with_status(tmp_path, outcome="succeeded")
+    assert driver.droids() is None
+    driver._fields = (Field("models", value="Codex", choices=(
+        Choice("ClaudeCode", "AN-C2"), Choice("Codex", "C0-DX"))),)
+    droids = driver.droids()
+    assert droids is not None and droids["value"] == "Codex"
+    assert [choice["name"] for choice in droids["choices"]] == ["AN-C2", "C0-DX"]
+
+
+def test_claude_codes_limits_are_read_from_its_words() -> None:
+    said = ("Current session: 37% used · resets Dec 25, 4:20pm (America/Los_Angeles)\n"
+            "Current week (all models): 80% used · resets Jan 2, 12am (America/Los_Angeles)")
+    assert from_claude(said, datetime(2026, 12, 25, 13)) == [
+        {"name": "5 hours", "used": 37,
+         "resets": datetime(2026, 12, 25, 16, 20).timestamp() * 1000},
+        {"name": "Week", "used": 80, "resets": datetime(2027, 1, 2).timestamp() * 1000}]
+    assert from_claude("Current session: 0% used", datetime.now()) == [
+        {"name": "5 hours", "used": 0, "resets": None}]
+    assert from_claude("You have used some of it", datetime.now()) == []
+
+
+def test_codexs_limits_are_read_from_its_answer() -> None:
+    assert from_codex({
+        "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1000},
+        "secondary": {"usedPercent": 13, "windowDurationMins": 10080, "resetsAt": None},
+    }) == [{"name": "5 hours", "used": 12, "resets": 1_000_000},
+           {"name": "Week", "used": 13, "resets": None}]
+    assert from_codex({"primary": None}) == []
+
+
+def test_limits_are_asked_for_once_and_never_guessed() -> None:
+    asked: list[str] = []
+
+    def works() -> list[dict[str, Any]]:
+        asked.append("works")
+        return [{"name": "Week", "used": 5, "resets": None}]
+
+    def breaks() -> list[dict[str, Any]]:
+        asked.append("breaks")
+        raise KeyError("result")
+
+    limits = Limits({"ClaudeCode": works, "Codex": breaks})
+    for _ in range(2):
+        assert limits.of("ClaudeCode")["limits"][0]["used"] == 5
+        assert limits.of("Codex") == limits.of("Else") == {"limits": []}
+    assert asked == ["works", "breaks"]
+
+
 # The command
 
 def _ui(*argv: str) -> tuple[int, str]:
@@ -292,10 +497,10 @@ def _ui(*argv: str) -> tuple[int, str]:
 
 @pytest.mark.parametrize("argv, why", [
     (["--store=azure"], "--store sqlite"),
-    (["--input=colour=red"], "unknown input(s): colour"),
+    (["--parameter=colour=red"], "unknown parameter(s): colour"),
     (["--run-id=nope"], "no run 'nope'"),
     (["--log-folder=nope"], "there is no folder nope"),
-    (["--run-id=7", "--input=value=on"], "keeps the inputs it began with"),
+    (["--run-id=7", "--parameter=value=on"], "keeps the parameters it began with"),
 ])
 def test_what_the_command_refuses(
     argv: list[str], why: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -306,10 +511,28 @@ def test_what_the_command_refuses(
     assert not list(tmp_path.iterdir())
 
 
-def test_a_runbook_that_lists_no_inputs_shows_the_ones_given(open_panel: Open) -> None:
-    about = open_panel("--input=who=me", name="silent").about()
-    assert not about["lists_inputs"]
+def test_a_runbook_that_lists_no_parameters_shows_the_ones_given(open_panel: Open) -> None:
+    about = open_panel("--parameter=who=me", name="silent").about()
+    assert not about["lists_parameters"]
     assert [(field["name"], field["value"]) for field in about["fields"]] == [("who", "me")]
+
+
+def test_a_choice_is_shown_as_it_is_and_starts_with_the_last_one_used(
+    open_panel: Open, tmp_path: Path,
+) -> None:
+    common = ("--resource=demo", f"--sqlite-path={tmp_path / 's.db'}")
+    driver = open_panel(*common, name="picks")
+    [models] = driver.about()["fields"]
+    assert models["value"] == "One"
+    assert models["choices"][0] == {
+        "value": "One", "name": "The first", "description": "It is quick"}
+    driver.start({"models": "Two"}, "demo")
+    _wait(driver, "succeeded")
+    assert driver.about()["fields"][0]["value"] == "Two"
+    assert open_panel(*common, name="picks").about()["fields"][0]["value"] == "Two"
+    # What was asked for comes first.
+    asked = open_panel(*common, "--models=One", name="picks")
+    assert asked.about()["fields"][0]["value"] == "One"
 
 
 def test_a_port_in_use_is_a_bad_request(server: PanelServer) -> None:
@@ -322,7 +545,7 @@ def test_a_port_in_use_is_a_bad_request(server: PanelServer) -> None:
 
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[PanelServer]:
-    with PanelServer(_with_status(tmp_path, outcome="failed")) as running:
+    with PanelServer(Board(_with_status(tmp_path, outcome="failed"))) as running:
         thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         yield running
@@ -345,7 +568,7 @@ def _ask(
 
 
 def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelServer) -> None:
-    for path in ("/", "/page.css", "/page.js"):
+    for path in ("/", "/page.css", "/page.js", "/hologram.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
     css = _ask(server, "GET", "/page.css")[1].decode()
@@ -355,11 +578,17 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now"):
+        for path in ("/about", "/now", "/picture", "/image?id=1"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
     assert server.server_address[0] == "127.0.0.1"
+
+
+def test_the_small_monitor_opens_the_page_in_a_new_tab(server: PanelServer) -> None:
+    page = _ask(server, "GET", "/")[1].decode()
+    [address] = re.findall(r'<a\s[^>]*id="open-page"[^>]*>', page)
+    assert 'target="_blank"' in address and 'rel="noopener noreferrer"' in address
 
 
 def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
@@ -369,16 +598,36 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     assert _ask(server, "POST", "/new", press, Origin="null")[0] == 403
     assert _ask(server, "POST", "/new", press, Host=f"evil.example:{port}")[0] == 403
     assert _ask(server, "OPTIONS", "/new", Origin="https://evil.example")[0] == 501
-    assert server.driver.now()["run_id"] == "7"
+    assert server.board.driver.now()["run_id"] == "7"
     assert _ask(server, "POST", "/new", press, Origin=f"http://127.0.0.1:{port}")[0] == 200
-    assert server.driver.now()["run_id"] is None
+    assert server.board.driver.now()["run_id"] is None
 
 
 @pytest.mark.parametrize("path, body", [
-    ("/start", {"inputs": {"who": 1}, "resource": "demo"}),
-    ("/start", {"inputs": ["who"], "resource": "demo"}),
-    ("/start", {"inputs": {}}),
+    ("/start", {"page": 0, "parameters": {"who": 1}, "resource": "demo"}),
+    ("/start", {"page": 0, "parameters": ["who"], "resource": "demo"}),
+    ("/start", {"page": 0, "parameters": {}}),
     ("/approve", {"run_id": "7"}),
+    ("/approve", {"run_id": "7", "stage": "change", "read": 1}),
+    ("/start", {"parameters": {}, "resource": "demo"}),
+    ("/choose", {"page": 0, "at": "1"}),
+    ("/environment", {"page": 0}),
+    ("/pick", {"name": 1}),
+    ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
+    ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),
+    ("/save-group", {"version": 0, "name": 1, "id": None, "variables": []}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [], "image": "x"}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "image": {"copy": True}}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "image": {"data": 1}}),
+    ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [],
+                     "use": {"set": "a", "used": "yes", "runbook": None}}),
+    ("/delete-group", {"id": 1}),
+    ("/delete-group", {"version": 0, "id": True}),
+    ("/delete-group", {"version": 0, "id": "1"}),
     ("/new", {"run_id": 7}),
     ("/new", ["7"]),
     ("/reopen", {"run_id": "7"}),
@@ -388,7 +637,7 @@ def test_only_what_the_page_sends_is_understood(
     server: PanelServer, path: str, body: object,
 ) -> None:
     assert _ask(server, "POST", path, body)[0] == 400
-    assert server.driver.now()["run_id"] == "7"
+    assert server.board.driver.now()["run_id"] == "7"
 
 
 def test_a_refused_press_says_why(server: PanelServer) -> None:
@@ -399,6 +648,11 @@ def test_a_refused_press_says_why(server: PanelServer) -> None:
 @pytest.mark.parametrize("path", ["/driver.py", "/../cli.py", "/page.html"])
 def test_no_other_file_is_served(server: PanelServer, path: str) -> None:
     assert _ask(server, "GET", path)[0] == 404
+
+
+@pytest.mark.parametrize("query", ["", "?id=", "?id=x", "?id=-1", "?id=1.5"])
+def test_an_image_is_asked_for_by_a_whole_number(server: PanelServer, query: str) -> None:
+    assert _ask(server, "GET", f"/image{query}")[0] == 400
 
 
 @pytest.mark.parametrize("position", ["-1,0", "x", "5", "1,2,3", "9" * 20 + ",0"])

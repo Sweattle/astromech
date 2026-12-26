@@ -240,8 +240,8 @@ $runbook = New-AstroRunbook -Name 'cosmos-failover' -Version '2.0.0' -Stages @(
 
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
-# The region is saved as a run input, so a later job with the same run id and
+# The region is saved as a run parameter, so a later job with the same run id and
 # a different region is refused. To fail back, start a NEW run id with the
 # old region as -Region.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ region = $target } -StartedBy $StartedBy -Context $Context
+    -Parameters @{ region = $target } -StartedBy $StartedBy -Context $Context

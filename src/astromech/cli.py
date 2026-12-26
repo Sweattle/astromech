@@ -5,6 +5,8 @@ Commands:
 - ``astromech plan``     list a runbook's stages; with ``--run-id``, where that run is.
 - ``astromech run``      run or resume a run (safe to repeat with the same run id).
 - ``astromech status``   report a run's state, one line per stage.
+- ``astromech pause``    ask a run that is going to stop before its next stage;
+  ``run`` it again to carry on.
 - ``astromech approve``  record who approved a gated stage (``--by``) and where the
   evidence is (``--evidence``); then ``run`` again.
 - ``astromech reopen``   operator escape: put a stuck or failed stage back to "not
@@ -14,10 +16,19 @@ Commands:
   the new code.
 - ``astromech audit``    print a run's audit trail and check its hash chain
   (exit 0 intact, 1 broken or incomplete).
-- ``astromech ui``       run one runbook from a page in the browser: fill in its
-  inputs, run it, approve it and watch its log. ``--store sqlite`` only.
+- ``astromech ui``       run a runbook, or a set of them, from a page in the browser:
+  fill in its parameters, run it, approve it and watch its log. ``--store sqlite`` only.
 - ``astromech scomp``    Scomp Trace: watch a live log in the browser. Read only,
   and it needs no runbook or store.
+- ``astromech groups``   list and change the variable groups that runbook sets use;
+  it needs no runbook or run store.
+
+``plan``, ``run``, ``status``, ``pause``, ``approve``, ``reopen``, ``repin`` and
+``audit`` also work on a runbook set: ``--set FILE`` instead of ``--runbook``,
+with ``--run-id`` naming one trip through it and ``--name`` one of its runbooks,
+whose own run is ``<run id>-<name>``. ``run`` without ``--name`` runs the whole
+set in order. ``plan`` and ``run`` take ``--environment``, ``--group`` and
+``--groups-file`` (``ASTROMECH_GROUPS_FILE``).
 
 A run is pinned to the fingerprint of its runbook's code when it starts. If the
 code has changed since, ``run``, ``approve`` and ``reopen`` do nothing and exit
@@ -48,13 +59,15 @@ Exit codes (the same ones `RunOutcome.exit_code` defines):
 3     needs a look (outcome unknown, or the worker stopped part way)
 4     busy (another worker holds the resource's lease; nothing was done)
 5     runbook changed since the run began (nothing was done; see ``repin``)
-6     paused (Azure is still working on a step; run the same run id again)
+6     paused (someone asked, or Azure is still working on a step; run the same
+      run id again)
 64    bad request (unknown runbook, run or stage, missing settings, ...)
 ====  ====================================================================
 
 Output: plain text on stdout. Inside Azure DevOps (``TF_BUILD=True``) it also
 writes logging commands: errors and warnings show up on the run summary, and the
-step gets output variables ``outcome``, ``exitCode``, ``stage`` and ``runId``.
+step gets output variables ``outcome``, ``exitCode``, ``stage`` and ``runId``,
+and with ``--set`` also ``runbook`` and ``runbookRunId``.
 ``--result-file`` writes the full result as JSON; ``--json`` prints only that JSON.
 
 Progress: ``run`` says what it is doing as it goes, not only at the end. Each
@@ -88,7 +101,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from . import __version__
+from . import __version__, groupcommands, trips
 from .approvals import Approval, ApprovalLog, Repin
 from .audit import (
     AuditEmitter,
@@ -99,18 +112,23 @@ from .audit import (
     verify_chain,
 )
 from .clock import Clock, SystemClock
+from .groups import GroupError, groups_path
 from .ledger import LedgerError, OperationLedger
 from .locking import FencedLock, LockConflictError, LockStore
 from .models import OperationState, Stage, UnknownStageError
+from .operations import PreIssuanceFailure
 from .runner import (
-    InputError,
+    AsksIfNeeded,
+    ParameterError,
     RunOutcome,
+    RunResult,
     Runbook,
     Runner,
     StageEvent,
     StageEventKind,
-    check_inputs,
+    check_parameters,
     format_duration,
+    read_for_approval,
 )
 from .runs import (
     RunError,
@@ -118,10 +136,13 @@ from .runs import (
     RunMismatchError,
     RunRecord,
     RunState,
+    describe_pause,
 )
+from .sets import SetError, unknown_parameters, web_address
 from .versioning import changed_sources, describe_change, describe_version
 
 if TYPE_CHECKING:
+    from .panel import Book, Driver
     from .blobaudit import AppendBlobAuditSink
 
 EXIT_USAGE = 64
@@ -134,6 +155,7 @@ _RUN_STATE_CODES: Mapping[RunState, tuple[str, int]] = {
     RunState.FAILED: (RunOutcome.FAILED.value, 1),
     RunState.WAITING_FOR_APPROVAL: (RunOutcome.WAITING_FOR_APPROVAL.value, 2),
     RunState.INDETERMINATE: (RunOutcome.INDETERMINATE.value, 3),
+    RunState.PAUSED: (RunOutcome.PAUSED.value, 6),
 }
 
 
@@ -161,6 +183,9 @@ class Services:
     # reopen (state + audit), ensure_storage(approvals=True) for approve.
     ensure_storage: Callable[..., None] = field(default=lambda **_: None)
     audit_reader: AuditReader | None = None
+    # (runbook id, how many) -> its latest run ids, newest first. Only a SQLite
+    # store with its audit trail in it can say.
+    recent_runs: Callable[[str, int], list[str]] = field(default=lambda *_: [])
     # True if this identity can write approvals, so a run could approve its
     # own gates. `run` refuses then. False against a local emulator, where
     # there is only one identity to start with.
@@ -329,6 +354,7 @@ def sqlite_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Ser
     """The same stores as `table_services`, over one local SQLite file: no
     storage account, and no identity beyond the person at the machine."""
     from .sqlitestore import SqliteTableBackend
+    from .tablekeys import decode_key_segment, encode_key_segment
     from .tablestore import (
         AzureTableApprovalStore,
         AzureTableAuditSink,
@@ -376,12 +402,19 @@ def sqlite_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Ser
     approvals_backend = make_backend(args.approvals_table)
     tables = [backend]
     sink: AzureTableAuditSink | JsonLinesAuditSink
+    audit_backend: SqliteTableBackend | None = None
     if args.audit_store == "file":
         sink = JsonLinesAuditSink(args.audit_file)
     else:
         audit_backend = make_backend(args.audit_table)
         tables.append(audit_backend)
         sink = AzureTableAuditSink(audit_backend)
+
+    def recent_runs(runbook_id: str, most: int) -> list[str]:
+        if audit_backend is None:
+            return []
+        keys = audit_backend.newest_partitions(encode_key_segment(f"{runbook_id}|"), most)
+        return [decode_key_segment(key).partition("|")[2] for key in keys]
 
     def ensure_storage(*, approvals: bool = False) -> None:
         for table in [*tables[1:], approvals_backend] if approvals else tables:
@@ -399,6 +432,7 @@ def sqlite_services(args: argparse.Namespace, environ: Mapping[str, str]) -> Ser
             f"{args.workload_identity or getpass.getuser()} (local: not verified)"),
         ensure_storage=ensure_storage,
         audit_reader=sink,
+        recent_runs=recent_runs,
         # One machine, one identity: runner and approver cannot be kept apart.
         runner_can_approve=lambda: False,
     )
@@ -522,6 +556,13 @@ class Output:
         self._stream = stream
         self._ado = azure_devops
         self._quiet = quiet  # --json: nothing but the JSON document
+        # Commands a message may name that wouldn't find a set's run -> ones that do.
+        self.rewrites: dict[str, str] = {}
+
+    def reworded(self, text: str) -> str:
+        for old, new in self.rewrites.items():
+            text = text.replace(old, new)
+        return text
 
     def _write(self, text: str) -> None:
         # Flushed every time: a pipeline captures stdout through a pipe, which
@@ -530,7 +571,7 @@ class Output:
 
     def line(self, text: str = "") -> None:
         if not self._quiet:
-            self._write(text)
+            self._write(self.reworded(text))
 
     def group(self, title: str) -> None:
         if self._ado and not self._quiet:
@@ -545,6 +586,7 @@ class Output:
     def issue(self, kind: str, text: str) -> None:
         if self._quiet:
             return
+        text = self.reworded(text)
         if self._ado:
             self._write(f"##vso[task.logissue type={kind}]{_escape_data(text)}")
         else:
@@ -605,6 +647,8 @@ class Output:
             self._progress(event)
         elif kind is StageEventKind.WAITING:
             self._mark("warning", f"{name} is waiting for approval")
+        elif kind is StageEventKind.PAUSED:
+            self._write(f"{name} not started{why}")
         elif kind is StageEventKind.FAILED:
             self._mark("error", f"{name} failed{after}{why}")
         else:
@@ -745,6 +789,10 @@ def _stage_rows(
             "reversibility": stage.reversibility.value,
             "gated": stage.gated,
         }
+        if stage.gated and isinstance(runbook.handler(stage), AsksIfNeeded):
+            row["asks_if_needed"] = True
+        if stage.light:
+            row |= {"light": stage.light, "light_says": stage.light_says}
         if run is not None and svc is not None:
             record = svc.ledger.lookup(run.runbook_id, run.run_id, stage, run.resource_id)
             row["state"] = record.state.value if record else "not-started"
@@ -767,7 +815,7 @@ def _run_row(run: RunRecord, svc: Services) -> dict[str, Any]:
         "state": run.state.value,
         "current_stage": run.current_stage,
         "last_error": run.last_error,
-        "inputs": dict(run.inputs),
+        "parameters": dict(run.parameters),
         "runbook_version": run.runbook_version,
         "runbook_label": run.runbook_label,
         "approvals": {
@@ -778,6 +826,7 @@ def _run_row(run: RunRecord, svc: Services) -> dict[str, Any]:
             }
             for stage, a in approvals.items()
         },
+        "pause_asked_by": run.pause_asked_by,
         "updated_at": run.updated_at.isoformat() if run.updated_at else None,
     }
 
@@ -796,7 +845,7 @@ def _print_stages(out: Output, rows: Sequence[Mapping[str, Any]]) -> None:
     for number, row in enumerate(rows, start=1):
         flags = [str(row["reversibility"])]
         if row["gated"]:
-            flags.append("needs approval")
+            flags.append("may need approval" if row.get("asks_if_needed") else "needs approval")
         line = f"  {number}. {row['id']} ({', '.join(flags)})"
         if "state" in row:
             line += f": {_stage_glyph(row)}"
@@ -825,6 +874,11 @@ def _finish(out: Output, args: argparse.Namespace, result: _Result) -> int:
     out.variable("exitCode", str(result.exit_code))
     out.variable("stage", str(payload.get("stage") or ""))
     out.variable("runId", str(payload.get("run_id") or ""))
+    if "runbook" in payload:  # a runbook set
+        out.variable("runbook", str(payload["runbook"]))
+        out.variable("runbookRunId", str(payload.get("runbook_run_id") or ""))
+    if payload.get("message"):
+        payload["message"] = out.reworded(str(payload["message"]))
     if args.result_file:
         with open(args.result_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
@@ -841,10 +895,10 @@ def _require_run(services: Services, runbook: Runbook, run_id: str) -> RunRecord
     return run
 
 
-def _parse_inputs(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
-    """The inputs given. Later ones win, unless `strict`: then two different
+def _parse_parameters(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
+    """The parameters given. Later ones win, unless `strict`: then two different
     values for one name are refused."""
-    inputs: dict[str, str] = {}
+    parameters: dict[str, str] = {}
     clashes: dict[str, None] = {}  # an ordered set
 
     def merge(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -855,29 +909,32 @@ def _parse_inputs(args: argparse.Namespace, *, strict: bool) -> dict[str, str]:
             found[key] = value
         return found
 
-    if args.inputs_file:
+    if args.parameters_file:
         try:
-            with open(args.inputs_file, encoding="utf-8") as handle:
+            with open(args.parameters_file, encoding="utf-8") as handle:
                 raw = json.load(handle, object_pairs_hook=merge)
         except (OSError, ValueError) as exc:
-            raise UsageError(f"cannot read --inputs-file: {exc}") from exc
+            raise UsageError(f"cannot read --parameters-file: {exc}") from exc
         if not isinstance(raw, dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
         ):
-            raise UsageError("--inputs-file must hold a JSON object of string values")
-        inputs.update(raw)
-    for item in args.input or ():
+            raise UsageError("--parameters-file must hold a JSON object of string values")
+        parameters.update(raw)
+    given = list(args.parameter or ())
+    if args.models:
+        given.append(f"models={args.models}")
+    for item in given:
         key, sep, value = item.partition("=")
         if not sep or not key:
-            raise UsageError(f"--input must look like key=value, got {item!r}")
-        if key in inputs and inputs[key] != value:
+            raise UsageError(f"--parameter must look like key=value, got {item!r}")
+        if key in parameters and parameters[key] != value:
             clashes[key] = None
-        inputs[key] = value
+        parameters[key] = value
     if strict and clashes:
         raise UsageError(
-            f"input(s) {', '.join(clashes)} given two different values; "
+            f"parameter(s) {', '.join(clashes)} given two different values; "
             "give each one once")
-    return inputs
+    return parameters
 
 
 def cmd_plan(
@@ -907,21 +964,24 @@ def cmd_plan(
         }
         out.line(f"Runbook {runbook.runbook_id}: {len(rows)} stage(s), in order:")
     _print_stages(out, rows)
-    gated = [r["id"] for r in rows if r["gated"]]
+    gated = [r["id"] for r in rows if r["gated"] and not r.get("asks_if_needed")]
     if gated and run is None:
         out.line(f"A run stops before {', '.join(gated)} until it is approved.")
-    if runbook.declares_inputs:
-        payload["inputs"] = [
+    if runbook.declares_parameters:
+        payload["parameters"] = [
             {"name": d.name, "description": d.description,
-             "required": bool(d.required), "default": d.default}
-            for d in runbook.inputs
+             "required": bool(d.required), "default": d.default,
+             **({"choices": [choice.value for choice in d.choices]} if d.choices else {})}
+            for d in runbook.parameters
         ]
-        out.line("Inputs:" if runbook.inputs else "Inputs: none")
-        for d in runbook.inputs:
+        out.line("Parameters:" if runbook.parameters else "Parameters: none")
+        for d in runbook.parameters:
             notes = "required" if d.required else "optional"
             if d.default is not None:
                 notes += f', default "{d.default}"'
             out.line(f"  {d.name} ({notes}): {d.description}")
+            for choice in d.choices:
+                out.line(f"    {choice.value}: {choice.description}")
     if run is not None and svc is not None:
         pin = _pin(svc, run, runbook)
         payload["runbook_version"] = pin.payload
@@ -941,11 +1001,11 @@ def cmd_run(
         raise UsageError("say which run: --run-id (defaults to BUILD_BUILDID in a pipeline)")
     if not args.resource:
         raise UsageError("say what the run acts on: --resource (or ASTROMECH_RESOURCE)")
-    inputs = _parse_inputs(args, strict=runbook.declares_inputs)
+    parameters = _parse_parameters(args, strict=runbook.declares_parameters)
     svc = services()
     try:  # before anything is created or written
-        check_inputs(runbook, args.run_id, inputs, runs=svc.runs, approvals=svc.approvals)
-    except InputError as exc:
+        check_parameters(runbook, args.run_id, parameters, runs=svc.runs, approvals=svc.approvals)
+    except ParameterError as exc:
         raise UsageError(str(exc)) from exc
     svc.ensure_storage()
     _check_runner_cannot_approve(args, svc, out)
@@ -960,9 +1020,9 @@ def cmd_run(
     try:
         result = runner.run(
             runbook, run_id=args.run_id, resource_id=args.resource,
-            started_by=args.started_by, inputs=inputs,
+            started_by=args.started_by, parameters=parameters,
         )
-    except (InputError, RunMismatchError) as exc:
+    except (ParameterError, RunMismatchError) as exc:
         raise UsageError(str(exc)) from exc
 
     payload: dict[str, Any] = {
@@ -1033,14 +1093,15 @@ def _check_runner_cannot_approve(
 
 def _report_outcome(
     out: Output, outcome: RunOutcome, stage: str | None, message: str | None,
-    run_id: str,
+    run_id: str, approve: str | None = None,
 ) -> None:
     at = f" at stage {stage}" if stage else ""
+    approve = approve or f"astromech approve --run-id {run_id} --stage {stage}"
     if outcome is RunOutcome.SUCCEEDED:
         out.line(f"Run {run_id} is done.")
     elif outcome is RunOutcome.WAITING_FOR_APPROVAL:
         out.issue("warning", f"Run {run_id} is waiting for approval{at}. "
-                  f"Approve it with: astromech approve --run-id {run_id} --stage {stage}")
+                  f"Approve it with: {approve}")
     elif outcome is RunOutcome.BUSY:
         out.issue("warning", f"Run {run_id} did nothing: {message or 'resource busy'}")
     elif outcome is RunOutcome.PAUSED:
@@ -1078,6 +1139,8 @@ def cmd_status(
                        "resume it")
     else:
         outcome, code = _RUN_STATE_CODES[run.state]
+        if run.state is RunState.PAUSED:
+            message = describe_pause(run)
     rows = _stage_rows(runbook, run, svc)
     pin = _pin(svc, run, runbook)
     payload: dict[str, Any] = {
@@ -1094,10 +1157,59 @@ def cmd_status(
     }
     out.line(f"Run {run.run_id} of {runbook.runbook_id} on {run.resource_id}: {outcome}")
     _print_stages(out, rows)
+    if run.state is RunState.WAITING_FOR_APPROVAL and pin.state != "changed":
+        _show_for_approval(out, runbook, run, svc.audit_reader, payload)
     if message:
         out.issue("error" if code in (1, 3) else "warning", message)
     _note_pin(out, run, pin)
     return _Result(code, payload)
+
+
+def _show_for_approval(
+    out: Output, runbook: Runbook, run: RunRecord, reader: AuditReader | None,
+    payload: dict[str, Any],
+) -> None:
+    """Add what the waiting stage has to read before a yes, if it has anything."""
+    text = problem = None
+    try:
+        stage = runbook.definition.stage(str(run.current_stage))
+        text = read_for_approval(runbook, run, stage, reader)
+    except PreIssuanceFailure as exc:  # the runbook says why not, in its own words
+        problem = str(exc)
+        out.issue("warning", problem)
+    except Exception as exc:  # the runbook's own code: a file it can't find, say
+        problem = f"what you would be approving can't be shown: {exc}"
+        out.issue("warning", problem)
+    if text is not None:
+        out.line("What you would be approving:")
+        out.line(text)
+    payload["for_approval"] = {"text": text, "problem": problem}
+
+
+def cmd_pause(
+    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    """Ask a run that is going to stop before its next stage. The stage it is on
+    always finishes."""
+    if not args.run_id:
+        raise UsageError("say which run: --run-id")
+    if not args.by:
+        raise UsageError("say who is asking: --by")
+    svc = services()
+    run = _require_run(svc, runbook, args.run_id)
+    if run.state is not RunState.RUNNING or not svc.lease_held(run.resource_id):
+        raise UsageError(f"run {run.run_id} is not going, so there is nothing to pause")
+    run = svc.runs.ask_pause(run.runbook_id, run.run_id, None if args.cancel else args.by)
+    out.line(f"Run {run.run_id} will not pause." if args.cancel else
+             f"Run {run.run_id} will pause before its next stage. If this is the "
+             "last one, it finishes.")
+    return _Result(0, {
+        "command": "pause", "runbook_id": runbook.runbook_id, "run_id": run.run_id,
+        "resource_id": run.resource_id, "stage": run.current_stage,
+        "outcome": "pause-cancelled" if args.cancel else "pause-asked",
+        "run": _run_row(run, svc),
+    })
 
 
 def _check_distinct_approver(approved_by: str, started_by: str | None) -> None:
@@ -1386,7 +1498,7 @@ def _audit(
     svc.audit.emit(
         runbook_id=run.runbook_id, run_id=run.run_id, stage=stage, action=action,
         request_claims=json.dumps(
-            {"resource_id": run.resource_id, "inputs": dict(run.inputs),
+            {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,
              "astromech_version": __version__},
             sort_keys=True,
@@ -1401,32 +1513,79 @@ def _audit(
 
 
 def cmd_ui(
-    args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
-    out: Output,
+    args: argparse.Namespace, services: Callable[[], Services], out: Output,
 ) -> _Result:
-    """The panel. It runs this same command line for `run` and `approve`."""
-    from .panel import Driver, Field, serve  # only this command needs a web server
-    from .panel.driver import Commands
+    """The panel. It runs this same command line for `run`, `pause` and `approve`."""
+    from .panel import Board, Book, Refused, serve  # only this needs a web server
 
     if args.store != "sqlite":
         raise UsageError("the panel only works with --store sqlite for now")
-    given = _parse_inputs(args, strict=True)
+    given = _parse_parameters(args, strict=True)
+    if args.runbook and args.set:
+        raise UsageError("give --runbook or --set, not both")
+    if args.run_id and not args.runbook:
+        raise UsageError("--run-id opens a run of one runbook, so say which: --runbook")
     if args.run_id and given:
-        raise UsageError("a run keeps the inputs it began with: leave --input off "
+        raise UsageError("a run keeps the parameters it began with: leave --parameter off "
                          "to open a run with --run-id")
-    if runbook.declares_inputs:
-        unknown = [n for n in given if n not in {d.name for d in runbook.inputs}]
-        if unknown:
-            raise UsageError(f"unknown input(s): {', '.join(unknown)}")
-        fields = [Field(d.name, d.description, bool(d.required), d.default,
-                        given.get(d.name, d.default or "")) for d in runbook.inputs]
-    else:
-        fields = [Field(name, value=value) for name, value in given.items()]
     if args.log_folder is not None and not args.log_folder.is_dir():
         raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
     svc = services()
-    if args.run_id:
-        _require_run(svc, runbook, args.run_id)
+    if args.runbook:
+        only = Book("", args.runbook, args.resource or "", given, {}, args.log_folder, {})
+        board = Board(_open_book(args, svc, only, run_id=args.run_id))
+    else:
+        folder = args.sets or (args.set.absolute().parent if args.set else Path("sets"))
+        if not args.set and not folder.is_dir():
+            raise UsageError("say which runbook (--runbook package.module:name) or which "
+                             f"runbook set (--set FILE): there is no folder {folder} to "
+                             "pick a set from")
+        board = Board(folder=folder.absolute(), open_book=lambda book: _open_book(
+            args, svc, book, in_set=True),
+            groups=groups_path(args.groups_file, "sqlite", args.sqlite_path))
+        if args.set:
+            try:
+                board.load(args.set, given, args.resource)
+            except Refused as exc:
+                raise UsageError(str(exc)) from exc
+        elif given or args.resource:
+            raise UsageError("--parameter and --resource need --runbook or --set")
+    try:
+        serve(board, args.port, not args.no_browser, out.line)
+    except (OSError, OverflowError) as exc:  # the port is taken
+        raise UsageError(f"the panel could not start: {exc}") from exc
+    return _Result(0, {"command": "ui", "outcome": "closed"})
+
+
+def _open_book(
+    args: argparse.Namespace, svc: Services, book: Book, *,
+    run_id: str | None = None, in_set: bool = False,
+) -> Driver:
+    """Get one runbook ready for the panel."""
+    from .panel import Driver, Field, SetError
+    from .panel.driver import Commands
+
+    try:
+        runbook = load_runbook(book.runbook)
+    except UsageError as exc:
+        if not in_set:
+            raise
+        raise SetError(f"{book.name} didn't load: {exc}") from exc
+    if runbook.declares_parameters:
+        if problem := unknown_parameters(book, [d.name for d in runbook.parameters]):
+            raise SetError(f"{book.name}: {problem}") if in_set else UsageError(problem)
+        fields = [Field(d.name, d.description, bool(d.required), d.default,
+                        book.parameters.get(d.name, d.default or ""), d.choices,
+                        remember=bool(d.choices) and d.name not in book.parameters)
+                  for d in runbook.parameters]
+    else:
+        fields = [Field(name, value=book.parameters.get(name, ""))
+                  for name in {**book.parameters, **book.browse}]
+    if run_id:
+        _require_run(svc, runbook, run_id)
+    log_folder = book.log_folder or args.log_folder
+    if in_set and log_folder is not None and not log_folder.is_dir():
+        raise SetError(f"{book.name}: there is no folder {log_folder} for its logs.")
 
     def read_status(run_id: str) -> dict[str, Any] | None:
         if svc.runs.get(runbook.runbook_id, run_id) is None:
@@ -1439,7 +1598,7 @@ def cmd_ui(
     # one started by hand use the same store.
     database = os.path.abspath(args.sqlite_path)
     settings = {
-        "--runbook": args.runbook, "--store": "sqlite", "--sqlite-path": database,
+        "--runbook": book.runbook, "--store": "sqlite", "--sqlite-path": database,
         "--table-name": args.table_name, "--approvals-table": args.approvals_table,
         "--audit-store": args.audit_store, "--audit-table": args.audit_table,
         "--audit-file": args.audit_file, "--lease-ttl": str(args.lease_ttl),
@@ -1459,37 +1618,346 @@ def cmd_ui(
         line = ["astromech", command, f"--run-id={run_id}", *parts, *extra]
         return subprocess.list2cmdline(line) if os.name == "nt" else shlex.join(line)
 
-    user = getpass.getuser()
-    driver = Driver(
+    return Driver(
         runbook_id=runbook.runbook_id, version=runbook.version.fingerprint,
         stages=_stage_rows(runbook, None, None), fields=fields,
-        lists_inputs=runbook.declares_inputs, resource=args.resource or "", user=user,
-        folder=Path(database).parent / "panel",
+        lists_parameters=runbook.declares_parameters, resource=book.resource,
+        user=getpass.getuser(), folder=Path(database).parent / "panel",
         commands=Commands(
             program=[sys.executable, "-m", "astromech"],
             flags=[*(f"{flag}={value}" for flag, value in settings.items()),
                    "--log-format=plain"],
             environ=environ, shown=shown),
-        read_status=read_status, run_id=args.run_id, log_folder=args.log_folder,
+        read_status=read_status, run_id=run_id, log_folder=log_folder,
+        read_trail=lambda run_id: (
+            svc.audit_reader.read_run(runbook.runbook_id, run_id) if svc.audit_reader else []),
+        recent_runs=lambda most: svc.recent_runs(runbook.runbook_id, most),
     )
-    try:
-        serve(driver, args.port, not args.no_browser, out.line)
-    except (OSError, OverflowError) as exc:  # the port is taken
-        raise UsageError(f"the panel could not start: {exc}") from exc
-    return _Result(0, {"command": "ui", "runbook_id": runbook.runbook_id,
-                       "outcome": "closed"})
 
 
 _COMMANDS = {
     "plan": cmd_plan,
     "run": cmd_run,
     "status": cmd_status,
+    "pause": cmd_pause,
     "approve": cmd_approve,
     "reopen": cmd_reopen,
     "repin": cmd_repin,
     "audit": cmd_audit,
-    "ui": cmd_ui,
 }
+
+
+# --------------------------------------------------------------------------- #
+# The same commands, on a runbook set (--set)
+# --------------------------------------------------------------------------- #
+
+# The settings a command we tell someone to type needs, to find the same runs.
+_STORE_FLAGS = (
+    "--store", "--sqlite-path", "--table-endpoint", "--table-name", "--approvals-table",
+    "--credential", "--client-id", "--audit-store", "--audit-table", "--audit-file",
+    "--audit-container", "--blob-endpoint",
+)
+
+
+def _command_line(
+    args: argparse.Namespace, environ: Mapping[str, str], command: str, name: str,
+    *extra: str,
+) -> str:
+    """What a person would type to act on this trip's run of `name`."""
+    usual = vars(build_parser(environ).parse_args(["status"]))
+    parts = ["astromech", command, f"--set={args.set}", f"--name={name}",
+             f"--run-id={args.run_id}"]
+    for flag in _STORE_FLAGS:
+        key = flag[2:].replace("-", "_")
+        value = getattr(args, key)
+        if key == "audit_store" and args.store == "sqlite" and value == "table":
+            continue
+        if value and str(value) != str(usual[key]):
+            parts.append(f"{flag}={value}")
+    if args.audit_allow_mutable and not usual["audit_allow_mutable"]:
+        parts.append("--audit-allow-mutable")
+    if args.table_connection_string != usual["table_connection_string"]:
+        # It holds a key, so it isn't printed.
+        parts.append("--table-connection-string=<the same as before>")
+    parts += extra
+    return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
+
+
+def _rewrite_hints(
+    args: argparse.Namespace, environ: Mapping[str, str], out: Output, name: str,
+    run_id: str,
+) -> None:
+    # With the " --by " after it, so 42-Apply can't match inside 42-Apply-2.
+    out.rewrites[f"astromech repin --run-id {run_id} --by "] = (
+        _command_line(args, environ, "repin", name) + " --by ")
+
+
+def _where(trip: trips.Trip, step: trips.Step) -> dict[str, str]:
+    return {"run_id": trip.id, "runbook": step.book.name,
+            "runbook_run_id": trip.run_id(step) if trip.id else ""}
+
+
+def _trip_at(
+    steps: Sequence[trips.Step], records: Mapping[str, RunRecord]
+) -> trips.Step:
+    """The first runbook that hasn't finished, or else the last."""
+    for step in steps:
+        record = records.get(step.book.name)
+        if record is None or record.state is not RunState.SUCCEEDED:
+            return step
+    return steps[-1]
+
+
+def _records_at(
+    args: argparse.Namespace, trip: trips.Trip, chosen: Sequence[trips.Step], runs: RunLog,
+) -> dict[str, RunRecord]:
+    """The trip's runs, by runbook name. It notes which of `chosen` the trip is
+    at, so a refusal from here on can say so."""
+    records = {}
+    for step in trip.steps:
+        args.at = step.book.name  # the one to name if its run is refused
+        record = trip.find(runs, step)
+        if record is not None:
+            records[step.book.name] = record
+    args.at = _trip_at(chosen, records).book.name
+    return records
+
+
+def _trip_groups(
+    args: argparse.Namespace, trip: trips.Trip, starting: bool
+) -> list[Any]:
+    """Only read if some runbook has to be filled in, or --group needs checking."""
+    if not starting and not args.group:
+        return []
+    path = groups_path(args.groups_file, args.store, args.sqlite_path)
+    return trips.groups_for(trip.set, path, args.group)
+
+
+def _trip_run(
+    args: argparse.Namespace, trip: trips.Trip, services: Callable[[], Services],
+    out: Output, environ: Mapping[str, str],
+) -> _Result:
+    whole = not args.name
+    chosen = list(trip.steps) if whole else [trip.step(args.name)]
+    svc = services()
+    records = _records_at(args, trip, chosen, svc.runs)
+    typed = _parse_parameters(args, strict=True)
+    trips.check_typed(trip, chosen, records, typed, args.resource)
+    starting = any(step.book.name not in records for step in chosen)
+    environment = trips.pick_environment(trip, records, args.environment, starting=starting)
+    groups = _trip_groups(args, trip, starting)
+
+    runner: Runner | None = None
+    stopped: str | None = None  # why it stops although the runbook finished
+    for step in chosen:
+        book, runbook, run_id = step.book, step.runbook, trip.run_id(step)
+        args.at = book.name
+        record = trip.find(svc.runs, step)
+        if record is not None and record.state is RunState.SUCCEEDED:
+            out.line(f"{book.name}: run {run_id} is done.")
+            result = RunResult(RunOutcome.SUCCEEDED, record)
+            continue
+        if record is None:
+            parameters, resource = trips.start_values(
+                step, typed, args.resource,
+                trips.filler(trip, step, environment, groups, svc.runs, svc.audit_reader),
+                whole=whole)
+        else:  # it keeps what it began with
+            parameters, resource = dict(record.parameters), record.resource_id
+        try:  # before anything is created or written
+            check_parameters(runbook, run_id, parameters,
+                             runs=svc.runs, approvals=svc.approvals)
+        except ParameterError as exc:
+            hint = ""
+            if record is None:
+                hint = (" Give it with --parameter NAME=value."
+                        + (trips.only_this(step) if whole else ""))
+            raise UsageError(f"{book.name}: {exc}.{hint}") from exc
+        if runner is None:
+            svc.ensure_storage()
+            _check_runner_cannot_approve(args, svc, out)
+            _warn_if_audit_editable(args, out)
+            runner = Runner(
+                lock=svc.lock, ledger=svc.ledger, runs=svc.runs, approvals=svc.approvals,
+                audit=svc.audit, audit_reader=svc.audit_reader,
+                clock=svc.clock, workload_identity=svc.workload_identity,
+                lease_ttl=timedelta(seconds=args.lease_ttl),
+                progress=out.stage_event,
+            )
+        _rewrite_hints(args, environ, out, book.name, run_id)
+        out.line(f"{book.name}: run {run_id}")
+        try:
+            result = runner.run(
+                runbook, run_id=run_id, resource_id=resource, started_by=args.started_by,
+                parameters=parameters, trip=trip.id, environment=environment,
+            )
+        except (ParameterError, RunMismatchError) as exc:
+            raise UsageError(str(exc)) from exc
+        out.group(f"Run {run_id} of {runbook.runbook_id}: {result.outcome.value}")
+        _print_stages(out, _stage_rows(runbook, result.run, svc))
+        out.end_group()
+        _report_outcome(
+            out, result.outcome, result.stage, result.message, run_id,
+            approve=_command_line(args, environ, "approve", book.name,
+                                  f"--stage={result.stage}"))
+        if result.outcome is not RunOutcome.SUCCEEDED:
+            break
+        # It finished just now: an address its last stage left is for a person.
+        if whole and book.link and step is not trip.steps[-1] and svc.audit_reader:
+            address, for_a_person = web_address(
+                svc.audit_reader.read_run(runbook.runbook_id, run_id),
+                list(runbook.definition)[-1].value)
+            if for_a_person:
+                stopped = (f"{book.name} left {book.link}: {address}. Once you have dealt "
+                           "with it, give the same command again to carry on.")
+                out.issue("warning", stopped)
+                break
+
+    outcome = RunOutcome.PAUSED if stopped else result.outcome
+    code = outcome.exit_code
+    if outcome is RunOutcome.WAITING_FOR_APPROVAL and args.wait_ok:
+        code = 0
+    payload: dict[str, Any] = {
+        "command": "run",
+        "runbook_id": runbook.runbook_id,
+        **_where(trip, step),
+        "environment": environment,
+        "resource_id": result.run.resource_id if result.run else None,
+        "outcome": outcome.value,
+        "stage": result.stage,
+        "message": stopped or result.message,
+        "run": _run_row(result.run, svc) if result.run else None,
+        "stages": _stage_rows(runbook, result.run, svc),
+    }
+    if result.run is not None:
+        payload["runbook_version"] = _pin(svc, result.run, runbook).payload
+    return _Result(code, payload)
+
+
+def _trip_plan(
+    args: argparse.Namespace, trip: trips.Trip, services: Callable[[], Services],
+    out: Output,
+) -> _Result:
+    """List what a run of the set would use. Starts and writes nothing."""
+    chosen = [trip.step(args.name)] if args.name else list(trip.steps)
+    svc: Services | None = None
+    records: dict[str, RunRecord] = {}
+    if trip.id:
+        try:
+            svc = services()
+        except UsageError:  # no store named, so there is no trip to look at
+            pass
+        else:
+            records = _records_at(args, trip, chosen, svc.runs)
+    args.at = _trip_at(chosen, records).book.name
+    starting = any(step.book.name not in records for step in chosen)
+    environment = trips.pick_environment(trip, records, args.environment, starting=starting)
+    groups = _trip_groups(args, trip, starting)
+    listed = []
+    for step in chosen:
+        name, runbook = step.book.name, step.runbook
+        stages = _stage_rows(runbook, None, None)
+        values = trips.plan_values(
+            trip, step, records.get(name),
+            trips.filler(trip, step, environment, groups,
+                         svc.runs if svc else None, svc.audit_reader if svc else None))
+        out.line(f"{name} (runbook {runbook.runbook_id}):")
+        _print_stages(out, stages)
+        out.line("  Values:")
+        for one in values:
+            if one["missing"]:
+                out.line(f"    {one['name']}: missing. {one['missing']}")
+            else:
+                out.line(f"    {one['name']} = \"{one['value']}\" ({', '.join(one['from'])})")
+        listed.append({"runbook": name, "runbook_id": runbook.runbook_id,
+                       "stages": stages, "values": values})
+    at = _trip_at(chosen, records)
+    return _Result(0, {
+        "command": "plan", "outcome": "plan", "runbook_id": at.runbook.runbook_id,
+        **_where(trip, at), "environment": environment, "runbooks": listed,
+    })
+
+
+def _trip_status(
+    args: argparse.Namespace, trip: trips.Trip, services: Callable[[], Services],
+    out: Output, environ: Mapping[str, str],
+) -> _Result:
+    """Every runbook of the trip. The exit code is that of the one it is at."""
+    svc = services()
+    records = _records_at(args, trip, trip.steps, svc.runs)
+    if not records:
+        raise UsageError(f"trip {trip.id} has no runs")
+    at = _trip_at(trip.steps, records)
+    found: _Result | None = None
+    rows = []
+    for step in trip.steps:
+        name, run_id = step.book.name, trip.run_id(step)
+        outcome = "not-started"
+        if name in records:
+            _rewrite_hints(args, environ, out, name, run_id)
+            asked = argparse.Namespace(**{**vars(args), "run_id": run_id})
+            out.line(f"{name}:")
+            one = cmd_status(asked, step.runbook, services, out)
+            outcome = one.payload["outcome"]
+            if step is at:
+                found = one
+        else:
+            out.line(f"{name}: run {run_id} not started")
+        rows.append({"runbook": name, "runbook_run_id": run_id, "outcome": outcome})
+    if found is None:
+        found = _Result(RunOutcome.PAUSED.exit_code, {
+            "command": "status", "runbook_id": at.runbook.runbook_id,
+            "outcome": RunOutcome.PAUSED.value, "stage": None,
+            "message": f"{at.book.name} hasn't started; give the run command again to "
+                       "carry on",
+        })
+    found.payload.update(_where(trip, at), runbooks=rows)
+    return found
+
+
+def _load_in_set(book: Any) -> Runbook:
+    try:
+        return load_runbook(book.runbook)
+    except UsageError as exc:
+        raise UsageError(f"{book.name} didn't load: {exc}") from exc
+
+
+def _set_command(
+    args: argparse.Namespace, services: Callable[[], Services], out: Output,
+    environ: Mapping[str, str],
+) -> _Result:
+    if args.runbook:
+        raise UsageError("give --runbook or --set, not both")
+    if args.command != "plan" and not args.run_id:
+        raise UsageError("say which run: --run-id (defaults to BUILD_BUILDID in a pipeline)")
+    trip = trips.open_trip(args.set, args.run_id or "", _load_in_set)
+    if args.command == "plan":
+        return _trip_plan(args, trip, services, out)
+    if args.command == "run":
+        return _trip_run(args, trip, services, out, environ)
+    if not args.name:
+        if args.command == "status":
+            return _trip_status(args, trip, services, out, environ)
+        names = ", ".join(step.book.name for step in trip.steps)
+        raise UsageError(f"say which runbook of the set: --name, one of {names}")
+    step = trip.step(args.name)
+    args.at = step.book.name
+    trip.find(services().runs, step)  # refuses another trip's run
+    run_id = trip.run_id(step)
+    _rewrite_hints(args, environ, out, step.book.name, run_id)
+    asked = argparse.Namespace(**{**vars(args), "run_id": run_id})
+    result = _COMMANDS[args.command](asked, step.runbook, services, out)
+    result.payload.update(_where(trip, step))
+    return result
+
+
+def _set_fields(args: argparse.Namespace) -> dict[str, str]:
+    """Which runbook of the set a command that failed was at."""
+    if args.command not in _COMMANDS or not args.set:
+        return {}
+    name = getattr(args, "at", None) or args.name or ""
+    return {"runbook": name,
+            "runbook_run_id": f"{args.run_id}-{name}" if name and args.run_id else ""}
 
 
 # --------------------------------------------------------------------------- #
@@ -1513,19 +1981,49 @@ _AUDIT_STORES = ("table", "blob", "file")
 
 def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     env = environ.get
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--runbook", default=env("ASTROMECH_RUNBOOK", ""),
+    # What every command that keeps or reads something takes, `groups` included.
+    basic = argparse.ArgumentParser(add_help=False)
+    basic.add_argument("--store", choices=_STORES,
+                       default=env("ASTROMECH_STORE", _STORE_DEFAULT),
+                       help="keep state in Azure Tables (default) or in a local "
+                            "SQLite file [ASTROMECH_STORE]")
+    basic.add_argument("--sqlite-path",
+                       default=env("ASTROMECH_SQLITE_PATH", ".astromech/state.db"),
+                       help="the SQLite file, with --store sqlite "
+                            "[ASTROMECH_SQLITE_PATH]")
+    basic.add_argument("--result-file", default=env("ASTROMECH_RESULT_FILE"),
+                       help="write the result as JSON here [ASTROMECH_RESULT_FILE]")
+    basic.add_argument("--json", action="store_true",
+                       help="print only the JSON result")
+    basic.add_argument("--log-format", choices=("auto", "plain", "azure-devops"),
+                       default=env("ASTROMECH_LOG_FORMAT", "auto"),
+                       help="azure-devops adds logging commands; auto turns them on "
+                            "when TF_BUILD=True")
+    basic.add_argument("-v", "--verbose", action="store_true")
+
+    groups_file = argparse.ArgumentParser(add_help=False)
+    groups_file.add_argument(
+        "--groups-file", default=env("ASTROMECH_GROUPS_FILE"),
+        help="the variable groups' file (default: variable-groups.json beside the "
+             "SQLite file) [ASTROMECH_GROUPS_FILE]")
+
+    of_set = argparse.ArgumentParser(add_help=False)
+    of_set.add_argument("--set", type=Path, metavar="FILE",
+                        help="act on a runbook set (JSON) instead of one --runbook")
+    of_set.add_argument("--name", metavar="RUNBOOK",
+                        help="one runbook of the --set, by its name there")
+
+    filling = argparse.ArgumentParser(add_help=False, parents=[groups_file])
+    filling.add_argument("--environment", metavar="NAME", help="the --set's environment")
+    filling.add_argument("--group", action="append", metavar="NAME[=RUNBOOK]",
+                         help="use this variable group for the whole --set, or for one "
+                              "runbook, instead of the set's own groups; repeat for more")
+
+    common = argparse.ArgumentParser(add_help=False, parents=[basic])
+    common.add_argument("--runbook",default=env("ASTROMECH_RUNBOOK", ""),
                         help="package.module:name of the Runbook [ASTROMECH_RUNBOOK]")
     common.add_argument("--run-id", default=env("ASTROMECH_RUN_ID") or env("BUILD_BUILDID"),
                         help="the run to act on [ASTROMECH_RUN_ID, then BUILD_BUILDID]")
-    common.add_argument("--store", choices=_STORES,
-                        default=env("ASTROMECH_STORE", _STORE_DEFAULT),
-                        help="keep state in Azure Tables (default) or in a local "
-                             "SQLite file [ASTROMECH_STORE]")
-    common.add_argument("--sqlite-path",
-                        default=env("ASTROMECH_SQLITE_PATH", ".astromech/state.db"),
-                        help="the SQLite file, with --store sqlite "
-                             "[ASTROMECH_SQLITE_PATH]")
     common.add_argument("--table-endpoint", default=env("ASTROMECH_TABLE_ENDPOINT"),
                         help="https://<account>.table.core.windows.net [ASTROMECH_TABLE_ENDPOINT]")
     common.add_argument("--table-name", default=env("ASTROMECH_TABLE_NAME", "astromech"),
@@ -1578,15 +2076,6 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     common.add_argument("--lease-ttl", type=int,
                         default=int(env("ASTROMECH_LEASE_TTL", "300")),
                         help="lease length in seconds [ASTROMECH_LEASE_TTL]")
-    common.add_argument("--result-file", default=env("ASTROMECH_RESULT_FILE"),
-                        help="write the result as JSON here [ASTROMECH_RESULT_FILE]")
-    common.add_argument("--json", action="store_true",
-                        help="print only the JSON result")
-    common.add_argument("--log-format", choices=("auto", "plain", "azure-devops"),
-                        default=env("ASTROMECH_LOG_FORMAT", "auto"),
-                        help="azure-devops adds logging commands; auto turns them on "
-                             "when TF_BUILD=True")
-    common.add_argument("-v", "--verbose", action="store_true")
 
     parser = argparse.ArgumentParser(
         prog="astromech",
@@ -1597,16 +2086,20 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("plan", parents=[common],
+    models = ("which AI does the work, such as ClaudeCode or Codex, for a runbook with a "
+              "parameter called models; the same as --parameter models=NAME")
+    sub.add_parser("plan", parents=[common, of_set, filling],
                    help="list the stages; with --run-id, where that run is")
 
-    run = sub.add_parser("run", parents=[common], help="run or resume a run")
+    run = sub.add_parser("run", parents=[common, of_set, filling],
+                         help="run or resume a run")
     run.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
                      help="what the run acts on (one lease per resource) "
                           "[ASTROMECH_RESOURCE]")
-    run.add_argument("--input", action="append", metavar="KEY=VALUE",
-                     help="a run input; repeat for more")
-    run.add_argument("--inputs-file", help="JSON object of string inputs")
+    run.add_argument("--parameter", action="append", metavar="KEY=VALUE",
+                     help="a run parameter; repeat for more")
+    run.add_argument("--models", metavar="NAME", help=models)
+    run.add_argument("--parameters-file", help="JSON object of string parameters")
     run.add_argument("--started-by",
                      default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
                      or env("USER") or "astromech-cli",
@@ -1620,9 +2113,16 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                      help="exit 0 (not 2) when the run stops at a gate; the "
                           "'outcome' output still says waiting-for-approval")
 
-    sub.add_parser("status", parents=[common], help="report a run's state")
+    sub.add_parser("status", parents=[common, of_set], help="report a run's state")
 
-    approve = sub.add_parser("approve", parents=[common],
+    pause = sub.add_parser("pause", parents=[common, of_set],
+                           help="ask a run that is going to stop before its next stage")
+    pause.add_argument("--by", default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
+                       or env("USER"), help="who is asking [BUILD_REQUESTEDFOR]")
+    pause.add_argument("--cancel", action="store_true",
+                       help="take it back, if the run hasn't paused yet")
+
+    approve = sub.add_parser("approve", parents=[common, of_set],
                              help="record who approved a gated stage of a run")
     approve.add_argument("--stage", required=True)
     approve.add_argument("--by", dest="approved_by",
@@ -1636,16 +2136,16 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                          help="refuse if the only approver is who started the run "
                               "(four eyes) [ASTROMECH_REQUIRE_DISTINCT_APPROVER]")
 
-    repin =sub.add_parser("repin", parents=[common],
+    repin =sub.add_parser("repin", parents=[common, of_set],
                            help="accept that the runbook changed since a run began")
     repin.add_argument("--by", dest="approved_by",
                        help="who accepts the change (required)")
     repin.add_argument("--reason", help="why (required; it goes in the audit trail)")
 
-    sub.add_parser("audit", parents=[common],
+    sub.add_parser("audit", parents=[common, of_set],
                    help="print a run's audit trail and check its hash chain")
 
-    reopen = sub.add_parser("reopen", parents=[common],
+    reopen = sub.add_parser("reopen", parents=[common, of_set],
                             help="put a stuck or failed stage back to not started")
     reopen.add_argument("--stage", required=True)
     reopen.add_argument("--reason", required=True)
@@ -1654,15 +2154,25 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     reopen.add_argument("--confirm-irreversible", action="store_true",
                         help="required to reopen an irreversible stage")
 
-    ui = sub.add_parser("ui", parents=[common],
-                        help="run one runbook from a page in the browser (this "
-                             "computer only, --store sqlite)")
+    groupcommands.add_parser(sub, argparse.ArgumentParser(
+        add_help=False, parents=[basic, groups_file]))
+
+    ui = sub.add_parser("ui", parents=[common, groups_file],
+                        help="run a runbook, or a set of them, from a page in the "
+                             "browser (this computer only, --store sqlite)")
+    ui.add_argument("--set", type=Path, metavar="FILE",
+                    help="open a runbook set (JSON) instead of one --runbook")
+    ui.add_argument("--sets", type=Path, metavar="FOLDER",
+                    default=Path(env("ASTROMECH_SETS", "")) if env("ASTROMECH_SETS") else None,
+                    help="where the page looks for sets to pick from (default: the "
+                         "folder --set is in, or \"sets\") [ASTROMECH_SETS]")
     ui.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
                     help="what the run acts on; you can change it on the page "
                          "[ASTROMECH_RESOURCE]")
-    ui.add_argument("--input", action="append", metavar="KEY=VALUE",
+    ui.add_argument("--parameter", action="append", metavar="KEY=VALUE",
                     help="fill in a box; repeat for more. Nothing starts by itself")
-    ui.add_argument("--inputs-file", help="JSON object of string inputs to fill in")
+    ui.add_argument("--models", metavar="NAME", help=models)
+    ui.add_argument("--parameters-file", help="JSON object of string parameters to fill in")
     ui.add_argument("--log-folder", type=Path, metavar="FOLDER",
                     help="where the runbook writes a log of its own, named "
                          "<run id>.log, to show who said what")
@@ -1698,6 +2208,10 @@ def cmd_scomp(args: argparse.Namespace, stream: IO[str]) -> int:
     return 0
 
 
+# Options that have a new name. The old one is refused, saying what to use.
+_RENAMED = {"--input": "--parameter", "--inputs-file": "--parameters-file"}
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1710,14 +2224,17 @@ def main(
     stream = sys.stdout if stdout is None else stdout
     parser = build_parser(environ)
     try:
+        for word in sys.argv[1:] if argv is None else argv:
+            if new := _RENAMED.get(word.partition("=")[0]):
+                parser.error(f"{word.partition('=')[0]} is now {new}")
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed why
         return 0 if exc.code == 0 else EXIT_USAGE
     if args.command == "scomp":
         return cmd_scomp(args, stream)
-    if args.command == "ui" and args.store is _STORE_DEFAULT:
+    if args.command in ("ui", "groups") and args.store is _STORE_DEFAULT:
         args.store = "sqlite"
-    if args.store == "sqlite" and args.audit_store is _AUDIT_STORE_DEFAULT:
+    if args.store == "sqlite" and getattr(args, "audit_store", None) is _AUDIT_STORE_DEFAULT:
         args.audit_store = "table"
 
     if args.log_format == "auto":
@@ -1743,13 +2260,24 @@ def main(
         return cache[0]
 
     try:
-        runbook = load_runbook(args.runbook)
-        result = _COMMANDS[args.command](args, runbook, services, out)
-    except UsageError as exc:
+        if args.command == "ui":  # it can open without a runbook
+            result = cmd_ui(args, services, out)
+        elif args.command == "groups":
+            path = groups_path(args.groups_file, args.store, args.sqlite_path)
+            result = _Result(0, groupcommands.run(args, path, out.line))
+        elif args.set:
+            result = _set_command(args, services, out, environ)
+        else:
+            for option in ("name", "environment", "group"):
+                if getattr(args, option, None):
+                    raise UsageError(f"--{option} needs --set")
+            runbook = load_runbook(args.runbook)
+            result = _COMMANDS[args.command](args, runbook, services, out)
+    except (UsageError, SetError, GroupError) as exc:
         out.issue("error", str(exc))
         return _finish(out, args, _Result(EXIT_USAGE, {
             "command": args.command, "outcome": "bad-request", "message": str(exc),
-            "run_id": args.run_id,
+            "run_id": getattr(args, "run_id", None), **_set_fields(args),
         }))
     except Exception as exc:  # anything unexpected (sign-in, network, a bug)
         # Never a bare traceback with exit 1, which a pipeline would read as
@@ -1760,7 +2288,7 @@ def main(
         out.issue("error", message)
         return _finish(out, args, _Result(3, {
             "command": args.command, "outcome": RunOutcome.INDETERMINATE.value,
-            "message": message, "run_id": args.run_id,
+            "message": message, "run_id": getattr(args, "run_id", None), **_set_fields(args),
         }))
     return _finish(out, args, result)
 

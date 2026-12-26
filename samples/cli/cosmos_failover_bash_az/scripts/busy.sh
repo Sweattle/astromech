@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Say whether the account is in the middle of a change: prints busy or idle.
-# Used as the failover stage's busy check. Inputs: group, account.
+# Used as the failover stage's busy check. Parameters: group, account.
 #
 # Why it exists: `az cosmosdb failover-priority-change` can run for a long
 # time. If the worker dies while az is waiting, the next run finds the failover
@@ -11,11 +11,11 @@
 #
 # This only reads. The last line it prints must be exactly busy or idle.
 set -euo pipefail
-: "${ASTROMECH_INPUT_GROUP:?set the run input group=<resource group name>}"
-: "${ASTROMECH_INPUT_ACCOUNT:?set the run input account=<Cosmos DB account name>}"
+: "${ASTROMECH_PARAMETER_GROUP:?set the run parameter group=<resource group name>}"
+: "${ASTROMECH_PARAMETER_ACCOUNT:?set the run parameter account=<Cosmos DB account name>}"
 # Read-only: ask Azure for the account's state.
-state=$(az cosmosdb show --resource-group "$ASTROMECH_INPUT_GROUP" \
-    --name "$ASTROMECH_INPUT_ACCOUNT" --query "provisioningState" --output tsv)
+state=$(az cosmosdb show --resource-group "$ASTROMECH_PARAMETER_GROUP" \
+    --name "$ASTROMECH_PARAMETER_ACCOUNT" --query "provisioningState" --output tsv)
 # Drop Windows' \r, if any.
 state="${state//$'\r'/}"
 # Show the state in the log, then give the answer on the last line.

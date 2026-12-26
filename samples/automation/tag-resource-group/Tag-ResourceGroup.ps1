@@ -69,5 +69,5 @@ $runbook = New-AstroRunbook -Name 'tag-group' -Version '1.0.0' -Stages @(
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value } -StartedBy $StartedBy `
+    -Parameters @{ value = $Value } -StartedBy $StartedBy `
     -Context $Context

@@ -105,6 +105,33 @@ def test_run_stops_at_the_gate_then_approve_and_run_finish_it() -> None:
     assert "apply (irreversible, needs approval): done, approved by alice" in text
 
 
+def test_only_a_run_that_is_going_can_be_paused() -> None:
+    env = Env()
+    pause = ("pause", "--runbook", RB, "--run-id", "7", "--by", "ann")
+    assert env.cli(*pause)[0] == EXIT_USAGE  # no such run
+    _run(env)
+    code, text = env.cli(*pause)
+    assert code == EXIT_USAGE and "nothing to pause" in text
+
+    rb = cli_runbook.deploy.runbook_id
+    env.runs.set_state(rb, "7", fencing_token=9, state=RunState.RUNNING,
+                       current_stage="prep", last_error=None)
+    FencedLock(env.lock_store, env.clock).acquire("/res/db", timedelta(minutes=5))
+    code, text = env.cli(*pause)
+    run = env.runs.get(rb, "7")
+    assert code == 0 and "will pause before its next stage" in text
+    assert run is not None and run.pause_asked_by == "ann"
+    assert env.cli(*pause, "--cancel")[0] == 0
+    run = env.runs.get(rb, "7")
+    assert run is not None and run.pause_asked_by is None
+
+    env.runs.ask_pause(rb, "7", "ann")
+    env.runs.set_state(rb, "7", fencing_token=9, state=RunState.PAUSED,
+                       current_stage="prep", last_error=None)
+    code, text = env.cli("status", "--runbook", RB, "--run-id", "7")
+    assert code == 6 and "ann asked for a pause; run it again to carry on" in text
+
+
 def test_wait_ok_exits_zero_but_still_says_waiting() -> None:
     env = Env()
     code, text = _run(env, "--wait-ok", "--log-format", "azure-devops")
@@ -137,12 +164,12 @@ def test_pipeline_variables_fill_in_run_id_and_who_started_it() -> None:
 def test_a_failed_step_reports_failed_with_its_reason(tmp_path: Path) -> None:
     env = Env()
     result_file = tmp_path / "result.json"
-    code, text = _run(env, "--input", "prep=ready")
+    code, text = _run(env, "--parameter", "prep=ready")
     assert code == 2
     env.cli("approve", "--runbook", RB, "--run-id", "7", "--stage", "apply", "--by", "a")
     from astromech.operations import ProviderTerminalFailure
     cli_runbook.ERRORS["apply"] = ProviderTerminalFailure("quota exceeded")
-    code, text = _run(env, "--input", "prep=ready", "--result-file", str(result_file))
+    code, text = _run(env, "--parameter", "prep=ready", "--result-file", str(result_file))
     assert code == 1
     assert "failed at stage apply" in text and "quota exceeded" in text
     payload = json.loads(result_file.read_text())
@@ -176,7 +203,7 @@ def test_an_unknown_outcome_reports_needs_a_look_with_its_reason() -> None:
 def test_status_of_a_run_whose_worker_died_says_needs_a_look() -> None:
     env = Env()
     env.runs.open(runbook_id="deploy", run_id="7", resource_id="/res/db",
-                  inputs={}, started_by="p")
+                  parameters={}, started_by="p")
     code, text = env.cli("status", "--runbook", RB, "--run-id", "7")
     assert code == 3 and "worker probably stopped" in text
 
@@ -240,7 +267,7 @@ def test_reopen_refuses_a_stage_that_is_not_stuck() -> None:
     (["plan"], "say which runbook"),
     (["approve", "--runbook", RB, "--run-id", "7", "--stage", "nope", "--by", "a"],
      "nope"),
-    (["run", "--runbook", RB, "--run-id", "1", "--resource", "r", "--input", "bad"],
+    (["run", "--runbook", RB, "--run-id", "1", "--resource", "r", "--parameter", "bad"],
      "key=value"),
 ])
 def test_bad_requests_exit_64_with_a_plain_reason(argv: list[str], needle: str) -> None:
@@ -251,6 +278,16 @@ def test_bad_requests_exit_64_with_a_plain_reason(argv: list[str], needle: str) 
     assert needle in text
 
 
+@pytest.mark.parametrize(("old", "new"), [
+    ("--input", "--parameter"), ("--inputs-file", "--parameters-file")])
+def test_an_option_under_its_old_name_says_the_new_one(
+    old: str, new: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    for given in ([old, "a=1"], [f"{old}=a=1"]):
+        assert _run(Env(), *given)[0] == EXIT_USAGE
+        assert f"{old} is now {new}" in capsys.readouterr().err
+
+
 def test_approving_an_ungated_stage_is_a_bad_request() -> None:
     env = Env()
     _run(env)
@@ -259,20 +296,20 @@ def test_approving_an_ungated_stage_is_a_bad_request() -> None:
     assert code == EXIT_USAGE and "not gated" in text
 
 
-def test_reusing_a_run_id_with_other_inputs_is_a_bad_request() -> None:
+def test_reusing_a_run_id_with_other_parameters_is_a_bad_request() -> None:
     env = Env()
-    _run(env, "--input", "prep=a")
-    code, text = _run(env, "--input", "prep=b")
-    assert code == EXIT_USAGE and "different inputs" in text
+    _run(env, "--parameter", "prep=a")
+    code, text = _run(env, "--parameter", "prep=b")
+    assert code == EXIT_USAGE and "different parameters" in text
 
 
-def test_inputs_file_is_read_and_flags_override_it(tmp_path: Path) -> None:
+def test_parameters_file_is_read_and_flags_override_it(tmp_path: Path) -> None:
     env = Env()
-    f = tmp_path / "inputs.json"
+    f = tmp_path / "parameters.json"
     f.write_text(json.dumps({"prep": "from-file", "other": "x"}))
-    _run(env, "--inputs-file", str(f), "--input", "prep=from-flag")
+    _run(env, "--parameters-file", str(f), "--parameter", "prep=from-flag")
     run = env.runs.get("deploy", "7")
-    assert run is not None and dict(run.inputs) == {"prep": "from-flag", "other": "x"}
+    assert run is not None and dict(run.parameters) == {"prep": "from-flag", "other": "x"}
     assert cli_runbook.STATE["prep"] == "from-flag"
 
 
@@ -671,7 +708,7 @@ def test_repin_is_insert_only_and_says_when_there_is_nothing_to_accept() -> None
 def test_repin_refuses_a_finished_run_and_a_run_with_no_pin() -> None:
     env = Env()
     env.runs.open(runbook_id="deploy", run_id="7", resource_id="/res/db",
-                  inputs={}, started_by="p")  # a run from before pins
+                  parameters={}, started_by="p")  # a run from before pins
     code, text = _repin(env, "--by", "alice", "--reason", "why")
     assert code == EXIT_USAGE and "no runbook version yet" in text
 
@@ -962,11 +999,11 @@ def test_run_with_the_default_blob_store_gives_no_audit_warning() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Declared inputs
+# Declared parameters
 # --------------------------------------------------------------------------- #
 
 _BOOK = "tests.cli_runbook:"
-_GIVEN = ("--input", "region=eu", "--input", "owner=pat")
+_GIVEN = ("--parameter", "region=eu", "--parameter", "owner=pat")
 _SAVED = {"region": "eu", "owner": "pat", "size": "small", "colour": ""}
 
 
@@ -989,16 +1026,16 @@ def _accept(env: Env, book: str) -> None:
 
 @pytest.mark.parametrize("as_json", [False, True])
 @pytest.mark.parametrize("from_file", [False, True])
-def test_a_refusal_names_every_missing_and_unknown_input_at_once(
+def test_a_refusal_names_every_missing_and_unknown_parameter_at_once(
     tmp_path: Path, as_json: bool, from_file: bool
 ) -> None:
     env = Env()
     if from_file:
-        path = tmp_path / "inputs.json"
+        path = tmp_path / "parameters.json"
         path.write_text(json.dumps({"wrong": "1"}))
-        argv = ["--inputs-file", str(path), "--input", "other=2"]
+        argv = ["--parameters-file", str(path), "--parameter", "other=2"]
     else:
-        argv = ["--input", "wrong=1", "--input", "other=2"]
+        argv = ["--parameter", "wrong=1", "--parameter", "other=2"]
     if as_json:
         argv.append("--json")
     code, text = _on(env, "declared", *argv)
@@ -1007,11 +1044,11 @@ def test_a_refusal_names_every_missing_and_unknown_input_at_once(
         payload = json.loads(text)
         assert payload["outcome"] == "bad-request"
         text = payload["message"]
-    assert "missing required input(s): region, owner" in text
-    assert "unknown input(s): wrong, other" in text
+    assert "missing required parameter(s): region, owner" in text
+    assert "unknown parameter(s): wrong, other" in text
 
 
-def test_refused_inputs_leave_nothing_behind(tmp_path: Path) -> None:
+def test_refused_parameters_leave_nothing_behind(tmp_path: Path) -> None:
     calls: list[str] = []
 
     class Watching(Env):
@@ -1043,13 +1080,13 @@ def test_defaults_are_filled_in_seen_by_stages_and_saved() -> None:
     env = Env()
     assert _on(env, "declared", *_GIVEN)[0] == 2
     run = env.runs.get("deploy", "7")
-    assert run is not None and dict(run.inputs) == _SAVED
+    assert run is not None and dict(run.parameters) == _SAVED
     assert cli_runbook.SEEN == _SAVED
 
 
 def test_an_empty_value_on_a_new_run_is_not_replaced_by_the_default() -> None:
     env = Env()
-    assert _on(env, "declared", *_GIVEN, "--input", "size=")[0] == 2
+    assert _on(env, "declared", *_GIVEN, "--parameter", "size=")[0] == 2
     assert cli_runbook.SEEN["size"] == ""
 
 
@@ -1064,7 +1101,7 @@ def test_the_same_command_carries_on_and_a_finished_run_does_nothing() -> None:
 
 
 @pytest.mark.parametrize("book", ["declared", "new_default", "no_default"])
-def test_inputs_left_off_on_a_rerun_keep_the_saved_value(book: str) -> None:
+def test_parameters_left_off_on_a_rerun_keep_the_saved_value(book: str) -> None:
     env = Env()
     assert _on(env, "declared", *_GIVEN)[0] == 2
     _approve_declared(env)
@@ -1094,15 +1131,15 @@ def test_a_different_value_on_a_rerun_is_refused(
         assert _on(env, book)[0] == 0
     before = env.runs.get("deploy", "7")
     acts = dict(cli_runbook.ACTS)
-    code, text = _on(env, book, "--input", given)
+    code, text = _on(env, book, "--parameter", given)
     assert code == EXIT_USAGE, text
-    assert f"input(s) {name} differ" in text
+    assert f"parameter(s) {name} differ" in text
     assert env.runs.get("deploy", "7") == before
     assert cli_runbook.ACTS == acts
 
 
 @pytest.mark.parametrize("finished", [False, True])
-def test_an_unknown_input_on_a_rerun_is_refused(finished: bool) -> None:
+def test_an_unknown_parameter_on_a_rerun_is_refused(finished: bool) -> None:
     env = Env()
     assert _on(env, "declared", *_GIVEN)[0] == 2
     _approve_declared(env)
@@ -1110,35 +1147,35 @@ def test_an_unknown_input_on_a_rerun_is_refused(finished: bool) -> None:
         assert _on(env, "declared")[0] == 0
     before = env.runs.get("deploy", "7")
     acts = dict(cli_runbook.ACTS)
-    code, text = _on(env, "declared", "--input", "wrong=1")
+    code, text = _on(env, "declared", "--parameter", "wrong=1")
     assert code == EXIT_USAGE, text
-    assert "unknown input(s): wrong" in text
+    assert "unknown parameter(s): wrong" in text
     assert env.runs.get("deploy", "7") == before
     assert cli_runbook.ACTS == acts
 
 
 @pytest.mark.parametrize("source", ["flags", "file", "within the file"])
-def test_two_values_for_one_input_are_refused(tmp_path: Path, source: str) -> None:
+def test_two_values_for_one_parameter_are_refused(tmp_path: Path, source: str) -> None:
     env = Env()
-    path = tmp_path / "inputs.json"
+    path = tmp_path / "parameters.json"
     if source == "flags":
-        argv = [*_GIVEN, "--input", "region=us"]
+        argv = [*_GIVEN, "--parameter", "region=us"]
     elif source == "file":
         path.write_text(json.dumps({"region": "us"}))
-        argv = ["--inputs-file", str(path), *_GIVEN]
+        argv = ["--parameters-file", str(path), *_GIVEN]
     else:
         path.write_text('{"region": "us", "region": "eu", "owner": "pat"}')
-        argv = ["--inputs-file", str(path)]
+        argv = ["--parameters-file", str(path)]
     code, text = _on(env, "declared", *argv)
     assert code == EXIT_USAGE
-    assert "input(s) region given two different values" in text
+    assert "parameter(s) region given two different values" in text
     assert env.runs.get("deploy", "7") is None
 
 
 @pytest.mark.parametrize(("book", "name"), [
     ("adds_required", "team"), ("removes_one", "owner"), ("renames_one", "owner"),
 ])
-def test_a_half_finished_run_cannot_take_on_changed_inputs(book: str, name: str) -> None:
+def test_a_half_finished_run_cannot_take_on_changed_parameters(book: str, name: str) -> None:
     env = Env()
     assert _on(env, "declared", *_GIVEN)[0] == 2
     _approve_declared(env)
@@ -1147,10 +1184,10 @@ def test_a_half_finished_run_cannot_take_on_changed_inputs(book: str, name: str)
     before = env.runs.get("deploy", "7")
     code, text = _on(env, book)
     assert code == EXIT_USAGE, text
-    assert f"input(s) {name}" in text
+    assert f"parameter(s) {name}" in text
     assert "use a new run id or put the old code back" in text
     if book == "adds_required":
-        assert _on(env, book, "--input", "team=a")[0] == EXIT_USAGE
+        assert _on(env, book, "--parameter", "team=a")[0] == EXIT_USAGE
     assert env.runs.get("deploy", "7") == before
     assert cli_runbook.ACTS == {"prep": 1}
 
@@ -1164,11 +1201,11 @@ def test_an_added_default_is_seen_by_stages_but_not_saved() -> None:
     assert code == 0, text
     assert cli_runbook.SEEN == {**_SAVED, "tier": "basic", "zone": "1"}
     run = env.runs.get("deploy", "7")
-    assert run is not None and dict(run.inputs) == _SAVED
+    assert run is not None and dict(run.parameters) == _SAVED
 
 
 @pytest.mark.parametrize("with_run", [False, True])
-def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
+def test_plan_lists_the_declared_parameters(with_run: bool) -> None:
     env = Env()
     extra: list[str] = []
     if with_run:
@@ -1178,7 +1215,7 @@ def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
     code, text = env.cli("plan", "--runbook", _BOOK + "declared", *extra)
     assert code == 0
     assert (
-        "Inputs:\n"
+        "Parameters:\n"
         "  region (required): Where to deploy.\n"
         "  owner (required): Who owns it.\n"
         '  size (required, default "small"): How big.\n'
@@ -1189,7 +1226,7 @@ def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
         assert env.factory_calls == calls == 0
 
     code, text = env.cli("plan", "--runbook", _BOOK + "declared", "--json", *extra)
-    assert json.loads(text)["inputs"] == [
+    assert json.loads(text)["parameters"] == [
         {"name": "region", "description": "Where to deploy.", "required": True,
          "default": None},
         {"name": "owner", "description": "Who owns it.", "required": True,
@@ -1203,8 +1240,36 @@ def test_plan_lists_the_declared_inputs(with_run: bool) -> None:
     ]
 
 
+def test_models_picks_one_of_the_choices() -> None:
+    env = Env()
+    code, text = _on(env, "choosing", "--models", "codex")
+    assert code == EXIT_USAGE
+    assert "models must be ClaudeCode or Codex, not 'codex'" in text
+    assert env.runs.get("deploy", "7") is None
+    code, text = _on(env, "choosing", "--models", "Codex", "--parameter", "models=ClaudeCode")
+    assert code == EXIT_USAGE, text
+    assert _on(env, "choosing", "--models", "Codex")[0] == 2
+    run = env.runs.get("deploy", "7")
+    assert run is not None and dict(run.parameters) == {"models": "Codex"}
+
+
+def test_models_is_refused_by_a_runbook_that_does_not_have_it() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN, "--models", "Codex")[0] == EXIT_USAGE
+    assert env.runs.get("deploy", "7") is None
+
+
+def test_plan_lists_the_choices() -> None:
+    env = Env()
+    text = env.cli("plan", "--runbook", _BOOK + "choosing")[1]
+    assert ('  models (optional, default "ClaudeCode"): Which AI.\n'
+            "    ClaudeCode: The first.\n    Codex: The other.\n") in text
+    text = env.cli("plan", "--runbook", _BOOK + "choosing", "--json")[1]
+    assert json.loads(text)["parameters"][0]["choices"] == ["ClaudeCode", "Codex"]
+
+
 @pytest.mark.parametrize("with_run", [False, True])
-def test_plan_says_none_when_a_runbook_declares_no_inputs(with_run: bool) -> None:
+def test_plan_says_none_when_a_runbook_declares_no_parameters(with_run: bool) -> None:
     env = Env()
     extra: list[str] = []
     if with_run:
@@ -1212,12 +1277,12 @@ def test_plan_says_none_when_a_runbook_declares_no_inputs(with_run: bool) -> Non
         extra = ["--run-id", "7"]
     code, text = env.cli("plan", "--runbook", _BOOK + "declares_none", *extra)
     assert code == 0
-    assert "\nInputs: none\n" in text
+    assert "\nParameters: none\n" in text
     code, text = env.cli("plan", "--runbook", _BOOK + "declares_none", "--json", *extra)
-    assert json.loads(text)["inputs"] == []
+    assert json.loads(text)["parameters"] == []
 
 
-def test_plan_of_a_runbook_without_inputs_is_unchanged() -> None:
+def test_plan_of_a_runbook_without_parameters_is_unchanged() -> None:
     env = Env()
     version = cli_runbook.deploy.version
     code, text = env.cli("plan", "--runbook", RB)
@@ -1243,7 +1308,7 @@ def test_plan_of_a_runbook_without_inputs_is_unchanged() -> None:
     }, indent=2, sort_keys=True) + "\n"
 
 
-def test_plan_of_a_run_without_inputs_is_unchanged() -> None:
+def test_plan_of_a_run_without_parameters_is_unchanged() -> None:
     env = Env()
     version = cli_runbook.deploy.version
     _run(env)
@@ -1263,9 +1328,10 @@ def test_plan_of_a_run_without_inputs_is_unchanged() -> None:
         "run": {
             "runbook_id": "deploy", "run_id": "7", "resource_id": "/res/db",
             "started_by": "astromech-cli", "state": "waiting-for-approval",
-            "current_stage": "apply", "last_error": None, "inputs": {},
+            "current_stage": "apply", "last_error": None, "parameters": {},
             "runbook_version": version.fingerprint, "runbook_label": None,
-            "approvals": {}, "updated_at": "2026-07-21T12:00:00+00:00",
+            "approvals": {}, "pause_asked_by": None,
+            "updated_at": "2026-07-21T12:00:00+00:00",
         },
         "stages": [
             {"id": "prep", "reversibility": "reversible", "gated": False,

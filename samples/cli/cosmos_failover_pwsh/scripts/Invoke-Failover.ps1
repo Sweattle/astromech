@@ -1,7 +1,7 @@
 # Make the run's `region` the account's write region.
 # Puts `region` first in the failover priorities and keeps the other regions in
 # their current order. az waits for the failover to finish.
-# Inputs: group, account, region.
+# Parameters: group, account, region.
 #
 # Run by the `failover` stage of samples/cli/cosmos_failover_pwsh/runbook.py, only after
 # the run has been approved. Before it runs, the Runner runs Get-WriteRegion.ps1;
@@ -14,18 +14,18 @@
 # Stop on the first error.
 $ErrorActionPreference = 'Stop'
 
-# Run inputs arrive as ASTROMECH_INPUT_<NAME> environment variables.
+# Run parameters arrive as ASTROMECH_PARAMETER_<NAME> environment variables.
 foreach ($name in 'GROUP', 'ACCOUNT', 'REGION') {
-    if (-not [Environment]::GetEnvironmentVariable("ASTROMECH_INPUT_$name")) {
-        Write-Error "set the run input $($name.ToLower())=<...>"
+    if (-not [Environment]::GetEnvironmentVariable("ASTROMECH_PARAMETER_$name")) {
+        Write-Error "set the run parameter $($name.ToLower())=<...>"
     }
 }
 # "West US" and "westus" are the same region.
 function Format-Region([string] $Region) { ($Region -replace ' ', '').ToLower() }
-$target = Format-Region $env:ASTROMECH_INPUT_REGION
-$account = $env:ASTROMECH_INPUT_ACCOUNT
+$target = Format-Region $env:ASTROMECH_PARAMETER_REGION
+$account = $env:ASTROMECH_PARAMETER_ACCOUNT
 # Splatted into each az call below (@where) so the account is named once.
-$where = @('--resource-group', $env:ASTROMECH_INPUT_GROUP, '--name', $account)
+$where = @('--resource-group', $env:ASTROMECH_PARAMETER_GROUP, '--name', $account)
 
 # Read the regions now, not from the preflight: the run may have waited a long
 # time for approval, and the regions may have changed since.

@@ -67,7 +67,7 @@ from .leasekeeper import LeaseKeeper, LeaseLostError
 from .ledger import FenceError, LedgerRecord, OperationLedger
 from .locking import FencedLock, LockConflictError
 from .models import (
-    Input,
+    Parameter,
     OperationState,
     RunbookDefinition,
     Stage,
@@ -85,7 +85,7 @@ from .operations import (
     run_operation,
     saved_operation_url,
 )
-from .runs import RunLog, RunRecord, RunState
+from .runs import RunLog, RunRecord, RunState, describe_pause
 from .versioning import (
     RunbookVersion,
     Source,
@@ -121,11 +121,22 @@ class StageOutput:
 
     `exit_codes` go to the record's `native_exit_codes`, `digests` to its
     `artifact_digests`, and `text` (keep it short) is added to its `after_state`.
+    `nothing_to_do` says the stage wasn't needed this time, such as a second try
+    after the first one worked. The panel leaves its light off and says it was skipped.
+    `sent_back` says the stage did its job and turned the work down, so an earlier
+    kind of stage has to be done again. The panel says that on its light.
     """
 
     exit_codes: tuple[int, ...] = ()
     digests: tuple[str, ...] = ()
     text: str | None = None
+    nothing_to_do: bool = False
+    sent_back: bool = False
+
+
+# What such stages' audit records end with.
+NOTHING_TO_DO = "(nothing to do)"
+SENT_BACK = "(sent back)"
 
 
 def _ignore_output(output: StageOutput) -> None:
@@ -137,6 +148,11 @@ def _cannot_save(url: str) -> None:
     # a handler): there is no ledger to save to, so say so instead of silently
     # dropping the handle.
     raise RuntimeError("save_operation only works while the Runner runs the stage")
+
+
+def _nothing_recorded(stage: str) -> tuple[str, ...]:
+    # The default for a StageContext built outside the Runner: no audit trail.
+    return ()
 
 
 def _nothing_saved() -> str | None:
@@ -153,12 +169,13 @@ class StageContext:
     run_id: str
     resource_id: str
     stage: Stage
-    inputs: Mapping[str, str]
+    parameters: Mapping[str, str]
     fencing_token: int
     _guard: Callable[[], None]
     _record: Callable[[StageOutput], None] = field(default=_ignore_output, repr=False)
     _save: Callable[[str], None] = field(default=_cannot_save, repr=False)
     _saved: Callable[[], str | None] = field(default=_nothing_saved, repr=False)
+    _recorded: Callable[[str], tuple[str, ...]] = field(default=_nothing_recorded, repr=False)
 
     def ensure_lease(self) -> None:
         """Raise `LeaseLostError` if this worker no longer holds the lease.
@@ -217,6 +234,29 @@ class StageContext:
         starting a second one. The value is read fresh from the ledger.
         """
         return self._saved()
+
+    def recorded(self, stage: str) -> tuple[str, ...]:
+        """The digests an earlier stage of this run gave to `record_output`, read
+        from the audit trail. Use it to check that a file is still the one that
+        stage left. Empty if the stage hasn't completed, gave none, or there is no
+        trail to read, so treat empty as a mismatch."""
+        return self._recorded(stage)
+
+
+def _recorded_by(
+    reader: AuditReader | None, run: RunRecord,
+) -> Callable[[str], tuple[str, ...]]:
+    """What is behind ctx.recorded."""
+    def recorded(stage: str) -> tuple[str, ...]:
+        rows = reader.read_run(run.runbook_id, run.run_id) if reader is not None else []
+        for row in reversed(rows):
+            record = row.record
+            if (record.action == "stage-completed" and record.stage is not None
+                    and record.stage.value == stage):
+                return tuple(record.artifact_digests)
+        return ()
+
+    return recorded
 
 
 class StageHandler(Protocol):
@@ -304,6 +344,50 @@ def stage_busy(handler: StageHandler, ctx: StageContext) -> bool | None:
 
 
 @runtime_checkable
+class ShowsForApproval(StageHandler, Protocol):
+    """The handler of a gated stage that has something to read before a yes."""
+
+    def for_approval(self, ctx: StageContext) -> str:
+        """The text to show, such as a spec or a pull request. It only reads,
+        and it is asked again every time someone looks. If it raises, there is
+        nothing to show, and the panel doesn't take a yes."""
+        ...
+
+
+@runtime_checkable
+class AsksIfNeeded(StageHandler, Protocol):
+    """The handler of a gated stage that sometimes has nothing to approve."""
+
+    def approval_needed(self, ctx: StageContext) -> bool:
+        """False if this run doesn't need the stage. It is then passed over:
+        `act` isn't called and nobody is asked. It only reads. Anything other
+        than False, an error too, means a person is asked."""
+        ...
+
+
+def read_for_approval(
+    runbook: Runbook, run: RunRecord, stage: Stage, audit_reader: AuditReader | None = None,
+) -> str | None:
+    """What a yes to `stage` is a yes to, or None if its handler doesn't say.
+    `audit_reader` is what `ctx.recorded` reads."""
+    handler = runbook.handler(stage)
+    if not isinstance(handler, ShowsForApproval):
+        return None
+    text = handler.for_approval(StageContext(
+        runbook_id=run.runbook_id, run_id=run.run_id, resource_id=run.resource_id,
+        stage=stage, parameters=_stage_parameters(runbook, run.parameters),
+        fencing_token=run.fencing_token, _guard=_no_lease,
+        _recorded=_recorded_by(audit_reader, run)))
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"stage {stage.value!r} has nothing to show")
+    return text
+
+
+def _no_lease() -> None:
+    raise RuntimeError("what is asked before an approval only reads, so it holds no lease")
+
+
+@runtime_checkable
 class PinsSources(Protocol):
     """A handler that runs files of its own (a script), which must be pinned."""
 
@@ -319,8 +403,8 @@ class Runbook:
     `version` is an optional label of the author's own ("1.4.0", a commit id).
     `sources` names extra files, folders or modules a handler depends on (a
     script, a template) so they are pinned along with the code. See `version`.
-    `inputs` declares what a run needs (see `check_inputs`). Leaving it out
-    accepts any input; an empty list declares that there are none.
+    `parameters` declares what a run needs (see `check_parameters`). Leaving it out
+    accepts any parameter; an empty list declares that there are none.
     """
 
     def __init__(
@@ -330,13 +414,13 @@ class Runbook:
         *,
         version: str | None = None,
         sources: Sequence[Source] = (),
-        inputs: Sequence[Input] | None = None,
+        parameters: Sequence[Parameter] | None = None,
     ) -> None:
-        self._declares_inputs = inputs is not None
-        self._inputs = tuple(inputs or ())
-        names = [declared.name for declared in self._inputs]
+        self._declares_parameters = parameters is not None
+        self._parameters = tuple(parameters or ())
+        names = [declared.name for declared in self._parameters]
         if len(set(names)) != len(names):
-            raise ValueError(f"runbook {runbook_id!r} declares an input twice")
+            raise ValueError(f"runbook {runbook_id!r} declares a parameter twice")
         self._definition = RunbookDefinition(
             runbook_id, tuple(stage for stage, _ in steps)
         )
@@ -395,14 +479,14 @@ class Runbook:
         return self._definition
 
     @property
-    def inputs(self) -> tuple[Input, ...]:
-        """The declared inputs, in order."""
-        return self._inputs
+    def parameters(self) -> tuple[Parameter, ...]:
+        """The declared parameters, in order."""
+        return self._parameters
 
     @property
-    def declares_inputs(self) -> bool:
-        """True if the runbook said what its inputs are (even "none")."""
-        return self._declares_inputs
+    def declares_parameters(self) -> bool:
+        """True if the runbook said what its parameters are (even "none")."""
+        return self._declares_parameters
 
     def handler(self, stage: Stage) -> StageHandler:
         """The handler bound to `stage`."""
@@ -410,15 +494,15 @@ class Runbook:
 
 
 # --------------------------------------------------------------------------- #
-# Declared inputs
+# Declared parameters
 # --------------------------------------------------------------------------- #
 
 
-class InputError(Exception):
-    """The inputs given do not fit what the runbook declares; nothing was done."""
+class ParameterError(Exception):
+    """The parameters given do not fit what the runbook declares; nothing was done."""
 
 
-def check_inputs(
+def check_parameters(
     runbook: Runbook,
     run_id: str,
     given: Mapping[str, str],
@@ -426,69 +510,74 @@ def check_inputs(
     runs: RunLog,
     approvals: ApprovalLog,
 ) -> dict[str, str]:
-    """Return the inputs to open run `run_id` with. Only reads the stores.
+    """Return the parameters to open run `run_id` with. Only reads the stores.
 
-    A runbook that declares no inputs gets `given` back. Otherwise a new run
+    A runbook that declares no parameters gets `given` back. Otherwise a new run
     gets `given` plus the defaults of what was left off, and an existing run
-    keeps what it saved: a re-run may leave inputs off but not change them.
+    keeps what it saved: a re-run may leave parameters off but not change them.
 
     Raises:
-        InputError: Naming every input that is missing, unknown or different.
+        ParameterError: Naming every parameter that is missing, unknown or different.
     """
-    if not runbook.declares_inputs:
+    if not runbook.declares_parameters:
         return dict(given)
     run = runs.get(runbook.runbook_id, run_id)
-    names = {declared.name for declared in runbook.inputs}
+    names = {declared.name for declared in runbook.parameters}
     problems: list[str] = []
     if run is None:
-        saved = {d.name: d.default for d in runbook.inputs if d.default is not None}
+        saved = {d.name: d.default for d in runbook.parameters if d.default is not None}
         saved.update(given)
-        missing = [d.name for d in runbook.inputs if d.required and d.name not in saved]
+        missing = [d.name for d in runbook.parameters if d.required and d.name not in saved]
         unknown = [name for name in given if name not in names]
         if missing:
-            problems.append(f"missing required input(s): {', '.join(missing)}")
+            problems.append(f"missing required parameter(s): {', '.join(missing)}")
         if unknown:
-            problems.append(f"unknown input(s): {', '.join(unknown)}")
+            problems.append(f"unknown parameter(s): {', '.join(unknown)}")
+        problems += [
+            f"{d.name} must be {' or '.join(choice.value for choice in d.choices)}, "
+            f"not {saved[d.name]!r}" for d in runbook.parameters
+            if d.choices and d.name in saved
+            and saved[d.name] not in [choice.value for choice in d.choices]]
         if problems:
-            raise InputError(f"run {run_id} was not started: {'; '.join(problems)}")
+            raise ParameterError(f"run {run_id} was not started: {'; '.join(problems)}")
         return saved
 
-    saved = dict(run.inputs)
+    saved = dict(run.parameters)
     unknown = [n for n in given if n not in names and n not in saved]
     differs = [n for n, value in given.items()
                if n not in unknown and saved.get(n) != value]
     if unknown:
-        problems.append(f"unknown input(s): {', '.join(unknown)}")
+        problems.append(f"unknown parameter(s): {', '.join(unknown)}")
     if differs:
         problems.append(
-            f"input(s) {', '.join(differs)} differ from what the run began with; "
+            f"parameter(s) {', '.join(differs)} differ from what the run began with; "
             "leave them off, or use a new run id")
     # A change nobody has accepted is left to the version pin (exit 5).
     pinned, current = run.runbook_version, runbook.version.fingerprint
     unaccepted = pinned not in (None, current) and approvals.find_repin(
         run.runbook_id, run.run_id, str(pinned), current) is None
     if run.state is not RunState.SUCCEEDED and not unaccepted:
-        missing = [d.name for d in runbook.inputs
+        missing = [d.name for d in runbook.parameters
                    if d.required and d.default is None and d.name not in saved]
         removed = [n for n in saved if n not in names]
         if missing:
             problems.append(
-                f"the runbook now requires input(s) {', '.join(missing)}, which "
+                f"the runbook now requires parameter(s) {', '.join(missing)}, which "
                 "the run has no value for")
         if removed:
             problems.append(
-                f"the runbook no longer declares input(s) {', '.join(removed)}, "
+                f"the runbook no longer declares parameter(s) {', '.join(removed)}, "
                 "which the run has a value for")
         if missing or removed:
             problems.append("use a new run id or put the old code back")
     if problems:
-        raise InputError(f"run {run_id} cannot carry on: {'; '.join(problems)}")
+        raise ParameterError(f"run {run_id} cannot carry on: {'; '.join(problems)}")
     return saved
 
 
-def _stage_inputs(runbook: Runbook, saved: Mapping[str, str]) -> Mapping[str, str]:
-    """The saved inputs, plus defaults for inputs declared since the run began."""
-    added = {d.name: d.default for d in runbook.inputs
+def _stage_parameters(runbook: Runbook, saved: Mapping[str, str]) -> Mapping[str, str]:
+    """The saved parameters, plus defaults for parameters declared since the run began."""
+    added = {d.name: d.default for d in runbook.parameters
              if d.default is not None and d.name not in saved}
     return MappingProxyType({**added, **saved}) if added else saved
 
@@ -507,6 +596,7 @@ class StageEventKind(Enum):
     SKIPPED = "skipped"      # an earlier run already finished it
     WAITING = "waiting"      # it needs an approval before it can run
     FAILED = "failed"        # it failed, so the run stops here
+    PAUSED = "paused"        # someone asked for a pause, so it did not start
     STOPPED = "stopped"      # the run stopped here with its outcome unknown
 
 
@@ -594,8 +684,9 @@ class RunOutcome(Enum):
     WAITING_FOR_APPROVAL = "waiting-for-approval"
     INDETERMINATE = "indeterminate"
     BUSY = "busy"  # another worker holds the lease; nothing was done
-    # Azure is still working on a step and this run has waited as long as it
-    # may. Nothing is wrong: run the same run id again to keep waiting.
+    # Someone asked for a pause (`RunLog.ask_pause`), or Azure is still working
+    # on a step and this run has waited as long as it may. Nothing is wrong:
+    # run the same run id again to carry on.
     PAUSED = "paused"
     LEASE_LOST = "lease-lost"  # this worker lost the lease part way and stopped
     # The runbook's code is not what the run began with; nothing was done.
@@ -769,7 +860,9 @@ class Runner:
         run_id: str,
         resource_id: str,
         started_by: str,
-        inputs: Mapping[str, str] | None = None,
+        parameters: Mapping[str, str] | None = None,
+        trip: str | None = None,
+        environment: str | None = None,
     ) -> RunResult:
         """Run (or resume) `runbook` against `resource_id` until it finishes,
         fails, reaches a gate without an approval, or cannot safely continue.
@@ -789,30 +882,34 @@ class Runner:
             run_id: Names this piece of work (for example the pipeline run id).
             resource_id: What the run acts on. The lease is held per resource.
             started_by: Who or what asked for the run (recorded and audited).
-            inputs: Run parameters, fixed for the life of the run_id. If the
-                runbook declares its inputs, a re-run may leave them off.
+            parameters: Run parameters, fixed for the life of the run_id. If the
+                runbook declares its parameters, a re-run may leave them off.
+            trip: For a run started from a runbook set, the trip it is part of.
+            environment: The environment that trip began with, if the set has any.
 
         Gated stages are approved separately (`ApprovalLog.record`, or
         ``astromech approve``), by an identity that is allowed to approve.
 
         Raises:
-            RunMismatchError: If `run_id` exists with another resource or inputs.
-            InputError: If the inputs do not fit what the runbook declares.
+            RunMismatchError: If `run_id` exists with another resource or parameters.
+            ParameterError: If the parameters do not fit what the runbook declares.
         """
         definition = runbook.definition
         rb = definition.runbook_id
         version = runbook.version
-        opening = check_inputs(runbook, run_id, inputs or {},
-                               runs=self._runs, approvals=self._approvals)
+        opening = check_parameters(runbook, run_id, parameters or {},
+                                   runs=self._runs, approvals=self._approvals)
         record = self._runs.open(
             runbook_id=rb,
             run_id=run_id,
             resource_id=resource_id,
-            inputs=opening,
+            parameters=opening,
             started_by=started_by,
             runbook_version=version.fingerprint,
             runbook_label=version.label,
             runbook_sources=version.manifest(),
+            trip=trip,
+            environment=environment,
         )
         if record.state is RunState.SUCCEEDED:
             return RunResult(RunOutcome.SUCCEEDED, record)
@@ -845,6 +942,9 @@ class Runner:
                 state=RunState.RUNNING, current_stage=record.current_stage,
                 last_error=None,
             )
+            if record.pause_asked_by is not None:  # it was for the last time it ran
+                record = self._runs.ask_pause(
+                    record.runbook_id, record.run_id, None, fencing_token=token)
         except FenceError as exc:
             return RunResult(RunOutcome.LEASE_LOST, record, message=str(exc))
         try:
@@ -870,6 +970,8 @@ class Runner:
                 continue
             if stop.outcome is RunOutcome.WAITING_FOR_APPROVAL:
                 progress.tell(StageEventKind.WAITING, stage, stop.message)
+            elif stop.state is RunState.PAUSED:
+                progress.tell(StageEventKind.PAUSED, stage, stop.message)
             elif stop.outcome is RunOutcome.FAILED:
                 progress.tell(StageEventKind.FAILED, stage, stop.message)
             else:
@@ -1013,7 +1115,8 @@ class Runner:
                 f"the run ended {stop.outcome.value} but its audit record could "
                 "not be written", error))
         quiet = (RunOutcome.SUCCEEDED, RunOutcome.WAITING_FOR_APPROVAL)
-        log = _log.info if stop.outcome in quiet else _log.warning
+        log = (_log.info if stop.outcome in quiet or stop.state is RunState.PAUSED
+               else _log.warning)
         where = f" at {stage_id}" if stage_id else ""
         why = f": {stop.message}" if stop.message else ""
         log("run %s: %s%s%s", record.key, stop.outcome.value, where, why)
@@ -1056,12 +1159,18 @@ class Runner:
                          (existing.post_condition or "stage failed")
                          + _audit_note(error))
 
-        if stage.gated and approval is None:
+        unneeded = (stage.gated and approval is None
+                    and _nothing_to_approve(runbook, run, stage))
+        if stage.gated and approval is None and not unneeded:
             error = self._try_emit(run, stage, "stage-waiting-for-approval",
                                    fencing_token=token)
             return _Stop(RunOutcome.WAITING_FOR_APPROVAL,
                          RunState.WAITING_FOR_APPROVAL,
                          _audit_note(error).strip("; ") or None)
+
+        latest = self._runs.get(rb, run_id)
+        if latest is not None and latest.pause_asked_by is not None:
+            return _Stop(RunOutcome.PAUSED, RunState.PAUSED, describe_pause(latest))
 
         reported: list[StageOutput] = []
         progress.tell(StageEventKind.STARTED, stage)
@@ -1071,7 +1180,7 @@ class Runner:
                 current_stage=stage.value, last_error=None,
             )
             result = self._execute(runbook, run, stage, existing, keeper, trail,
-                                   reported)
+                                   reported, unneeded=unneeded)
         except (_LeaseLostBeforeAct, LeaseLostError, FenceError) as exc:
             return self._lease_lost(run, stage, token, exc)
         except StillRunning as exc:
@@ -1159,6 +1268,8 @@ class Runner:
         keeper: LeaseKeeper,
         trail: _Trail,
         reported: list[StageOutput],
+        *,
+        unneeded: bool,
     ) -> LedgerRecord:
         handler = runbook.handler(stage)
         token = keeper.fencing_token
@@ -1185,9 +1296,10 @@ class Runner:
         ctx = StageContext(
             runbook_id=run.runbook_id, run_id=run.run_id,
             resource_id=run.resource_id, stage=stage,
-            inputs=_stage_inputs(runbook, run.inputs),
+            parameters=_stage_parameters(runbook, run.parameters),
             fencing_token=token, _guard=keeper.ensure_held,
             _record=reported.append, _save=save, _saved=saved,
+            _recorded=_recorded_by(self._audit_reader, run),
         )
 
         def observe() -> str:
@@ -1202,6 +1314,9 @@ class Runner:
                 keeper.ensure_held()
             except LeaseLostError as exc:
                 raise _LeaseLostBeforeAct(str(exc)) from exc
+            if unneeded:  # nobody approved it, so `act` must not be called
+                reported.append(StageOutput(nothing_to_do=True))
+                return _FinishedOperation(f"{_SYNC_DONE}{stage.value}")
             try:
                 operation = handler.act(ctx)
             except ProviderTerminalFailure as exc:
@@ -1251,7 +1366,7 @@ class Runner:
         )
 
         keeper.ensure_held()
-        desired = handler.desired(ctx)
+        desired = None if unneeded else handler.desired(ctx)
         record = existing
         if record is None:
             record = self._ledger.record_intent(
@@ -1336,8 +1451,12 @@ class Runner:
             if output.text:
                 after_state = (f"{after_state}\n{output.text}" if after_state
                                else output.text)
+            if output.nothing_to_do:
+                after_state = f"{after_state or ''}\n{NOTHING_TO_DO}".strip()
+            elif output.sent_back:
+                after_state = f"{after_state or ''}\n{SENT_BACK}".strip()
         claims = json.dumps(
-            {"resource_id": run.resource_id, "inputs": dict(run.inputs),
+            {"resource_id": run.resource_id, "parameters": dict(run.parameters),
              "runbook_version": run.runbook_version,
              "astromech_version": __version__},
             sort_keys=True,
@@ -1362,6 +1481,21 @@ class Runner:
             native_exit_codes=exit_codes,
             ledger_ref=ledger_ref or (record.key if record else run.key),
         )
+
+
+def _nothing_to_approve(runbook: Runbook, run: RunRecord, stage: Stage) -> bool:
+    """Whether a gated stage's handler says that this run doesn't need it."""
+    handler = runbook.handler(stage)
+    if not isinstance(handler, AsksIfNeeded):
+        return False
+    try:
+        return handler.approval_needed(StageContext(
+            runbook_id=run.runbook_id, run_id=run.run_id, resource_id=run.resource_id,
+            stage=stage, parameters=_stage_parameters(runbook, run.parameters),
+            fencing_token=run.fencing_token, _guard=_no_lease)) is False
+    except Exception:  # it can't tell, so a person is asked
+        _log.exception("run %s stage %s: approval_needed failed", run.key, stage.value)
+        return False
 
 
 def _last(reported: Sequence[StageOutput]) -> StageOutput | None:
@@ -1449,7 +1583,7 @@ def _policy(stage: Stage) -> str:
 
 
 __all__ = [
-    "InputError",
+    "ParameterError",
     "PinsSources",
     "ProgressCallback",
     "ResumableStage",
@@ -1462,6 +1596,6 @@ __all__ = [
     "StageEventKind",
     "StageHandler",
     "StageOutput",
-    "check_inputs",
+    "check_parameters",
     "format_duration",
 ]

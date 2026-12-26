@@ -1,7 +1,7 @@
 """Run record: one durable row per run, so a caller can ask "how is run X doing?".
 
 The ledger records each stage's operation; the run record records the run as a
-whole: which runbook, which resource and inputs, who started it, the overall
+whole: which runbook, which resource and parameters, who started it, the overall
 state, the stage it is on, the last error, and the fingerprint of the runbook's
 code when the run began (see `versioning`). It is keyed ``runbook_id | run_id``. Approvals are kept apart, in `approvals.ApprovalLog`,
 so the identity that runs a runbook cannot approve its own gates.
@@ -35,7 +35,7 @@ class RunError(Exception):
 
 
 class RunMismatchError(RunError):
-    """A `run_id` was reused with a different resource or different inputs."""
+    """A `run_id` was reused with a different resource or different parameters."""
 
 
 class RunConflictError(RunError):
@@ -55,6 +55,7 @@ class RunState(Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     INDETERMINATE = "indeterminate"  # needs an operator to look before re-running
+    PAUSED = "paused"  # someone asked it to stop between two stages
 
 
 def run_key(runbook_id: str, run_id: str) -> str:
@@ -76,7 +77,7 @@ class RunRecord:
     resource_id: str
     started_by: str
     state: RunState
-    inputs: Mapping[str, str] = field(default_factory=dict)
+    parameters: Mapping[str, str] = field(default_factory=dict)
     current_stage: str | None = None
     last_error: str | None = None
     fencing_token: int = 0
@@ -89,9 +90,15 @@ class RunRecord:
     runbook_version: str | None = None
     runbook_label: str | None = None
     runbook_sources: Mapping[str, str] = field(default_factory=dict)
+    # Who asked for a pause, if anyone has since the run last began going.
+    pause_asked_by: str | None = None
+    # For a run started from a runbook set: the trip through the set it is part
+    # of, and the environment that trip began with.
+    trip: str | None = None
+    environment: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
+        object.__setattr__(self, "parameters", MappingProxyType(dict(self.parameters)))
         object.__setattr__(
             self, "runbook_sources", MappingProxyType(dict(self.runbook_sources))
         )
@@ -100,6 +107,11 @@ class RunRecord:
     def key(self) -> str:
         """The canonical run key for this record."""
         return run_key(self.runbook_id, self.run_id)
+
+
+def describe_pause(run: RunRecord) -> str:
+    """Why a paused run stopped, and what to do about it."""
+    return f"{run.pause_asked_by} asked for a pause; run it again to carry on"
 
 
 class RunStore(Protocol):
@@ -137,23 +149,25 @@ class RunLog:
         runbook_id: str,
         run_id: str,
         resource_id: str,
-        inputs: Mapping[str, str],
+        parameters: Mapping[str, str],
         started_by: str,
         runbook_version: str | None = None,
         runbook_label: str | None = None,
         runbook_sources: Mapping[str, str] | None = None,
+        trip: str | None = None,
+        environment: str | None = None,
     ) -> RunRecord:
         """Create the run record, or return the existing one for a re-run.
 
         A new run is pinned to `runbook_version`. An existing run keeps the pin
         it has: comparing it with the runbook as it is now is the Runner's job.
 
-        A re-run must target the same resource with the same inputs: a `run_id`
+        A re-run must target the same resource with the same parameters: a `run_id`
         names one piece of work, and silently reusing it for different work would
         let the ledger treat new work as already done.
 
         Raises:
-            RunMismatchError: If the run exists with a different resource or inputs.
+            RunMismatchError: If the run exists with a different resource or parameters.
         """
         now = self._clock.now()
         record = RunRecord(
@@ -162,22 +176,27 @@ class RunLog:
             resource_id=resource_id,
             started_by=started_by,
             state=RunState.RUNNING,
-            inputs=inputs,
+            parameters=parameters,
             created_at=now,
             updated_at=now,
             runbook_version=runbook_version,
             runbook_label=runbook_label,
             runbook_sources=runbook_sources or {},
+            trip=trip,
+            environment=environment,
         )
         if self._store.put_if_absent(record):
             return record
         existing = self._store.get(record.key)
         if existing is None:  # vanished between insert and read; very unlikely
             raise RunConflictError(f"run {record.key} contended")
-        if existing.resource_id != resource_id or dict(existing.inputs) != dict(inputs):
+        if trip is not None and existing.trip != trip:
+            raise RunMismatchError(
+                f"run {record.key} isn't part of trip {trip!r}; use a new run_id")
+        if existing.resource_id != resource_id or dict(existing.parameters) != dict(parameters):
             raise RunMismatchError(
                 f"run {record.key} already exists for resource "
-                f"{existing.resource_id!r} with different inputs; use a new run_id"
+                f"{existing.resource_id!r} with different parameters; use a new run_id"
             )
         return existing
 
@@ -234,6 +253,20 @@ class RunLog:
             fencing_token=fencing_token,
         )
 
+    def ask_pause(
+        self, runbook_id: str, run_id: str, asked_by: str | None,
+        *, fencing_token: int | None = None,
+    ) -> RunRecord:
+        """Ask a run to stop before its next stage, or take that back (None).
+
+        Anyone may ask, so this needs no lease: the worker looks for it between
+        stages, and a stage that is going always finishes.
+        """
+        return self._write(
+            runbook_id, run_id, lambda r: replace(r, pause_asked_by=asked_by),
+            fencing_token=fencing_token,
+        )
+
     def pin(
         self,
         runbook_id: str,
@@ -272,5 +305,6 @@ __all__ = [
     "RunStore",
     "UnknownRunError",
     "UnknownStageError",
+    "describe_pause",
     "run_key",
 ]

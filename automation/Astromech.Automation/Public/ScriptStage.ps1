@@ -20,10 +20,10 @@
 #   * -Check names a script whose last non-empty output line is the state of
 #     the world, and -Want the state the stage should leave. -BusyCheck names
 #     a script that prints "busy" or "idle".
-#   * The script gets the run's inputs as ASTROMECH_INPUT_<NAME> environment
+#   * The script gets the run's parameters as ASTROMECH_PARAMETER_<NAME> environment
 #     variables, plus ASTROMECH_RUNBOOK_ID, ASTROMECH_RUN_ID, ASTROMECH_STAGE,
 #     ASTROMECH_RESOURCE_ID and ASTROMECH_FENCING_TOKEN. Arguments are a fixed
-#     list. Nothing goes through a shell, so no input is read as a command.
+#     list. Nothing goes through a shell, so no parameter is read as a command.
 #   * The script inherits the worker's environment, except the pipeline's
 #     sign-in tokens and Astromech's storage key ($AstroWithheldVariables).
 #     The names withheld (never the values) go to the log. A stage that needs
@@ -92,7 +92,7 @@ function New-AstroScriptStage {
 
     .PARAMETER Want
     The state -Check should print once the stage is done: text, or a script
-    block given the stage context ({ $args[0].Inputs['value'] }).
+    block given the stage context ({ $args[0].Parameters['value'] }).
 
     .PARAMETER BusyCheck
     A script that prints "busy" or "idle" as its last line: whether the
@@ -112,7 +112,7 @@ function New-AstroScriptStage {
     .EXAMPLE
     New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
         -Script 'scripts/set_key.py' -Arguments 'setting' `
-        -Check 'scripts/get_key.py' -Want { $args[0].Inputs['value'] }
+        -Check 'scripts/get_key.py' -Want { $args[0].Parameters['value'] }
     #>
     [CmdletBinding(DefaultParameterSetName = 'Reversible')]
     param(
@@ -354,9 +354,9 @@ function Invoke-AstroScriptFile {
     $info.Environment['ASTROMECH_STAGE'] = $StageContext.StageId
     $info.Environment['ASTROMECH_RESOURCE_ID'] = $StageContext.ResourceId
     $info.Environment['ASTROMECH_FENCING_TOKEN'] = [string]$StageContext.FencingToken
-    foreach ($key in $StageContext.Inputs.Keys) {
-        # Same name rule as the CLI's input_variable.
-        $info.Environment['ASTROMECH_INPUT_' + ([regex]::Replace([string]$key, '[^A-Za-z0-9]', '_')).ToUpperInvariant()] = [string]$StageContext.Inputs[$key]
+    foreach ($key in $StageContext.Parameters.Keys) {
+        # Same name rule as the CLI's parameter_variable.
+        $info.Environment['ASTROMECH_PARAMETER_' + ([regex]::Replace([string]$key, '[^A-Za-z0-9]', '_')).ToUpperInvariant()] = [string]$StageContext.Parameters[$key]
     }
     if ($Spec.Shell -eq 'python') {
         if (-not $info.Environment.ContainsKey('PYTHONIOENCODING')) { $info.Environment['PYTHONIOENCODING'] = 'utf-8' }

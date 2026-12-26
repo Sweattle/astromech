@@ -12,7 +12,7 @@
 # and the parent's stage fails with it.
 
 param(
-    # Sent by the parent, worked out from the run's "message" input.
+    # Sent by the parent, worked out from the run's "message" parameter.
     [Parameter(Mandatory = $true)][string]$Message
 )
 

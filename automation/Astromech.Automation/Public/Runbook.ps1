@@ -33,7 +33,7 @@ function New-AstroStage {
     success is the only evidence.
 
     Each script block is given one argument describing the run:
-    RunbookId, RunId, ResourceId, StageId, Inputs, FencingToken, and
+    RunbookId, RunId, ResourceId, StageId, Parameters, FencingToken, and
     EnsureLease() to re-check the lease inside a long Act.
 
     .PARAMETER MaxMinutes
@@ -244,7 +244,7 @@ function Invoke-AstroRunbook {
     .PARAMETER ResourceId
     What the run acts on. The lease is held per resource.
 
-    .PARAMETER Inputs
+    .PARAMETER Parameters
     Run parameters. Fixed for the life of the run id.
 
     .PARAMETER TimeBudgetMinutes
@@ -271,7 +271,7 @@ function Invoke-AstroRunbook {
         [Parameter(Mandatory)]$Runbook,
         [Parameter(Mandatory)][string]$RunId,
         [Parameter(Mandatory)][string]$ResourceId,
-        [hashtable]$Inputs = @{},
+        [hashtable]$Parameters = @{},
         [string]$StartedBy = 'automation',
         $Context,
         [ValidateRange(1, 100000)][int]$TimeBudgetMinutes = 165,
@@ -302,9 +302,9 @@ function Invoke-AstroRunbook {
         Write-Warning "$problem. Running anyway (-AllowSelfApproval)."
     }
 
-    # Inputs are stored as text, so make every value a string once, here.
-    $inputMap = [hashtable]::new([System.StringComparer]::Ordinal)
-    foreach ($name in $Inputs.Keys) { $inputMap[[string]$name] = [string]$Inputs[$name] }
+    # Parameters are stored as text, so make every value a string once, here.
+    $parameterMap = [hashtable]::new([System.StringComparer]::Ordinal)
+    foreach ($name in $Parameters.Keys) { $parameterMap[[string]$name] = [string]$Parameters[$name] }
 
     # Progress lines go to the job's Output stream as they happen.
     $cmdlet = $PSCmdlet
@@ -313,7 +313,7 @@ function Invoke-AstroRunbook {
 
     $version = Get-AstroRunbookVersion $Runbook
     $result = $null
-    $run = Open-AstroRun $Context $Runbook.Id $RunId $ResourceId $inputMap $StartedBy $version
+    $run = Open-AstroRun $Context $Runbook.Id $RunId $ResourceId $parameterMap $StartedBy $version
 
     if ($run.state -eq 'succeeded') {
         # Finished on an earlier job: nothing to do, not even take the lease.

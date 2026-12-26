@@ -51,9 +51,9 @@ BeforeAll {
     }
 
     function Invoke-TestRun {
-        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Inputs = @{ value = 'new' }, [int]$Budget = 165)
+        param($Ctx, $Runbook, [string]$RunId = 'run1', [hashtable]$Parameters = @{ value = 'new' }, [int]$Budget = 165)
         return Invoke-AstroRunbook -Context $Ctx -Runbook $Runbook -RunId $RunId -ResourceId '/subs/1/rg/demo' `
-            -Inputs $Inputs -StartedBy 'pipeline 42' -TimeBudgetMinutes $Budget -NoHeartbeat -PassThru
+            -Parameters $Parameters -StartedBy 'pipeline 42' -TimeBudgetMinutes $Budget -NoHeartbeat -PassThru
     }
 }
 
@@ -287,9 +287,20 @@ Describe 'A gated run across several jobs' {
         $world.acts.tag | Should -BeNullOrEmpty
     }
 
-    It 'refuses a run id reused for other inputs' {
+    It 'still reads a run saved before inputs became parameters' {
+        InModuleScope Astromech.Automation {
+            $row = ConvertTo-AstroRunEntity @{
+                runbook_id = 'book'; run_id = 'run1'; parameters = @{ value = 'on' }
+            }
+            $row.inputs = $row.parameters
+            $row.Remove('parameters')
+            (ConvertFrom-AstroRunEntity $row).parameters['value'] | Should -Be 'on'
+        }
+    }
+
+    It 'refuses a run id reused for other parameters' {
         [void](Invoke-TestRun $ctx $book)
-        { Invoke-TestRun $ctx $book -Inputs @{ value = 'different' } } | Should -Throw '*different inputs*'
+        { Invoke-TestRun $ctx $book -Parameters @{ value = 'different' } } | Should -Throw '*different parameters*'
     }
 
     It 'reports busy and does nothing while another job holds the lease' {
@@ -1018,7 +1029,7 @@ Describe 'A run cannot approve its own gates' {
 
     It 'runs anyway with -AllowSelfApproval, and warns' {
         $result = Invoke-AstroRunbook -Context $ctx -Runbook $book -RunId 'run1' -ResourceId '/subs/1/rg/demo' `
-            -Inputs @{ value = 'new' } -NoHeartbeat -PassThru -AllowSelfApproval -WarningVariable warned -WarningAction SilentlyContinue
+            -Parameters @{ value = 'new' } -NoHeartbeat -PassThru -AllowSelfApproval -WarningVariable warned -WarningAction SilentlyContinue
         $result.outcome | Should -Be 'waiting-for-approval'
         "$warned" | Should -BeLike '*Running anyway (-AllowSelfApproval)*'
     }

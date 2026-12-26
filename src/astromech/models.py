@@ -56,11 +56,18 @@ class Stage:
     embed in ledger keys (the `|` separator can never appear). `gated` means the
     stage needs upstream approval before it may run. `reversibility` decides whether
     an issued operation may ever be re-issued.
+
+    `light` is for a stage that may be done again, such as a second try: in the panel,
+    stages with the same `light` share one, and `light_says` is a few words on it,
+    such as "Round 2". Neither changes how the stage runs.
     """
 
     value: str
     reversibility: Reversibility = Reversibility.REVERSIBLE
     gated: bool = False
+    # Only for show, so a stage read back from storage is still the same stage.
+    light: str = field(default="", compare=False)
+    light_says: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         if not _STAGE_ID.match(self.value):
@@ -83,22 +90,39 @@ def reversibility_of(stage: Stage) -> Reversibility:
 
 
 @dataclass(frozen=True)
-class Input:
-    """One input a runbook declares. Names, values and defaults are all text;
-    a `default` of None means there is none (an empty string is a default)."""
+class Choice:
+    """One of the values a parameter can have. `value` is what a run gets and what is
+    typed on the command line. The panel shows `name` and `description` instead."""
+
+    value: str
+    name: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Parameter:
+    """One parameter a runbook declares. Names, values and defaults are all text;
+    a `default` of None means there is none (an empty string is a default).
+    With `choices`, no other value is taken, and the panel has a button for each."""
 
     name: str
     description: str
     required: bool = False
     default: str | None = None
+    choices: tuple[Choice, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
-            raise ValueError(f"an input needs a name, got {self.name!r}")
+            raise ValueError(f"a parameter needs a name, got {self.name!r}")
         if not isinstance(self.description, str):
-            raise ValueError(f"input {self.name!r}: the description must be text")
+            raise ValueError(f"parameter {self.name!r}: the description must be text")
         if self.default is not None and not isinstance(self.default, str):
-            raise ValueError(f"input {self.name!r}: the default must be text")
+            raise ValueError(f"parameter {self.name!r}: the default must be text")
+        values = [choice.value for choice in self.choices]
+        if len(set(values)) != len(values) or not all(values):
+            raise ValueError(f"parameter {self.name!r}: each choice needs a value of its own")
+        if values and self.default is not None and self.default not in values:
+            raise ValueError(f"parameter {self.name!r}: the default must be one of its choices")
 
 
 @dataclass(frozen=True)

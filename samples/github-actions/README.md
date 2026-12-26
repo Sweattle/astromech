@@ -37,6 +37,6 @@ Every sign-in is workload identity federation: GitHub's OIDC token is traded
 for an Azure token. The repository holds only client ids and names, as
 variables. There is no client secret or certificate to store or rotate.
 
-The contract these workflows follow (inputs, run id, approver, exit codes,
+The contract these workflows follow (parameters, run id, approver, exit codes,
 logs) is the same for any caller. [Calling Astromech from any
 tool](../../docs/calling-astromech.md) describes it.

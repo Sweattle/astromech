@@ -93,8 +93,8 @@ ledger and the audit.
 ```python
 class Apply:
     def observe(self, ctx):  return get_setting(ctx.resource_id)   # read the world
-    def desired(self, ctx):  return ctx.inputs["value"]            # the state we want
-    def act(self, ctx):      set_setting(ctx.resource_id, ctx.inputs["value"])
+    def desired(self, ctx):  return ctx.parameters["value"]            # the state we want
+    def act(self, ctx):      set_setting(ctx.resource_id, ctx.parameters["value"])
 
 deploy = Runbook("deploy", [
     (Stage("prep"), Prep()),
@@ -103,9 +103,9 @@ deploy = Runbook("deploy", [
 ```
 
 ```
-astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --parameter value=on
 astromech approve --runbook samples.cli.hello:runbook --run-id 42 --stage apply --by alice --evidence CHG-7
-astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --input value=on
+astromech run     --runbook samples.cli.hello:runbook --run-id 42 --resource demo --parameter value=on
 ```
 
 **Automation.** The same idea, in an Azure Automation runbook:
@@ -120,7 +120,7 @@ $runbook = New-AstroRunbook -Name 'tag-group' -Stages @(
 )
 
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+    -Parameters @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
 ```
 
 ## Exit codes
@@ -144,7 +144,7 @@ A pipeline acts on the exit code. Both products use the same codes.
   audit stores and Azure DevOps. Part 2 covers Astromech.Automation.
 - [Astromech.Automation](automation/README.md): the module's commands, outcomes
   and storage.
-- [Calling Astromech from any tool](docs/calling-astromech.md): the inputs,
+- [Calling Astromech from any tool](docs/calling-astromech.md): the parameters,
   how the approver gets passed in, the exit codes and the logs, for any CI.
 - [How the pieces fit together](docs/core-spine-components.md)
 - [API reference](docs/api-reference.md)
@@ -164,6 +164,10 @@ Dependencies are pinned with hashes in `requirements.txt` (and
 `requirements-dev.txt`), made from `pyproject.toml` with pip-compile; see the
 [user guide](docs/user-guide.md#1-install) for how to change one. CI runs all of
 the above on every push and pull request.
+
+Anything the panel can do to a run, a set or a group must also work from the
+command line. Put the rules where both use them (such as `sets.py` and
+`groups.py`), not in the panel's folder.
 
 The Azurite tests skip unless Azurite is running (Table on `127.0.0.1:10002`,
 Blob on `127.0.0.1:10000`).

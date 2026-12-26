@@ -160,7 +160,7 @@
           { "name": "DS_STORAGE_ACCOUNT", "value": "[parameters('storageAccountName')]" },
           { "name": "DS_STORAGE_CONTAINER", "value": "[parameters('storageContainerName')]" },
           { "name": "DS_BUNDLE_BLOB", "value": "[parameters('bundleBlobName')]" },
-          // The runbook's inputs.
+          // The runbook's parameters.
           { "name": "DS_COSMOS_RESOURCE_GROUP", "value": "[parameters('cosmosResourceGroup')]" },
           { "name": "DS_COSMOS_ACCOUNT", "value": "[parameters('cosmosAccountName')]" },
           { "name": "DS_TARGET_REGION", "value": "[parameters('targetRegion')]" },

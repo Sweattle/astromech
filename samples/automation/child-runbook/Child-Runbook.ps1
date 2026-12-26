@@ -70,12 +70,12 @@ $runbook = New-AstroRunbook -Name 'child-runbook' -Version '1.0.0' -Stages @(
     New-AstroRunbookStage -Id 'python-child' -Runbook 'Astro-Child-Py' -MaxMinutes 30 @where
 
     # Stage 2: a PowerShell 5.1 runbook, gated and irreversible. Its Message
-    # parameter is worked out from the run's inputs when the job is created.
+    # parameter is worked out from the run's parameters when the job is created.
     New-AstroRunbookStage -Id 'ps51-child' -Gated -Irreversible -Runbook 'Astro-Child-PS51' -MaxMinutes 30 @where `
-        -Parameters @{ Message = { $args[0].Inputs['message'] } }
+        -Parameters @{ Message = { $args[0].Parameters['message'] } }
 )
 
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ message = $Message } -StartedBy $StartedBy -Context $Context
+    -Parameters @{ message = $Message } -StartedBy $StartedBy -Context $Context

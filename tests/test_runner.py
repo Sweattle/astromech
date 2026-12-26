@@ -15,7 +15,7 @@ from astromech.approvals import ApprovalLog
 from astromech.audit import AuditEmitter
 from astromech.ledger import OperationLedger
 from astromech.locking import FencedLock
-from astromech.models import Input, OperationState, Reversibility, Stage
+from astromech.models import Parameter, OperationState, Reversibility, Stage
 from astromech.operations import (
     ARM_OPERATION,
     LongRunningOperation,
@@ -26,7 +26,7 @@ from astromech.operations import (
 )
 from astromech.versioning import runbook_version
 from astromech.runner import (
-    InputError,
+    ParameterError,
     RunOutcome,
     Runbook,
     Runner,
@@ -126,37 +126,37 @@ class Env:
         return [r.action for r in self.sink.records]
 
 
-def test_a_runbook_keeps_its_declared_inputs_in_order() -> None:
+def test_a_runbook_keeps_its_declared_parameters_in_order() -> None:
     declared = [
-        Input("name", "Who.", required=True),
-        Input("greeting", "What.", default=""),
-        Input("note", "Else."),
+        Parameter("name", "Who.", required=True),
+        Parameter("greeting", "What.", default=""),
+        Parameter("note", "Else."),
     ]
-    rb = Runbook("greet", [(PREP, SetState(World(), "prep"))], inputs=declared)
-    assert [(i.name, i.description, i.required, i.default) for i in rb.inputs] == [
+    rb = Runbook("greet", [(PREP, SetState(World(), "prep"))], parameters=declared)
+    assert [(i.name, i.description, i.required, i.default) for i in rb.parameters] == [
         ("name", "Who.", True, None),
         ("greeting", "What.", False, ""),
         ("note", "Else.", False, None),
     ]
 
 
-def test_a_runbook_refuses_an_input_declared_twice() -> None:
+def test_a_runbook_refuses_an_parameter_declared_twice() -> None:
     with pytest.raises(ValueError, match="twice"):
         Runbook("greet", [(PREP, SetState(World(), "prep"))],
-                inputs=[Input("a", "A."), Input("a", "B.")])
+                parameters=[Parameter("a", "A."), Parameter("a", "B.")])
 
 
-def test_the_runner_refuses_inputs_before_opening_a_run() -> None:
+def test_the_runner_refuses_parameters_before_opening_a_run() -> None:
     env = Env()
     rb = Runbook("greet", [(PREP, SetState(World(), "prep"))],
-                 inputs=[Input("name", "Who.", required=True)])
-    with pytest.raises(InputError, match="name"):
+                 parameters=[Parameter("name", "Who.", required=True)])
+    with pytest.raises(ParameterError, match="name"):
         env.runner().run(rb, run_id="1", resource_id=RESOURCE, started_by="p")
     assert env.runs.get("greet", "1") is None
     assert env.actions() == []
 
 
-def test_a_runbook_without_inputs_has_the_same_fingerprint_as_before() -> None:
+def test_a_runbook_without_parameters_has_the_same_fingerprint_as_before() -> None:
     rb = Runbook("deploy", [(PREP, SetState(World(), "prep"))])
     before = runbook_version(
         runbook_id="deploy", label=None,
@@ -244,6 +244,54 @@ def test_gate_stops_the_run_until_an_approval_is_recorded() -> None:
     caught = [r for r in env.sink.records if r.action == "approval-recorded"]
     assert len(caught) == 1 and caught[0].human_identity == "alice"
     assert "recorded late" in (caught[0].after_state or "")
+
+
+@pytest.mark.parametrize("needed", [False, True, None, "error"])
+def test_a_gate_is_passed_over_only_if_its_handler_says_so(needed: object) -> None:
+    class Sometimes(SetState):
+        def approval_needed(self, ctx: StageContext) -> bool:
+            if needed == "error":
+                raise OSError("can't tell")
+            return needed  # type: ignore[return-value]
+
+    env, world = Env(), World()
+    rb = Runbook("deploy", [(APPLY, Sometimes(world, "apply"))])
+    result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+    assert world.acts == {}  # nobody approved it, so it never acts
+    if needed is False:
+        assert result.outcome is RunOutcome.SUCCEEDED
+        assert any("(nothing to do)" in (r.after_state or "") for r in env.sink.records)
+    else:
+        assert result.outcome is RunOutcome.WAITING_FOR_APPROVAL
+
+
+def test_a_pause_waits_for_the_stage_to_finish_and_lasts_until_the_next_run() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world, apply_gated=False)
+    handlers["prep"].on_observe = [lambda: env.runs.ask_pause("deploy", "42", "ann")]
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert (first.outcome, first.stage) == (RunOutcome.PAUSED, "apply")
+    assert first.outcome.exit_code == 6 and "ann asked for a pause" in str(first.message)
+    assert world.acts == {"prep": 1}
+    stored = env.runs.get("deploy", "42")
+    assert stored is not None and stored.state is RunState.PAUSED
+    assert env.actions()[-1] == "run-paused"
+
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"prep": 1, "apply": 1, "cleanup": 1}
+    assert again.run is not None and again.run.pause_asked_by is None
+
+
+def test_a_gate_comes_before_a_pause() -> None:
+    env, world = Env(), World()
+    rb, handlers = _runbook(world)
+    handlers["prep"].on_observe = [lambda: env.runs.ask_pause("deploy", "42", "ann")]
+    first = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert first.outcome is RunOutcome.WAITING_FOR_APPROVAL
+    env.approvals.record(rb.definition, "42", _approve())
+    again = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
+    assert again.outcome is RunOutcome.SUCCEEDED
 
 
 def test_approving_an_ungated_stage_is_refused() -> None:
@@ -517,14 +565,16 @@ def test_stage_policy_drift_is_refused() -> None:
     assert result.message is not None and "policy changed" in result.message
 
 
-def test_reusing_a_run_id_with_different_inputs_is_refused() -> None:
+def test_reusing_a_run_id_with_different_parameters_is_refused() -> None:
     env, world = Env(), World()
     rb, _ = _runbook(world)
-    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p", inputs={"a": "1"})
+    env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p", parameters={"a": "1"})
     with pytest.raises(RunMismatchError):
-        env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p", inputs={"a": "2"})
+        env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p",
+                         parameters={"a": "2"})
     with pytest.raises(RunMismatchError):
-        env.runner().run(rb, run_id="42", resource_id="/other", started_by="p", inputs={"a": "1"})
+        env.runner().run(rb, run_id="42", resource_id="/other", started_by="p",
+                         parameters={"a": "1"})
 
 
 class LroStage:
@@ -760,7 +810,7 @@ def test_a_run_from_before_pins_takes_one_on_its_next_run() -> None:
     env, world = Env(), World()
     rb, _ = _runbook(world)
     env.runs.open(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
-                  inputs={}, started_by="p")  # no version: an old run
+                  parameters={}, started_by="p")  # no version: an old run
     result = env.runner().run(rb, run_id="42", resource_id=RESOURCE, started_by="p")
     assert result.outcome is RunOutcome.WAITING_FOR_APPROVAL
     stored = env.runs.get("deploy", "42")
@@ -919,7 +969,7 @@ def test_save_operation_refuses_anything_but_an_https_url(bad: str) -> None:
 
 def test_save_operation_outside_the_runner_says_so() -> None:
     ctx = StageContext(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
-                       stage=FAILOVER, inputs={}, fencing_token=1,
+                       stage=FAILOVER, parameters={}, fencing_token=1,
                        _guard=lambda: None)
     with pytest.raises(RuntimeError, match="only works while the Runner"):
         ctx.save_operation(OPERATION_URL)
@@ -943,7 +993,7 @@ class WithBusy(SetState):
 
 def _ctx() -> StageContext:
     return StageContext(runbook_id="deploy", run_id="42", resource_id=RESOURCE,
-                        stage=FAILOVER, inputs={}, fencing_token=1,
+                        stage=FAILOVER, parameters={}, fencing_token=1,
                         _guard=lambda: None)
 
 

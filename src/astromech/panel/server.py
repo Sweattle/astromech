@@ -18,7 +18,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
-from .driver import Driver, Refused
+from .board import Board
+from .driver import Refused
 
 _HERE = Path(__file__).parent
 _KEY_HEADER = "X-Astromech-Key"
@@ -27,6 +28,7 @@ _MOST_BYTES = 1_000_000
 _PAGES = {
     "/": ("page.html", "text/html; charset=utf-8"),
     "/page.css": ("page.css", "text/css; charset=utf-8"),
+    "/hologram.js": ("hologram.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", "image/webp")
        for part in (_HERE / "parts").glob("*.webp")},
@@ -34,9 +36,9 @@ _PAGES = {
 
 
 class PanelServer(LocalPageServer):
-    def __init__(self, driver: Driver, port: int = 0) -> None:
+    def __init__(self, board: Board, port: int = 0) -> None:
         super().__init__(port, _Handler)
-        self.driver = driver
+        self.board = board
         self.key = secrets.token_urlsafe(32)
 
     @property
@@ -56,21 +58,41 @@ class _Handler(LocalPageHandler):
         if address.path in _PAGES:
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
-        elif address.path not in ("/about", "/now"):
+        elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
+                                  "/picture", "/image", "/limits"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
-            driver = self.server.driver
+            board = self.server.board
+            asked = parse_qs(address.query)
             if address.path == "/about":
-                self._answer(driver.about)
+                self._answer(board.about)
+            elif address.path == "/sets":
+                self._answer(board.sets)
+            elif address.path == "/picture":  # only ever the page a run left
+                self._answer(board.pictures.ready)
+            elif address.path == "/image":
+                given = asked.get("id", [""])[0]
+                if not re.fullmatch(r"[0-9]{1,15}", given):
+                    self._say(400, "id must be a whole number")
+                    return
+                self._answer(lambda: board.image(int(given)))
+            elif address.path == "/limits":
+                ai = asked.get("of", [""])[0]
+                self._answer(lambda: board.limits.of(ai))
+            elif address.path == "/files":
+                name = asked.get("parameter", [""])[0]
+                self._answer(lambda: board.files(name))
+            elif address.path == "/shown":
+                typed = asked.get("typed", [""])[0]
+                self._answer(lambda: board.shown(typed))
             else:
-                asked = parse_qs(address.query)
                 log, position = asked.get("log", [""])[0], asked.get("from", ["0,0"])[0]
                 numbers = re.fullmatch(r"([0-9]{1,15}),([0-9]{1,15})", position)
                 if numbers is None:
                     self._say(400, "from must be two whole numbers")
                     return
                 after = int(numbers[1]), int(numbers[2])
-                self._answer(lambda: {**driver.now(), "log": driver.lines(log, after)})
+                self._answer(lambda: {**board.now(), "log": board.lines(log, after)})
 
     def do_POST(self) -> None:
         # Read it even if it will be refused. Hanging up on an unread request
@@ -93,20 +115,45 @@ class _Handler(LocalPageHandler):
         self._answer(press)
 
     def _press(self, path: str, body: dict[str, Any]) -> Callable[[], object] | None:
-        driver = self.server.driver
+        board = self.server.board
         run_id, stage = body.get("run_id"), body.get("stage")
-        inputs, resource = body.get("inputs"), body.get("resource")
-        if path == "/start":
-            if (isinstance(resource, str) and isinstance(inputs, dict)
-                    and all(isinstance(value, str) for value in inputs.values())):
-                return lambda: driver.start(inputs, resource)
+        parameters, resource = body.get("parameters"), body.get("resource")
+        page, at, name = body.get("page"), body.get("at"), body.get("name")
+        if path == "/pick" and isinstance(name, str):
+            return lambda: board.pick(name)
+        version, number = body.get("version"), body.get("id")
+        if type(version) is int:
+            if path == "/delete-group" and type(number) is int:
+                return lambda: board.delete_group(version, number)
+            variables, image, use = body.get("variables"), body.get("image"), body.get("use")
+            if (path == "/save-group" and isinstance(name, str)
+                    and (number is None or type(number) is int)
+                    and isinstance(variables, list) and all(map(_is_pair, variables))
+                    and (image is None or _is_image(image)) and (use is None or _is_use(use))):
+                return lambda: board.save_group(
+                    version, number, name, [(one, value) for one, value in variables],
+                    image, use)
+        elif type(page) is int:
+            if path == "/choose" and type(at) is int:
+                return lambda: board.choose(page, at)
+            if path == "/environment" and isinstance(name, str):
+                return lambda: board.use(page, name)
+            if (path == "/start" and isinstance(resource, str) and isinstance(parameters, dict)
+                    and all(isinstance(value, str) for value in parameters.values())):
+                return lambda: board.start(page, parameters, resource)
         elif isinstance(run_id, str):
+            # Asked for at the press: with no runbook showing, it says so.
             if path == "/carry-on":
-                return lambda: driver.carry_on(run_id)
-            if path == "/approve" and isinstance(stage, str):
-                return lambda: driver.approve(run_id, stage)
+                return lambda: board.driver.carry_on(run_id)
+            if path == "/pause":
+                return lambda: board.driver.pause(run_id)
+            if path == "/keep-going":
+                return lambda: board.driver.keep_going(run_id)
+            read = body.get("read")
+            if path == "/approve" and isinstance(stage, str) and isinstance(read, str | None):
+                return lambda: board.driver.approve(run_id, stage, read)
             if path == "/new":
-                return lambda: driver.new(run_id)
+                return lambda: board.driver.new(run_id)
         return None
 
     def _has_key(self) -> bool:
@@ -142,9 +189,30 @@ class _Handler(LocalPageHandler):
         self.send(status, "application/json", json.dumps({"message": message}).encode())
 
 
-def serve(driver: Driver, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
+def _is_pair(given: object) -> bool:
+    """Whether it is a variable's name and value."""
+    return (isinstance(given, list) and len(given) == 2
+            and all(isinstance(text, str) for text in given))
+
+
+def _is_image(given: object) -> bool:
+    """Whether it says what to do with a group's image: one thing."""
+    if not isinstance(given, dict) or len(given) != 1:
+        return False
+    return (isinstance(given.get("data"), str) or type(given.get("copy")) is int
+            or given.get("remove") is True)
+
+
+def _is_use(given: object) -> bool:
+    """Whether it says what a group is for in a set."""
+    return (isinstance(given, dict) and given.keys() == {"set", "used", "runbook"}
+            and isinstance(given["set"], str) and isinstance(given["used"], bool)
+            and isinstance(given["runbook"], str | None))
+
+
+def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
     """Serve the panel until Ctrl+C."""
-    with PanelServer(driver, port) as server:
+    with PanelServer(board, port) as server:
         say(f"The panel is at {server.private_url}")
         say("Keep that address to yourself: it can start and approve runs. "
             "Ctrl+C closes the panel; a run that is going carries on.")

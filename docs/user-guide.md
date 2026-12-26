@@ -145,7 +145,7 @@ blob audit store), so an account key is never sent to Azure. In Azure, use
 it touches nothing real.
 
 ```bash
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input value=on
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=on
 ```
 
 The run does `prepare`, then stops before `apply`, which is gated. It exits
@@ -163,7 +163,7 @@ WARNING: Run demo-1 is waiting for approval at stage apply. Approve it with: ast
 
 ```bash
 astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by alice --evidence CHG-1
-astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input value=on
+astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=on
 ```
 
 `prepare` is skipped because it is already done. `apply` and `verify` run, and
@@ -200,10 +200,10 @@ class SetSetting:
         return read_setting(ctx.resource_id)
 
     def desired(self, ctx: StageContext) -> str | None:  # what it should be when done
-        return ctx.inputs["value"]
+        return ctx.parameters["value"]
 
     def act(self, ctx: StageContext) -> None:          # make it so
-        write_setting(ctx.resource_id, ctx.inputs["value"])
+        write_setting(ctx.resource_id, ctx.parameters["value"])
 
 
 runbook = Runbook("deploy", [
@@ -224,18 +224,18 @@ runbook = Runbook("deploy", [
   retry, raise `PreIssuanceFailure` (nothing started) or
   `ProviderTerminalFailure` (definitely refused), both from
   `astromech.operations`. Any other exception means "outcome unknown".
-- **`ctx`** gives you `runbook_id`, `run_id`, `resource_id`, `stage`, `inputs`
+- **`ctx`** gives you `runbook_id`, `run_id`, `resource_id`, `stage`, `parameters`
   and `fencing_token`. Call `ctx.ensure_lease()` between side effects in a long
   `act`.
 
-### Inputs
+### Parameters
 
-A runbook can say what inputs it needs. Each `Input` has a name, a plain
+A runbook can say what parameters it needs. Each `Parameter` has a name, a plain
 description, whether it is required, and optionally a default. Names, values and
 defaults are all text.
 
 ```python
-from astromech.models import Input, Stage
+from astromech.models import Parameter, Stage
 from astromech.runner import Runbook, StageContext
 
 
@@ -247,52 +247,69 @@ class Greet:
         return None
 
     def act(self, ctx: StageContext) -> None:
-        print(ctx.inputs["greeting"], ctx.inputs["name"])
+        print(ctx.parameters["greeting"], ctx.parameters["name"])
 
 
-runbook = Runbook("greet", [(Stage("greet"), Greet())], inputs=[
-    Input("name", "Who to greet.", required=True),
-    Input("greeting", "What to say.", default="hello"),
-    Input("note", "Anything else to record."),
+runbook = Runbook("greet", [(Stage("greet"), Greet())], parameters=[
+    Parameter("name", "Who to greet.", required=True),
+    Parameter("greeting", "What to say.", default="hello"),
+    Parameter("note", "Anything else to record."),
 ])
 ```
 
-**What `run` refuses.** For a new run, `run` exits 64 (`bad-request`) if a
-required input with no default is missing, or if you give a name the runbook
-does not declare. One message names them all. Giving one input two different
-values in one command (two `--input` flags, or `--inputs-file` against
-`--input`) is refused too. A refused new run leaves nothing behind.
+**A few choices.** With `choices`, a parameter takes one of those values and nothing else.
+The panel has a button for each, and starts with what the last run had:
 
-**Defaults.** A new run fills in the default of each input you leave off, even a
-required one, and saves it with the run. An optional input with no default that
-you leave off is absent from `ctx.inputs`. An empty value (`--input greeting=`)
+```python
+from astromech.models import Choice, Parameter
+
+Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
+    Choice("ClaudeCode", "AN-C2", "Claude Code"),
+    Choice("Codex", "C0-DX", "Codex"),
+))
+```
+
+A run gets the `value`, which is also what you type. The name and the description are for
+the panel. A runbook that lets you pick an AI should call the parameter `models`: the
+panel calls it the Droid hold, and `--models Codex` is short for
+`--parameter models=Codex`, for `run` and `ui`, with a set too.
+
+**What `run` refuses.** For a new run, `run` exits 64 (`bad-request`) if a
+required parameter with no default is missing, or if you give a name the runbook
+does not declare. One message names them all. Giving one parameter two different
+values in one command (two `--parameter` flags, or `--parameters-file` against
+`--parameter`) is refused too. A refused new run leaves nothing behind.
+
+**Defaults.** A new run fills in the default of each parameter you leave off, even a
+required one, and saves it with the run. An optional parameter with no default that
+you leave off is absent from `ctx.parameters`. An empty value (`--parameter greeting=`)
 is a value: it is not replaced by the default.
 
-**Re-runs.** Run the same run id again to carry on. You may leave inputs off:
+**Re-runs.** Run the same run id again to carry on. You may leave parameters off:
 the run keeps the values it saved, even if the runbook's default has since
 changed or gone. A value you give must be the same as the one the run began
-with. A different value, or a value for an input the run began without, is
+with. A different value, or a value for a parameter the run began without, is
 refused (exit 64), even after `repin` and even if the run is finished.
 
-**Changing the inputs of a half-finished run.** A half-finished run cannot carry
-on with a version that gains a required input (unless that input has a default),
+**Changing the parameters of a half-finished run.** A half-finished run cannot carry
+on with a version that gains a required parameter (unless that parameter has a default),
 or that removes or renames one the run has a value for, even after `repin`.
-`run` exits 64 and names the input: use a new run id, or put the old code back.
-If a new version adds an input with a default, the run carries on and its stages
-see the default; the saved inputs are not changed.
+`run` exits 64 and names the parameter: use a new run id, or put the old code back.
+If a new version adds a parameter with a default, the run carries on and its stages
+see the default; the saved parameters are not changed.
 
-To remove a runbook's last input, write `inputs=[]`. If you delete the `inputs`
+To remove a runbook's last parameter, write `parameters=[]`. If you delete the `parameters`
 argument altogether, the runbook declares nothing, so none of these checks
 apply.
 
-**`plan`** lists each declared input with its description, whether it is
-required, and its default. `plan --json` has a top-level `inputs` list in
+**`plan`** lists each declared parameter with its description, whether it is
+required, and its default. `plan --json` has a top-level `parameters` list in
 declared order; each item has `name`, `description`, `required` (true or false)
-and `default` (text, or null when there is none). With `inputs=[]` it says
-`Inputs: none`, and the JSON list is empty.
+and `default` (text, or null when there is none). With `parameters=[]` it says
+`Parameters: none`, and the JSON list is empty.
 
-A runbook that declares no inputs accepts any name, needs exactly the same
-inputs on a re-run, and lets a later `--input` win.
+A runbook that declares no parameters accepts any name, needs exactly the same
+parameters on a re-run, and lets a later `--parameter` win.
 
 ### Slow Azure changes: surviving a restart
 
@@ -376,14 +393,14 @@ happen, use `astromech reopen ... --confirm-irreversible` and run again.
 If a step already exists as a script, run it as a stage:
 
 ```python
-from astromech.scripts import ScriptStage, from_input
+from astromech.scripts import ScriptStage, from_parameter
 
 runbook = Runbook("tag-group", [
     (Stage("show", Reversibility.READ_ONLY),
      ScriptStage("scripts/show_group.sh", shell="bash", needs_az=True)),
     (Stage("tag", gated=True),
      ScriptStage("scripts/set_tag.sh", shell="bash", needs_az=True,
-                 check="scripts/get_tag.sh", want=from_input("value", "on"))),
+                 check="scripts/get_tag.sh", want=from_parameter("value", "on"))),
 ])
 ```
 
@@ -392,7 +409,7 @@ runbook = Runbook("tag-group", [
 | `script` | The `.py`, `.ps1`, `.sh` or `.cs` file. Relative paths start from the folder of the module that creates the stage | required |
 | `shell` | `python`, `pwsh`, `powershell` (Windows PowerShell 5.1), `bash` or `dotnet` | required |
 | `args` | Fixed arguments, as a list of strings | none |
-| `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_input("name", default)`). Give both or neither | none |
+| `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_parameter("name", default)`). Give both or neither | none |
 | `busy_check` | A read-only script that prints `busy` or `idle` on its last line: is the resource mid-change? A run that finds the stage started but not finished waits while it says `busy`, and never runs the script twice | none |
 | `timeout` | Seconds before the script is stopped. Its outcome is then unknown | 3600 |
 | `heartbeat` | Seconds of silence before a `still running, 4m10s elapsed` line. `None` turns it off | 30 |
@@ -404,11 +421,11 @@ How a script stage behaves:
 
 - **Exit 0** means done. Any other code fails the stage, with the code and the
   end of stderr as the reason. A missing interpreter fails it as "safe to re-run".
-- **Inputs** arrive as environment variables `ASTROMECH_INPUT_<NAME>`
+- **Parameters** arrive as environment variables `ASTROMECH_PARAMETER_<NAME>`
   (upper case; other characters become `_`). The script also gets
   `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
   `ASTROMECH_RESOURCE_ID` and `ASTROMECH_FENCING_TOKEN`. No shell is involved, so
-  no input can be read as a command.
+  no parameter can be read as a command.
 - **Pipeline tokens are held back.** The script inherits the worker's
   environment *except* the pipeline's sign-in tokens and Astromech's storage
   key: `SYSTEM_ACCESSTOKEN`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`,
@@ -440,7 +457,7 @@ from astromech.automation_jobs import AutomationRunbookStage
 runbook = Runbook("rotate-key", [
     (Stage("rotate", Reversibility.IRREVERSIBLE, gated=True),
      AutomationRunbookStage("Rotate-Key-PS51", account_id=ACCOUNT,
-                            parameters={"Vault": from_input("vault")})),
+                            parameters={"Vault": from_parameter("vault")})),
 ])
 ```
 
@@ -448,7 +465,7 @@ runbook = Runbook("rotate-key", [
 | --- | --- | --- |
 | `runbook` | The child runbook's name in the account | required |
 | `account_id` | The Automation account's resource id (`/subscriptions/.../providers/Microsoft.Automation/automationAccounts/<name>`) | `ASTROMECH_AUTOMATION_ACCOUNT_ID` |
-| `parameters` | The child's parameters: text (numbers and bools are sent as text), or a function of the stage context such as `from_input("name")` | none |
+| `parameters` | The child's parameters: text (numbers and bools are sent as text), or a function of the stage context such as `from_parameter("name")` | none |
 | `run_on` | A Hybrid Runbook Worker group to run the job on | in Azure |
 | `check`, `want` | A function that reports the state once the job has ended, and the state to reach. Give both or neither | none |
 | `credential` | The Azure sign-in (a `TokenCredential`, or a function returning one) | the managed identity |
@@ -519,7 +536,7 @@ ran with; a further edit needs another. Approvals already given stay in force.
 
 | Command | What it does | Needs |
 | --- | --- | --- |
-| `plan` | Lists the stages and any declared [inputs](#inputs). With `--run-id`, shows where that run is | `--runbook` |
+| `plan` | Lists the stages and any declared [parameters](#parameters). With `--run-id`, shows where that run is | `--runbook` |
 | `run` | Runs or resumes a run. Safe to repeat with the same run id | `--run-id`, `--resource` |
 | `status` | One line per stage for a run | `--run-id` |
 | `approve` | Records who approved a gated stage | `--run-id`, `--stage`, `--by` |
@@ -528,20 +545,30 @@ ran with; a further edit needs another. Approvals already given stay in force.
 | `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
 | `ui` | Runs one runbook from a page in the browser. See [The panel](#the-panel) | `--runbook` |
 | `scomp` | Shows a live log in the browser. See [Scomp Trace](#scomp-trace) | A log file or folder |
+| `groups` | Lists and changes [variable groups](#variable-groups) | A groups file |
+
+`plan`, `run`, `status`, `approve`, `reopen`, `repin`, `audit` and `pause` also
+take `--set FILE` in place of `--runbook`. See
+[Running a set from the command line](#running-a-set-from-the-command-line).
 
 Command-specific options:
 
 | Option | Command | Meaning |
 | --- | --- | --- |
 | `--resource` (or `ASTROMECH_RESOURCE`) | `run` | What the run acts on. One lease per resource |
-| `--input KEY=VALUE` | `run` | A run input; repeat for more |
-| `--inputs-file` | `run` | A JSON object of string inputs |
+| `--parameter KEY=VALUE` | `run` | A run parameter; repeat for more |
+| `--parameters-file` | `run` | A JSON object of string parameters |
 | `--started-by` | `run` | Who asked for the run. Default `BUILD_REQUESTEDFOR`, then your user name, then `astromech-cli` |
 | `--wait-ok` | `run` | Exit 0 instead of 2 when the run stops at a gate |
 | `--allow-self-approval` (or `ASTROMECH_ALLOW_SELF_APPROVAL=true`) | `run` | Run even if this identity can write approvals. Trials only |
 | `--evidence` (or `--reference`) | `approve` | Where the approval is recorded: a URL or ticket id |
 | `--require-distinct-approver` (or `ASTROMECH_REQUIRE_DISTINCT_APPROVER=true`) | `approve` | Four eyes: refuse if the only approver started the run |
 | `--confirm-irreversible` | `reopen` | Required to reopen an irreversible stage |
+| `--set FILE` | all but `scomp` | A [runbook set](#runbook-sets). Not with `--runbook` |
+| `--name RUNBOOK` | with `--set` | One runbook of the set (`groups use`: what the group is for) |
+| `--environment NAME` | `plan`, `run` with `--set` | The set's environment |
+| `--group NAME[=RUNBOOK]` | `plan`, `run` with `--set` | Use this group, for the whole set or one runbook, instead of the set's own; repeat for more |
+| `--groups-file` | `plan`, `run`, `groups`, `ui` | Where the variable groups are |
 
 `reopen --by` defaults to `BUILD_REQUESTEDFOR` or your user name. `approve` and
 `repin` have no default for `--by`.
@@ -572,6 +599,7 @@ once.
 | `--audit-file` | `ASTROMECH_AUDIT_FILE` | `astromech-audit.jsonl` |
 | `--lease-ttl` | `ASTROMECH_LEASE_TTL` | `300` seconds |
 | `--result-file` | `ASTROMECH_RESULT_FILE` | none |
+| `--groups-file` | `ASTROMECH_GROUPS_FILE` | `variable-groups.json` beside the SQLite file; none with another store |
 | `--log-format` | `ASTROMECH_LOG_FORMAT` | `auto` (or `plain`, `azure-devops`) |
 | `--json` | | off: print only the JSON result |
 | `-v`, `--verbose` | | off |
@@ -600,9 +628,9 @@ sign-in. To try it with the hello sample, from the repository folder:
 
 ```bash
 export ASTROMECH_STORE=sqlite     # PowerShell: $env:ASTROMECH_STORE = "sqlite"
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
 astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by your-name
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
 astromech audit --runbook samples.cli.hello:runbook --run-id demo-1
 ```
 
@@ -612,7 +640,7 @@ each time, or set `--sqlite-path`. A different folder (or `--sqlite-path`) is a
 different store: it shares no lease or history, so a run that finished in one can
 act again in the other.
 
-The file holds run inputs in clear text, and the audit trail can hold script
+The file holds run parameters in clear text, and the audit trail can hold script
 output, so don't commit or share it.
 
 The audit trail goes to a table in the same file (`--audit-store table`, the
@@ -634,26 +662,54 @@ Its limits:
 
 ### The panel
 
-`astromech ui` opens a page in your browser that runs one runbook. To try it with
-the hello sample, from the repository folder:
+`astromech ui` opens a page in your browser that runs a runbook, or a
+[set of them](#runbook-sets). To try it with the hello sample, from the repository
+folder:
 
 ```bash
 astromech ui --runbook samples.cli.hello:runbook
 ```
 
 Fill in the boxes and choose **Run**. The stages and the log follow the run. At a
-gate it stops, shows what you would be approving, and waits for **Approve**. Click
-the monitor to read the whole log. The panel sizes itself to fit the window.
+gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
+and waits for **Approve**. While a stage runs, the middle
+button is **Pause**: the stage finishes, and the run stops before the next one
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. Press the comlink to mute it, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
 ```bash
-astromech ui --runbook samples.cli.hello:runbook --resource demo --input value=off
+astromech ui --runbook samples.cli.hello:runbook --resource demo --parameter value=off
 ```
 
-The panel runs the same `run` and `approve` commands you would type. Each run is a
+The panel runs the same `run`, `pause` and `approve` commands you would type. Each run is a
 program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
 it with `--run-id`; the id is on the left, under what the run is doing.
+
+**Time** is how long the run has really been working. Waiting for a yes doesn't
+count.
+
+**Who used the tokens** shows for a runbook with AI agents, such as the build team.
+Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
+Each bar is one agent's share of the tokens this job has used, leaving out what came
+from the cache. The colour is the same on every bar: green, then yellow once the
+round has used more than 70% of what it may, and red over 90%. At 100% Build stops
+and asks you.
+
+**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
+is Codex. Pick before you choose **Run**. The two bars are your own limits with that
+AI, for the last 5 hours and for the week, and each light is 5%. The panel asks the
+AI's own tool every few minutes, which uses no tokens. If the tool can't say, the
+panel shows "Not available".
+
+A runbook of your own gets these too:
+
+- **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
+  are `ClaudeCode`, `Codex` or both.
+- **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
+  `{"agents": {"Plan": 12033}, "read": 68263, "cached": 56624, "limit": 3}`.
+  `agents` has each one's new tokens, `cached` is how many of the `read` tokens came
+  from the cache, and `limit` is the percentage of its limit used, or `null`.
 
 - **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
   which it uses without being asked. `--store azure` is refused.
@@ -661,20 +717,333 @@ it with `--run-id`; the id is on the left, under what the run is doing.
   can start and approve runs, so keep it to yourself. It changes every time.
 - **Approve records your user name.** As with `astromech approve`, that is a pause,
   not proof of who you are.
-- **If a run needs a look** (its outcome is unknown) or its runbook changed, the
-  panel shows the command to use instead of a button. Check first, then run it.
-- **A runbook that doesn't declare its [inputs](#inputs)** gets no boxes, except
-  for those you give with `--input`.
+- **If a run needs a look** (its outcome is unknown) and the stage can be undone,
+  **Carry on** does that stage again. If it can't be undone, or the runbook
+  changed, the panel shows the command to use instead. Check first, then run it.
+- **A runbook that doesn't declare its [parameters](#parameters)** gets no boxes, except
+  for those you give with `--parameter`.
 - **Each run's log** is in a `panel` folder beside the SQLite file. It holds
   whatever the runbook prints, so don't share it without looking.
 
 | Option | Meaning |
 | --- | --- |
-| `--resource`, `--input`, `--inputs-file` | Fill in the boxes |
+| `--resource`, `--parameter`, `--parameters-file` | Fill in the boxes |
 | `--run-id` | Open a run that has already started |
-| `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker |
+| `--set`, `--sets` | Open a [runbook set](#runbook-sets), or say which folder to pick one from |
+| `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
 | `--port` | The port to use. Default: any free one |
 | `--no-browser` | Print the address without opening it |
+
+### Runbook sets
+
+A set is a JSON file that lists runbooks in the order you use them. To try the
+sample, from the repository folder:
+
+```bash
+astromech ui --sets samples/sets              # pick one on the page
+astromech ui --set samples/sets/hello.json    # open one straight away
+```
+
+With neither, and no `--runbook`, the page picks from a folder called `sets`.
+Loading a set never starts anything.
+
+```json
+{
+  "name": "Cosmos DB failover",
+  "variables": { "Region": "westus" },
+  "required": ["Account"],
+  "environments": {
+    "Test": { "Account": "orders-test" },
+    "Prod": { "Account": "orders-prod" }
+  },
+  "runbooks": [
+    {
+      "name": "Fail over",
+      "runbook": "runbooks.cosmos:failover",
+      "resource": "$(Account)",
+      "parameters": { "account": "$(Account)", "region": "$(Region)" },
+      "browse": { "plan": "../plans" }
+    }
+  ]
+}
+```
+
+| In a set | Meaning |
+| --- | --- |
+| `name` | What the page calls it. Default: the file's name |
+| `variables` | Values for the whole set. To share values between sets, use a [variable group](#variable-groups) |
+| `environments` | Values for each environment. You pick one on the page before the first run, and it stays until every run is put away with **New run** |
+| `required` | Variables that every environment must have a value of its own for. If one is missing, the set doesn't load. A whole-set value doesn't count, so Prod can't quietly use Test's |
+| `runbooks` | The runbooks, in order |
+
+| For each runbook | Meaning |
+| --- | --- |
+| `runbook` | `package.module:name`, as for `--runbook` |
+| `name` | What the page calls it |
+| `resource`, `parameters` | What its boxes start with |
+| `variables` | Values for this runbook only |
+| `browse` | Parameters that are files, and the folder each is picked from |
+| `labels` | What to call each box, such as `{ "path": "Settings file" }`. `"resource"` is **Acts on** |
+| `hide` | Parameters that get no box, like `["python"]`, or `"resource"` to hide **Acts on**. **Show hidden** on the page lists them. The set must give each one a value |
+| `show` | A parameter whose file the page shows, such as `{ "parameter": "request" }`. For one value in a JSON file, add its name as `"part"`. If the parameter has a box, it needs a `browse` folder, and only files in there are shown |
+| `tick` | An optional parameter to show as a tick box: `{ "parameter": "review", "label": "Review it", "value": "yes" }`. Ticked, the run gets the value; unticked, nothing |
+| `link` | What the last web address a stage left is for, such as `"Open pull request"`. The small monitor under **Needs you** shows the Astromech logo during normal running, including when the run resumes after approval, and after success if there is nothing left for you to do. An available page is clickable while the run waits for approval, after success if it leaves work for you, or if the run failed, stopped or paused. Status messages can take the place of the picture or address while the link stays clickable. If the last stage left the address, **Needs you** lights up and the next runbook waits. The picture is taken by the Chrome or Edge on your computer, signed in to nothing, so a private page shows its address or a sign-in page instead |
+| `log_folder` | As `--log-folder` |
+
+`$(Name)` puts a variable's value in `resource` or a parameter. The closest value
+wins: this runbook, then the environment, then the whole set. What you type in a
+box beats them all. A variable with no value stops the run before it starts. The page says
+"From Prod" under a box that the environment you picked fills in, and names the
+[variable group](#variable-groups) if one did.
+
+`$(Plan.run)` is the id of the run that the set's `Plan` runbook last finished, for
+a parameter like `state/$(Plan.run).json`. If its newest run hasn't finished, there is
+no value. With environments, only runs started since the panel opened count, so
+Prod can't pick up a run from Test.
+
+`$(Plan.fingerprint)` is the last fingerprint (`StageOutput` digest) that run
+recorded. Use it to hand on something a person approved: the next runbook can check
+that the file it was given is still the one with that fingerprint. It is read from
+the audit trail, so changing the file doesn't change it.
+
+Folders are found from where the set's file is.
+
+You can start any runbook. When it finishes, the next one starts by itself, while
+the page is open. So when everything it needs comes from the one before, approving
+that one starts it. It stops for an approval, a failure or an empty box, and it
+leaves a run that still needs you alone. Gate a stage that shouldn't run unasked.
+
+If you close the panel and open it again, the set is where you left it: the runs it
+finished are still lit, and nothing starts by itself until you press something. A run
+that was for other values isn't shown. Once the last runbook has finished, the set
+opens ready to go round again. With environments it always opens empty, because the
+panel can't tell which environment a run was for.
+
+Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's
+parameters as plain text too.
+
+#### Lens Temper reviews for Plan
+
+The bounded team's Plan runbook can use your local copy of Lens Temper to review
+a proposed contract through implementation, test strategy and risk lenses.
+The findings and questions appear above the contract for your approval. The review
+is advisory, and you decide whether to approve. Enabling it costs three extra AI
+reviews, by the AI you picked and with [a model you can set](#each-roles-model). [Lens Temper](https://github.com/540lyle/lens-temper)
+
+Add a `tick` to the Plan entry in your set's `runbooks` list. Set `LensTemperFolder`
+to the path of your local Lens Temper folder in your variables or a variable group.
+
+```json
+{
+  "name": "Plan",
+  "runbook": "samples.cli.bounded_team.plan:runbook",
+  "tick": {
+    "parameter": "lens-temper",
+    "label": "Review with Lens Temper",
+    "value": "$(LensTemperFolder)"
+  }
+}
+```
+
+Turn on **Review with Lens Temper** in the panel for each run you want reviewed.
+When running Plan through a set from the command line, pass
+`--parameter lens-temper=yes` to use the folder configured in the set. When running the Plan
+runbook directly, pass `--parameter lens-temper=<folder>` with the path to your
+folder. Leaving the switch off or the parameter unset or blank skips the reviews.
+
+#### Each role's model
+
+The bounded team's Plan runbook has a parameter for the model of each role. Claude Code and
+Codex have their own, so changing AI never mixes them up:
+
+| Role | Claude Code | Codex |
+| --- | --- | --- |
+| Planner | `claude-planner` | `codex-planner` |
+| Coder | `claude-coder` | `codex-coder` |
+| Enforcer | `claude-enforcer` | `codex-enforcer` |
+| Code Reviewer | `claude-code-reviewer` | `codex-code-reviewer` |
+| Release Manager | `claude-release-manager` | `codex-release-manager` |
+| All three Lens Temper reviewers | `claude-lens-temper` | `codex-lens-temper` |
+
+Left empty, a role uses its usual model, which the parameter's description names. To keep
+your choices in a [variable group](#variable-groups), use a variable for each one in the
+set. Give each an empty value in the set's own variables, so a group only needs the ones
+you want to change:
+
+```json
+{
+  "variables": { "CodexCoder": "", "CodexPlanner": "" },
+  "runbooks": [
+    {
+      "name": "Plan",
+      "runbook": "samples.cli.bounded_team.plan:runbook",
+      "parameters": { "codex-coder": "$(CodexCoder)", "codex-planner": "$(CodexPlanner)" }
+    }
+  ]
+}
+```
+
+- **Before any AI is used,** the log says which model each role has. The contract you
+  approve lists them too, and Build and Release use those.
+- **Codex:** a model you don't have stops the run at the start, with the ones you do have.
+- **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
+  misspelled one stops the run when that role starts work.
+- **Give the Coder a different model from its reviewers.** With the same one they are more
+  likely to miss the same things, so the log warns you.
+
+### Variable groups
+
+A variable group is a named list of values that any set can use, so you keep a
+project's repo, branch and folders in one place. A set only says where they go,
+such as `"parameters": { "repo": "$(Repo)" }`. Use another group, and the same set
+works on another project.
+
+**Active group** on the panel is the group the set uses. Press the red **Library**
+button beside it to open the library. It works with or
+without a runbook set loaded. Your groups are on the left, and **Search** narrows
+them by group name, variable name or value. The chosen group is on the right.
+
+- **Add** one with **New group**. While a set is loaded, it starts with the names
+  the set still needs.
+- **Change** its name, variables and values in place. **Add a variable** and
+  **Remove** add and take away rows.
+- **Copy** makes a new group with the same variables and image, under a new name.
+  No set uses it yet.
+- **Delete group** asks first, and names every set that uses the group.
+
+Nothing is saved until you press **Save**. If you leave a group with unsaved
+changes, the page asks first. **Used by** lists every set that uses the group,
+by where its file is, and whether that is for everything or for one runbook.
+
+Every group has an ID, a number shown in small text on its page. It stays the
+same when you rename the group and is never given to another. Sets don't use it:
+they say `$(Name)` as before.
+
+A group can have an **image**: a PNG, JPEG or WebP. The holo pad in the bottom
+right shows it as a hologram, or shows the group's name if there is no image. A
+small window has no pad. A big picture is made smaller before it is saved.
+Astromech keeps its own copy, so you can move or delete the original. Deleting
+the group deletes the copy. If Windows animations are off, the hologram stays
+still.
+
+While a set is loaded, say what the chosen group is for in it, and press
+**Save**:
+
+| For | Meaning |
+| --- | --- |
+| **Not used** | This set ignores it |
+| **Everything** | Every runbook in the set can use it |
+| **Only** a runbook | Just that runbook can use it |
+
+A set can use several groups. If a name is in more than one place, the first of
+these wins:
+
+1. What you type in a box
+2. A group for only this runbook
+3. The runbook's own `variables` in the set
+4. The environment
+5. A group for everything
+6. The set's `variables`
+
+Two groups for the same thing can't both set a name. The panel refuses it and says
+which name, so you never have to guess which one won.
+
+- **If nothing sets a name,** the page says which one, and the run doesn't start.
+- **A run keeps the values it started with.** Changing a group later doesn't change it.
+- **What a group is for can't change while the set has a run.** Choose **New run** on
+  each runbook first.
+- **Don't put passwords or keys in a group.** Values are kept as plain text.
+- **Groups are kept in** `variable-groups.json`, beside the SQLite file. It also says
+  which sets use them, by where the set's file is. If you move a set, pick its
+  groups again. A file from before groups had IDs is still read.
+- **Images are kept in** the `variable-group-images` folder beside that file.
+
+#### Groups from the command line
+
+`astromech groups` does what the library on the page does, with the same rules.
+It uses the file beside the SQLite store, or the one `--groups-file` names.
+
+```bash
+astromech groups list
+astromech groups create Website Repo=https://example.com/site Branch=main
+astromech groups show Website                  # its values, and the sets that use it
+astromech groups set Website Branch=release    # add or change a variable
+astromech groups remove Website Branch
+astromech groups rename Website Site
+astromech groups use Site --set sets/deploy.json --everything
+astromech groups use Site --set sets/deploy.json --name Plan   # one runbook
+astromech groups use Site --set sets/deploy.json --unused
+astromech groups delete Site --even-if-used    # the flag is needed if a set uses it
+```
+
+The command line can't tell whether an open panel has a run of the set, so it
+doesn't refuse a change for that reason. Images are set on the page.
+
+### Running a set from the command line
+
+```bash
+export ASTROMECH_STORE=sqlite
+astromech plan --set sets/deploy.json --environment Test       # starts nothing
+astromech run --set sets/deploy.json --environment Test --run-id 42
+```
+
+`--run-id` names one **trip** through the set. Each runbook's own run is called
+`<run id>-<runbook name>`, such as `42-Plan`, and `$(Plan.run)` and
+`$(Plan.fingerprint)` come only from this trip's Plan, once it has finished.
+
+`run` goes through the runbooks in order. It stops at an approval, a failure, a
+pause, a missing value, or (exit 6) a web address left for a person. Give the
+same command again to carry on. Finished runbooks aren't run again, a run that
+has begun keeps its values, and the trip keeps its environment.
+
+```bash
+astromech status --set sets/deploy.json --run-id 42            # every runbook
+astromech approve --set sets/deploy.json --name Apply --run-id 42 --stage swap --by ann
+astromech run --set sets/deploy.json --run-id 42               # carries on
+```
+
+- `--name Plan` runs or acts on one runbook. `approve`, `pause`, `reopen`,
+  `repin` and `audit` need it.
+- `--parameter` and `--resource` beat what the set says, as typing in a box does.
+  They go to each runbook still to start that takes them, or with `--name` to that
+  one alone. A value the set hides can't be changed. A set's tick box is
+  `--parameter name=yes`.
+- A group is tied to a set by where the set's file is. On another computer, pick
+  groups with `--group NAME` or `--group NAME=RUNBOOK`; nothing is saved.
+
+In Azure DevOps, keep the set and the groups file in the repository and name the
+groups with `--group`. The runner and approver connections are set up as in the
+[pipeline sample](#the-azure-devops-sample):
+
+```yaml
+variables:
+  ASTROMECH_TABLE_ENDPOINT: https://<account>.table.core.windows.net
+  ASTROMECH_GROUPS_FILE: $(Build.SourcesDirectory)/sets/variable-groups.json
+  ASTROMECH_CREDENTIAL: azure-pipelines
+stages:
+- stage: Run
+  jobs:
+  - job: run
+    steps:
+    - task: AzureCLI@2
+      name: set
+      env: { SYSTEM_ACCESSTOKEN: $(System.AccessToken) }
+      inputs:
+        azureSubscription: runner-connection
+        addSpnToEnvironment: true
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: >
+          astromech run --set sets/deploy.json --environment Test
+          --run-id $(Build.BuildId) --group Website --wait-ok
+# The approval stage then runs, with the approver connection:
+#   astromech approve --set sets/deploy.json --name $(runbook) --run-id $(Build.BuildId)
+#     --stage $(stage) --by <who approved>
+# and a last stage gives the same `run` command again to carry on.
+```
+
+`$(runbook)` and `$(stage)` there stand for the first step's output variables.
+`runId` stays the trip's id, so it can be passed back as `--run-id`.
 
 ### Scomp Trace
 
@@ -707,6 +1076,65 @@ this computer could, while it is running.
 | `--port` | The port to use. Default: any free one |
 | `--no-browser` | Print the address without opening it |
 
+### Showing what a yes is for
+
+A gated stage can show something to read first, such as a plan or a pull request.
+Give its handler a `for_approval` method that returns the text:
+
+```python
+def for_approval(self, ctx: StageContext) -> str:
+    return Path(ctx.parameters["plan"]).read_text(encoding="utf-8")
+```
+
+`astromech status` prints it while the run waits, and the panel shows it above the
+parameters. The panel takes a yes only for the text you were shown: if the text
+changes, you have to read it again, and if it can't be read, **Approve** stays
+off. `astromech approve` doesn't check this.
+
+### Asking only when it's needed
+
+Some gated stages often have nothing to approve, such as one that allows more tries
+when the first ones fail. Give the handler an `approval_needed` method:
+
+```python
+def approval_needed(self, ctx: StageContext) -> bool:
+    return tries_failed(ctx.parameters["file"])
+```
+
+If it returns `False`, the stage is passed over: nobody is asked, and `act` isn't
+called. Anything else asks for a yes, and so does an error. It should only read.
+
+### Sharing a light on the panel
+
+Stages that do the same job again can share one light, so a runbook with several
+tries doesn't fill the panel:
+
+```python
+Stage("code-1", light="code", light_says="Round 1")
+Stage("code-2", light="code", light_says="Round 1")
+Stage("code-3", light="code", light_says="Round 2")
+```
+
+The light shows the latest of them that has begun, with its words underneath. When a
+stage with new words begins, every shared light starts again with those words. A gated
+stage can share a light too: it shows there while it waits for its approval. If a
+stage turns the work down, it can call `ctx.record_output(StageOutput(sent_back=True))`,
+and its light goes dark and says "Sent back". The command line still lists every stage.
+
+### Pausing a run
+
+`astromech pause` asks a run that is going to stop before its next stage:
+
+```bash
+astromech pause --runbook samples.cli.hello:runbook --run-id 42
+```
+
+The stage that is going always finishes, so nothing is left half done. Then the
+run ends `paused` (exit 6), and running the same run id again carries on. If the
+next stage needs a yes, the run stops there and waits for that instead.
+`--cancel` takes it back while the run is still going. `--by` says who asked, and
+goes in the audit trail when the run stops.
+
 ### Exit codes
 
 | Code | Meaning | What to do |
@@ -717,8 +1145,11 @@ this computer could, while it is running.
 | 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
-| 6 | Paused: Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to keep waiting |
-| 64 | Bad request: unknown runbook, run or stage, or a missing setting | Read the message and fix the command |
+| 6 | Paused: someone [asked it to](#pausing-a-run), or Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to carry on |
+| 64 | Bad request: unknown runbook, run or stage, a missing setting, or a set value that is missing | Read the message and fix the command |
+
+With `--set`, `run` also ends 6 when a runbook finishes and leaves a web address
+for a person; give the command again to go on.
 
 ### Azure DevOps output
 
@@ -735,7 +1166,9 @@ Inside Azure DevOps (`TF_BUILD=True`, or `--log-format azure-devops`):
 | `outcome` | `succeeded`, `failed`, `waiting-for-approval`, `indeterminate`, `busy`, `runbook-changed`, `paused`, `bad-request`, or the command's own outcome (`approved`, `reopened`, `repinned`, `plan`...) |
 | `exitCode` | The exit code |
 | `stage` | The stage the run stopped on, if any |
-| `runId` | The run id |
+| `runId` | The run id (with `--set`, the trip's: what you gave as `--run-id`) |
+| `runbook` | With `--set`: the runbook the trip is at |
+| `runbookRunId` | With `--set`: that runbook's own run id |
 | `auditHeadHash` | Set by `audit` when the chain is intact |
 
 Reference them from a later stage as
@@ -832,7 +1265,7 @@ loop:
 4. Any other code ends the pipeline.
 
 [Calling Astromech from any tool](calling-astromech.md) gives the full
-contract: inputs, the run id, how the approver is passed in, exit codes and
+contract: parameters, the run id, how the approver is passed in, exit codes and
 results. These samples follow it:
 
 | Caller | Sample | Signs in with |
@@ -901,6 +1334,7 @@ stage per gate.
 | Exit 64, `say where the state lives` | No storage set | Set `ASTROMECH_TABLE_ENDPOINT` or a connection string |
 | Exit 64, `a connection string is for a local emulator only` | The connection string names an Azure endpoint, or leaves out `TableEndpoint` / `BlobEndpoint` | In Azure use `--table-endpoint` and an identity; for Azurite name each endpoint as `http://127.0.0.1:...` |
 | Exit 64, `cannot import runbook module` | Wrong `--runbook`, or wrong folder | Run from the folder that holds the package |
+| `--input is now --parameter` | Inputs are now called parameters everywhere | Use `--parameter` and `--parameters-file`. In a set, use `"parameters"` and, in `show` and `tick`, `"parameter"`. In a runbook's code, `Parameter`, `parameters=`, `ctx.parameters` and `from_parameter`. In a script, `ASTROMECH_PARAMETER_<NAME>`: Astromech can't warn you about an old name there |
 | `must all differ` | Two stores share a table name | Give state, approvals and audit their own tables |
 | `the azure-pipelines credential needs these environment variables` | Not in an `AzureCLI@2` task, or `SYSTEM_ACCESSTOKEN` not mapped | Use `AzureCLI@2` and map `SYSTEM_ACCESSTOKEN` |
 | `Astromech will not run az work on this account` | The az guard refused a work or blocked account | Use a personal account ([section 5](#5-use-the-azure-cli-safely-the-az-guard)) and run again |
@@ -981,20 +1415,20 @@ $runbook = New-AstroRunbook -Name 'try-local' -Stages @(
     New-AstroStage -Id 'look' -ReadOnly -Act { "setting is $script:setting" }
     New-AstroStage -Id 'apply' -Gated -Irreversible `
         -Observe { $script:setting } `
-        -Desired { $args[0].Inputs['value'] } `
-        -Act     { $script:setting = $args[0].Inputs['value'] }
+        -Desired { $args[0].Parameters['value'] } `
+        -Act     { $script:setting = $args[0].Parameters['value'] }
 )
 
 $id = "local-$(Get-Random)"
 
 # Job 1: runs 'look', stops at the gate.
-Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Inputs @{ value = 'on' } -Context $ctx
+Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Parameters @{ value = 'on' } -Context $ctx
 
 # The approver records the approval.
 Approve-AstroStage -Context $ctx -Runbook $runbook -RunId $id -StageId 'apply' -By 'alice' -Evidence 'CHG-1' | Out-Null
 
 # Job 2: same run id. 'look' is skipped, 'apply' runs.
-Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Inputs @{ value = 'on' } -Context $ctx
+Invoke-AstroRunbook -Runbook $runbook -RunId $id -ResourceId 'demo' -Parameters @{ value = 'on' } -Context $ctx
 
 Get-AstroRunStatus -Context $ctx -Runbook $runbook -RunId $id
 (Test-AstroAudit -Context $ctx -Runbook $runbook -RunId $id).Ok   # True
@@ -1034,7 +1468,7 @@ $runbook = New-AstroRunbook -Name 'tag-group' -Version '1.0.0' -Stages @(
 )
 
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
+    -Parameters @{ value = $Value } -Context (New-AstroContext -StorageAccount $StorageAccount)
 ```
 
 A full, commented copy is
@@ -1060,7 +1494,7 @@ With no reversibility switch, a stage is reversible. Give `-Observe` and
 result is checked after `-Act`. Without them, the stage runs at most once.
 
 Each script block gets one argument (`$args[0]`) with `RunbookId`, `RunId`,
-`ResourceId`, `StageId`, `Inputs`, `FencingToken`, and `EnsureLease()` to
+`ResourceId`, `StageId`, `Parameters`, `FencingToken`, and `EnsureLease()` to
 re-check the lease inside a long `-Act`.
 
 ### Slow Azure changes in Automation
@@ -1119,7 +1553,7 @@ New-AstroRunbookStage -Id 'rotate' -Gated -Irreversible -Runbook 'Rotate-Key-Py'
 # A Python script on the Hybrid Worker this job runs on.
 New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
     -Script 'scripts/set_key.py' -Arguments 'setting' `
-    -Check 'scripts/get_key.py' -Want { $args[0].Inputs['value'] }
+    -Check 'scripts/get_key.py' -Want { $args[0].Parameters['value'] }
 ```
 
 `New-AstroRunbookStage` takes `-Id`, the policy switches, `-Observe`,
@@ -1130,7 +1564,7 @@ New-AstroScriptStage -Id 'apply' -Gated -Irreversible -Shell python `
 | --- | --- |
 | `-Runbook` | The child runbook's name |
 | `-AutomationAccountId` | The account's resource id. Default: `ASTROMECH_AUTOMATION_ACCOUNT_ID` |
-| `-Parameters` | The child's parameters: text, a number, `$true`/`$false`, or a script block given the stage context (`{ $args[0].Inputs['vault'] }`). Sent as text |
+| `-Parameters` | The child's parameters: text, a number, `$true`/`$false`, or a script block given the stage context (`{ $args[0].Parameters['vault'] }`). Sent as text |
 | `-RunOn` | A Hybrid Worker group for the child job. Default: in Azure |
 | `-ResourceManagerHost` | Only for a sovereign cloud |
 
@@ -1156,8 +1590,8 @@ in the account and is not. Python runbooks read positional arguments
 `New-AstroScriptStage` follows the CLI's `ScriptStage` rules exactly: exit 0
 means done; a missing interpreter or an edited script means nothing ran
 ("safe to run again"); a script past `-TimeoutSeconds` (default: the stage's
-`-MaxMinutes`) is stopped and its outcome is unknown; inputs arrive as
-`ASTROMECH_INPUT_<NAME>` environment variables; output streams to the job log
+`-MaxMinutes`) is stopped and its outcome is unknown; parameters arrive as
+`ASTROMECH_PARAMETER_<NAME>` environment variables; output streams to the job log
 with secret-looking strings masked. `-Check` and `-Want` work like `check` and
 `want`, and `-BusyCheck` like `busy_check`. `-Arguments`, `-Environment` (a
 hashtable, not for secrets) and `-WorkingDirectory` match `args`, `env` and
@@ -1195,7 +1629,7 @@ in flight: the name is part of every storage key.
 | `-Runbook` | From `New-AstroRunbook` | required |
 | `-RunId` | Names this piece of work. Pass the same value to every job of the run | required |
 | `-ResourceId` | What the run acts on; one lease per resource | required |
-| `-Inputs` | Run parameters, fixed for the life of the run id | `@{}` |
+| `-Parameters` | Run parameters, fixed for the life of the run id | `@{}` |
 | `-StartedBy` | Who asked for the run | `automation` |
 | `-Context` | From `New-AstroContext` | built from `ASTROMECH_STORAGE_ACCOUNT` |
 | `-TimeBudgetMinutes` | When to stop cleanly between stages | 165 |
@@ -1374,7 +1808,7 @@ Samples are in [samples](../samples/README.md): `samples/cli` for the CLI and
 Start with `hello`, then pick the sample in your language. The
 [CLI samples guide](../samples/cli/README.md) and the
 [Automation samples guide](../samples/automation/README.md) give each one's
-inputs, stages and exact commands. Run the CLI samples from the repo root.
+parameters, stages and exact commands. Run the CLI samples from the repo root.
 
 | Sample | What it does | Written in | Needs |
 | --- | --- | --- | --- |

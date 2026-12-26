@@ -1,5 +1,5 @@
 # Check that the account writes in the run's `region` and is healthy. Read-only.
-# Exits 1 if not. Inputs: group, account, region.
+# Exits 1 if not. Parameters: group, account, region.
 #
 # Run by the `verify` stage of samples/cli/cosmos_failover_pwsh/runbook.py, after the
 # failover. The failover stage already checked the write region; this also
@@ -8,10 +8,10 @@
 $ErrorActionPreference = 'Stop'
 # "West US" and "westus" are the same region.
 function Format-Region([string] $Region) { ($Region -replace ' ', '').ToLower() }
-$target = Format-Region $env:ASTROMECH_INPUT_REGION
-$account = $env:ASTROMECH_INPUT_ACCOUNT
+$target = Format-Region $env:ASTROMECH_PARAMETER_REGION
+$account = $env:ASTROMECH_PARAMETER_ACCOUNT
 # Read-only: a fresh look at the account after the failover.
-$json = az cosmosdb show --resource-group $env:ASTROMECH_INPUT_GROUP --name $account --output json
+$json = az cosmosdb show --resource-group $env:ASTROMECH_PARAMETER_GROUP --name $account --output json
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $found = $json | Out-String | ConvertFrom-Json
 $current = Format-Region $found.writeLocations[0].locationName

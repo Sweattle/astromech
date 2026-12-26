@@ -95,9 +95,9 @@ for all of them.
 
 Some words you'll see below:
 
-- **Inputs** are the `--input name=value` values you pass to `run`. Scripts
-  receive them as environment variables named `ASTROMECH_INPUT_<NAME>`, so
-  `--input group=my-group` becomes `ASTROMECH_INPUT_GROUP`.
+- **Parameters** are the `--parameter name=value` values you pass to `run`. Scripts
+  receive them as environment variables named `ASTROMECH_PARAMETER_<NAME>`, so
+  `--parameter group=my-group` becomes `ASTROMECH_PARAMETER_GROUP`.
 - **Read-only** stages only look; they are always safe to run again.
 - **Irreversible** stages make a change that can't simply be undone. If one
   starts and never reports back, Astromech won't run it again by itself; the
@@ -117,9 +117,9 @@ JSON file, so it runs anywhere with no cloud account. Its stages are Python
 classes, each with `observe` (what's there now), `desired` (what we want) and
 `act` (make it so).
 
-**Inputs**
+**Parameters**
 
-| Input | Meaning | Default |
+| Parameter | Meaning | Default |
 | --- | --- | --- |
 | `path` | The JSON file to write | `hello-world.json` |
 | `value` | The value the `apply` stage sets | `on` |
@@ -135,9 +135,9 @@ classes, each with `observe` (what's there now), `desired` (what we want) and
 
 ```bash
 astromech plan    --runbook samples.cli.hello:runbook
-astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
 astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by alice
-astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --input path=hello-world.json --input value=on
+astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
 astromech status  --runbook samples.cli.hello:runbook --run-id demo-1
 ```
 
@@ -160,9 +160,9 @@ Python class. Pick the one in your language; they behave the same.
 Each folder has two scripts: a **set** script that writes a key to the file, and
 a **get** script that prints a key (or `unset`).
 
-**Inputs**
+**Parameters**
 
-| Input | Meaning | Default |
+| Parameter | Meaning | Default |
 | --- | --- | --- |
 | `path` | The JSON file to write | `script-demo.json` |
 | `value` | The value the `apply` stage sets | `on` |
@@ -178,9 +178,9 @@ a **get** script that prints a key (or `unset`).
 **Run it** (swap `script_python` for `script_pwsh` or `script_csharp`)
 
 ```bash
-astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
+astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --parameter path=script-demo.json --parameter value=on
 astromech approve --runbook samples.cli.script_python:runbook --run-id py-1 --stage apply --by alice
-astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --input path=script-demo.json --input value=on
+astromech run     --runbook samples.cli.script_python:runbook --run-id py-1 --resource demo --parameter path=script-demo.json --parameter value=on
 ```
 
 ## script_bash_az
@@ -194,9 +194,9 @@ you already have. Other tags on the group are left alone.
 **Needs:** `bash` and `az` on PATH, and `az login`. In a pipeline, an AzureCLI
 task or a federated login does the login for you.
 
-**Inputs**
+**Parameters**
 
-| Input | Meaning | Default |
+| Parameter | Meaning | Default |
 | --- | --- | --- |
 | `group` | The resource group to tag (must exist) | required |
 | `value` | The tag's value | `on` |
@@ -212,9 +212,9 @@ task or a federated login does the login for you.
 **Run it**
 
 ```bash
-astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
+astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --parameter group=my-group --parameter value=on
 astromech approve --runbook samples.cli.script_bash_az:runbook --run-id az-1 --stage tag --by alice
-astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --input group=my-group --input value=on
+astromech run     --runbook samples.cli.script_bash_az:runbook --run-id az-1 --resource my-group --parameter group=my-group --parameter value=on
 ```
 
 ## The Cosmos DB failover samples
@@ -238,9 +238,9 @@ instead. These samples don't do that.
 The account must write in **one** region. Accounts that write in several
 regions have no single write region to move.
 
-**Inputs**
+**Parameters**
 
-| Input | Meaning | Example |
+| Parameter | Meaning | Example |
 | --- | --- | --- |
 | `group` | The account's resource group | `my-group` |
 | `account` | The Cosmos DB account name | `my-account` |
@@ -277,9 +277,9 @@ regions have no single write region to move.
 
 ```bash
 astromech plan    --runbook samples.cli.cosmos_failover_python:runbook
-astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
+astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --parameter group=my-group --parameter account=my-account --parameter region=westus
 astromech approve --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --stage failover --by alice --evidence CHG-123
-astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --input group=my-group --input account=my-account --input region=westus
+astromech run     --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1 --resource my-account --parameter group=my-group --parameter account=my-account --parameter region=westus
 astromech audit   --runbook samples.cli.cosmos_failover_python:runbook --run-id cf-1
 ```
 
@@ -312,7 +312,7 @@ steps.
 | Exit 4 | Another run holds the resource | Wait, then try again |
 | Exit 5 | The runbook's code or scripts changed since the run began | Put the old code back, or have an approver run `astromech repin` |
 | Exit 6 | Paused: Azure is still working on a step. Nothing is wrong | Run the same run id again; it carries on waiting |
-| `set the run input group=<...>` | An input is missing | Add the `--input` it names |
+| `set the run parameter group=<...>` | A parameter is missing | Add the `--parameter` it names |
 | `az is not on PATH` | The Azure CLI isn't installed or found | Install `az` and run `az login` |
 | `Astromech will not run az work on this account` | az is signed in to a work or blocked account | Sign az in to a personal account (see [the az account guard](#the-az-account-guard)), then run again |
 
@@ -332,7 +332,7 @@ a Python 3.10 runbook, and `Astro-Child-PS51`, a PowerShell 5.1 runbook with a
 
    ```bash
    astromech run --runbook samples.cli.child_runbook:runbook --run-id child-1 \
-       --resource demo --input message="hello from the parent"
+       --resource demo --parameter message="hello from the parent"
    ```
 
 4. It stops at `ps51-child` (exit 2). Approve it, then run the same command again.

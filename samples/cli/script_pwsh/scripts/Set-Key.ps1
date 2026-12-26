@@ -1,12 +1,12 @@
-# Set KEY in the demo JSON file to VALUE (or to the run's `value` input).
+# Set KEY in the demo JSON file to VALUE (or to the run's `value` parameter).
 #   pwsh -File Set-Key.ps1 KEY [VALUE]
-# The file is the run's `path` input (default script-demo.json).
+# The file is the run's `path` parameter (default script-demo.json).
 param(
     [Parameter(Mandatory)] [string] $Key,
-    [string] $Value = $(if ($env:ASTROMECH_INPUT_VALUE) { $env:ASTROMECH_INPUT_VALUE } else { 'on' })
+    [string] $Value = $(if ($env:ASTROMECH_PARAMETER_VALUE) { $env:ASTROMECH_PARAMETER_VALUE } else { 'on' })
 )
 $ErrorActionPreference = 'Stop'
-$path = if ($env:ASTROMECH_INPUT_PATH) { $env:ASTROMECH_INPUT_PATH } else { 'script-demo.json' }
+$path = if ($env:ASTROMECH_PARAMETER_PATH) { $env:ASTROMECH_PARAMETER_PATH } else { 'script-demo.json' }
 
 $data = [ordered]@{}
 if (Test-Path $path) {

@@ -11,7 +11,7 @@ in samples/automation/child-runbook/children:
 Then, with ASTROMECH_AUTOMATION_ACCOUNT_ID set to the account's resource id:
 
     astromech run --runbook samples.cli.child_runbook:runbook --run-id child-1 \\
-        --resource demo --input message="hello from the parent"
+        --resource demo --parameter message="hello from the parent"
 
 `ps51-child` is irreversible and gated: the first run stops there (exit 2)
 until `astromech approve --stage ps51-child` records an approval.
@@ -28,7 +28,7 @@ from __future__ import annotations
 from astromech.automation_jobs import AutomationRunbookStage
 from astromech.models import Reversibility, Stage
 from astromech.runner import Runbook
-from astromech.scripts import from_input
+from astromech.scripts import from_parameter
 
 runbook = Runbook("child-runbook", [
     # A Python 3 runbook. Reversible (the default): if a run cannot tell how
@@ -38,8 +38,8 @@ runbook = Runbook("child-runbook", [
     (Stage("python-child"),
      AutomationRunbookStage("Astro-Child-Py")),
     # A PowerShell 5.1 runbook, gated and irreversible: started at most once.
-    # Its Message parameter is the run's "message" input.
+    # Its Message parameter is the run's "message" parameter.
     (Stage("ps51-child", Reversibility.IRREVERSIBLE, gated=True),
      AutomationRunbookStage("Astro-Child-PS51",
-                            parameters={"Message": from_input("message", "hello")})),
+                            parameters={"Message": from_parameter("message", "hello")})),
 ], version="1.0.0")

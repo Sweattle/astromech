@@ -20,7 +20,7 @@ precise reference that sits on top of it.
 - [`approvals`](#module-approvals) — approvals and repins, in a store of their own
 - [`versioning`](#module-versioning) — the runbook fingerprint a run is pinned to
 - [`leasekeeper`](#module-leasekeeper) — lease heartbeat and "still mine?" check
-- [`models`](#module-models) — stages, inputs, states, gate policy
+- [`models`](#module-models) — stages, parameters, states, gate policy
 - [`clock`](#module-clock) — time seam
 - [`locking`](#module-locking) — fenced lease lock
 - [`ledger`](#module-ledger) — idempotent operation ledger
@@ -42,15 +42,26 @@ returns one; the current directory is searched first).
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `plan` | List the stages, their reversibility and gates, and the [inputs](#declared-inputs) the runbook declares (`Inputs: none` if it declares an empty list, no line if it declares nothing). With `--run-id`, also each stage's state and the next stage. Needs no store without `--run-id`. | 0 |
-| `run` | `Runner.run` for `--run-id` on `--resource` with `--input key=value` / `--inputs-file`. Safe to repeat. `--wait-ok` turns 2 into 0. Refuses (64) before doing anything if its identity can write to the approvals table, unless `--allow-self-approval`; never checked against a local emulator. | the outcome's |
-| `status` | Report a run from its run record and ledger. A run marked running with no live lease reports 3 (the worker stopped part way); with a live lease, 4. | the run's |
+| `plan` | List the stages, their reversibility and gates, and the [parameters](#declared-parameters) the runbook declares (`Parameters: none` if it declares an empty list, no line if it declares nothing). With `--run-id`, also each stage's state and the next stage. Needs no store without `--run-id`. | 0 |
+| `run` | `Runner.run` for `--run-id` on `--resource` with `--parameter key=value` / `--parameters-file`. Safe to repeat. `--wait-ok` turns 2 into 0. Refuses (64) before doing anything if its identity can write to the approvals table, unless `--allow-self-approval`; never checked against a local emulator. | the outcome's |
+| `status` | Report a run from its run record and ledger. At a gate, `for_approval` has what the stage's handler shows (`text`), or why it can't be shown (`problem`). A run marked running with no live lease reports 3 (the worker stopped part way); with a live lease, 4. | the run's |
+| `pause` | Ask a run that is going to stop before its next stage (`RunLog.ask_pause`), as `--by`. The stage that is going finishes; then the run ends `paused` (6) and `run` carries on. A gate that needs an approval comes first. `--cancel` takes it back. Refuses (64) when nothing is running the run. | 0 |
 | `approve` | Record that `--by` (required: the caller says who) approved `--stage`, with `--evidence` (alias `--reference`) pointing at the caller's record. Insert-only: if the stage is already approved, that approval stands (outcome `already-approved`). Does not run anything. `--require-distinct-approver` refuses (64) when every approver named is the run's `started_by`. | 0 |
 | `repin` | Approver escape: accept that the runbook's code changed since the run began, with `--by` and `--reason` (both required). Writes a `Repin` to the approvals table and a `runbook-repin-recorded` audit record; the next `run` moves the pin. Insert-only (outcome `already-repinned`); `not-needed` if nothing changed. 64 for a finished run or a run with no pin. | 0 |
 | `audit` | Print the run's audit trail and `verify_chain` it. Sets output variable `auditHeadHash`. | 0 intact, 1 broken, missing or empty |
 | `reopen` | Operator escape: take the resource's lease and `OperationLedger.reopen` a stuck or failed `--stage`, with `--reason` and `--by`. An irreversible stage also needs `--confirm-irreversible`. Marks the run "needs a look" until it is run again. | 0, or 4 if busy |
-| `ui` | The panel: serve a page on `127.0.0.1` that runs one runbook, until Ctrl+C. It starts `run` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--input` and `--inputs-file` fill in the page and start nothing; `--run-id` opens an existing run. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
+| `ui` | The panel: serve a page on `127.0.0.1` that runs one `--runbook`, or a runbook set (`--set FILE`, or one picked on the page from `--sets FOLDER`), until Ctrl+C. It starts `run`, `pause` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--parameter` and `--parameters-file` fill in the page and start nothing; `--run-id` opens an existing run. A set can use [variable groups](user-guide.md#variable-groups), kept in `variable-groups.json` beside the SQLite file. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
 | `scomp` | Scomp Trace: serve a live log as a web page on `127.0.0.1` until Ctrl+C. Takes a log file, or a folder (its newest `.log`). Needs no runbook or store, and only reads. `--port`, `--no-browser`. | 0, or 64 for no such log or a port in use |
+| `groups` | `list`, `show`, `create`, `set`, `remove`, `rename`, `delete` (`--even-if-used`) and `use` (`--set FILE` with `--everything`, `--name RUNBOOK` or `--unused`) the [variable groups](user-guide.md#variable-groups). Needs no runbook or run store; `--store` defaults to `sqlite`. | 0, or 64 |
+
+`plan`, `run`, `status`, `pause`, `approve`, `reopen`, `repin` and `audit` take
+`--set FILE` (not with `--runbook`) and `--name RUNBOOK`; `--run-id` then names a
+trip, and each runbook's run is `<run id>-<name>`. `run` without `--name` runs
+the set in order; `status` without it reports every runbook. `plan` and `run`
+also take `--environment`, `--group NAME[=RUNBOOK]` (repeatable) and
+`--groups-file` `ASTROMECH_GROUPS_FILE` (as do `groups` and `ui`). Results add
+`runbook` and `runbook_run_id`; `run_id` stays the trip's. See
+[the user guide](user-guide.md#running-a-set-from-the-command-line).
 
 `run`, `approve` and `reopen` do nothing and exit 5 (outcome `runbook-changed`)
 when the runbook's fingerprint is not the one the run is pinned to and no repin
@@ -60,16 +71,16 @@ Every result with a run carries `runbook_version` (`state`: `ok`, `unpinned`,
 a run prints the runbook's version.
 
 Exit codes: 0 done, 1 failed, 2 waiting for approval, 3 needs a look, 4 busy,
-5 runbook changed since the run began, 6 paused (Azure is still working on a
-step; run the same run id again to keep waiting), 64
+5 runbook changed since the run began, 6 paused (someone asked, or Azure is still working on a
+step; run the same run id again to carry on), 64
 bad request (unknown runbook, run or stage; missing settings; a reused run id with
-other inputs; inputs that do not fit what the runbook declares). An unexpected error (sign-in, network) reports 3 with the reason, not
+other parameters; parameters that do not fit what the runbook declares). An unexpected error (sign-in, network) reports 3 with the reason, not
 a traceback.
 
 Output: plain text on stdout. With `TF_BUILD=True` (or `--log-format azure-devops`)
 it adds Azure DevOps logging commands: `task.logissue` for errors and warnings,
 `##[group]` around the stage list, and output variables `outcome`, `exitCode`,
-`stage`, `runId`. `--result-file` writes the JSON result; `--json` prints only it.
+`stage`, `runId` (with `--set`, also `runbook` and `runbookRunId`). `--result-file` writes the JSON result; `--json` prints only it.
 
 Settings (flag, then environment variable): `--runbook` `ASTROMECH_RUNBOOK`;
 `--run-id` `ASTROMECH_RUN_ID`, then `BUILD_BUILDID`; `--resource`
@@ -132,15 +143,26 @@ stage started with a plain REST call (no SDK poller):
 
 `stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none).
 
+A gated stage's handler can have `approval_needed(ctx) -> bool` (`AsksIfNeeded`).
+`False` passes the stage over: nobody is asked and `act` isn't called. Anything else,
+an error too, asks for approval. It must only read.
+
 ### `StageContext` (frozen dataclass)
 
-`runbook_id`, `run_id`, `resource_id`, `stage`, `inputs: Mapping[str, str]`,
+`runbook_id`, `run_id`, `resource_id`, `stage`, `parameters: Mapping[str, str]`,
 `fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
 gone; call it between side effects inside a long `act`), and
-`record_output(StageOutput(exit_codes=(), digests=(), text=None))`, which puts
+`record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False, sent_back=False))`, which puts
 those on the stage's terminal audit record (`native_exit_codes`,
-`artifact_digests`, and `text` added to `after_state`). The last call wins; it is
+`artifact_digests`, and `text` added to `after_state`). `nothing_to_do=True` says the
+stage wasn't needed this time: the panel leaves it dark and says "Skipped". `sent_back=True`
+says the stage turned the work down: the panel says "Sent back". The last call wins; it is
 kept only for the run in progress.
+
+`recorded(stage: str) -> tuple[str, ...]` gives the `digests` an earlier stage of the same run
+recorded, read from the audit trail, so a stage can check that a file is still the one that
+stage left. It works in `for_approval` too. It is empty if the stage hasn't completed, gave
+none, or there is no trail to read: treat that as a mismatch.
 
 `save_operation(url)` saves the URL Azure gave for a request it accepted (the
 `Azure-AsyncOperation` or `Location` header of a 202). Call it inside `act`,
@@ -156,7 +178,7 @@ A handler with a `pinned_sources() -> Sequence[str | Path | ModuleType]` method
 
 ### `Runbook`
 
-`Runbook(runbook_id: str, steps: Sequence[tuple[Stage, StageHandler]], *, version: str | None = None, sources: Sequence[str | Path | ModuleType] = (), inputs: Sequence[Input] | None = None)` — **the
+`Runbook(runbook_id: str, steps: Sequence[tuple[Stage, StageHandler]], *, version: str | None = None, sources: Sequence[str | Path | ModuleType] = (), parameters: Sequence[Parameter] | None = None)` — **the
 one way to declare a runbook**: each declared stage bound to its handler.
 `version` is an optional label of the author's; `sources` names extra files,
 folders or modules to pin. The `version` property is the `RunbookVersion`
@@ -168,34 +190,34 @@ worked out.
 that the ledger, approvals and CLI read; `handler(stage)` returns the bound
 handler. Duplicate stage ids raise `ValueError`.
 
-#### Declared inputs
+#### Declared parameters
 
-`inputs` lists what a run needs, as [`Input`](#input-frozen-dataclass)s. Two with
-the same name raise `ValueError`. The `inputs` property returns them in order as a
-tuple, and `declares_inputs` says whether the runbook declared any list at all:
+`parameters` lists what a run needs, as [`Parameter`](#parameter-frozen-dataclass)s. Two with
+the same name raise `ValueError`. The `parameters` property returns them in order as a
+tuple, and `declares_parameters` says whether the runbook declared any list at all:
 
-| `inputs=` | `declares_inputs` | What a run accepts |
+| `parameters=` | `declares_parameters` | What a run accepts |
 | --- | --- | --- |
-| left out, or `None` | `False` | Any names; nothing is filled in. A re-run must give exactly the same inputs, or `Runner.run` raises `RunMismatchError`. |
-| `[]` | `True` | No inputs. |
-| `[Input(...), ...]` | `True` | The declared names only. |
+| left out, or `None` | `False` | Any names; nothing is filled in. A re-run must give exactly the same parameters, or `Runner.run` raises `RunMismatchError`. |
+| `[]` | `True` | No parameters. |
+| `[Parameter(...), ...]` | `True` | The declared names only. |
 
-`check_inputs(runbook, run_id, given, *, runs, approvals) -> dict[str, str]` returns
-the inputs to open the run with. It only reads the stores. `Runner.run` calls it
+`check_parameters(runbook, run_id, given, *, runs, approvals) -> dict[str, str]` returns
+the parameters to open the run with. It only reads the stores. `Runner.run` calls it
 first; the CLI also calls it before it creates any storage. It **raises**
-`InputError`, with one message naming every problem input:
+`ParameterError`, with one message naming every problem parameter:
 
-- **New run:** a required input with no default is missing, or a name is not
+- **New run:** a required parameter with no default is missing, or a name is not
   declared. Defaults are filled in for what was left off, and saved with the run.
 - **Existing run:** a value differs from the one the run began with, or a name is
-  neither declared nor saved. Inputs may be left off; the saved values are used.
-- **Existing run, unfinished, on a changed runbook:** the runbook now requires an
-  input the run has no value for (and that has no default), or no longer declares
+  neither declared nor saved. Parameters may be left off; the saved values are used.
+- **Existing run, unfinished, on a changed runbook:** the runbook now requires a
+  parameter the run has no value for (and that has no default), or no longer declares
   one it has a value for. A change no `Repin` accepts is not checked for this: it
   is left to the version check (`RUNBOOK_CHANGED`).
 
-An input with a default that was declared after the run began reaches the stages in
-`StageContext.inputs`, but is not added to the saved inputs. The declared inputs are
+A parameter with a default that was declared after the run began reaches the stages in
+`StageContext.parameters`, but is not added to the saved parameters. The declared parameters are
 not hashed as part of the declaration; they are pinned through the source file that
 builds the runbook.
 
@@ -209,11 +231,11 @@ Runner only reads. `audit_reader` (the same store as the emitter's sink) lets it
 write audit records an earlier run failed to; without it a failed write still
 stops the run, but nothing is caught up.
 
-`run(runbook, *, run_id, resource_id, started_by, inputs=None) -> RunResult`
+`run(runbook, *, run_id, resource_id, started_by, parameters=None) -> RunResult`
 
 1. Opens the run record (or reloads it; **raises** `RunMismatchError` if the
-   `run_id` exists with a different resource or inputs, and `InputError` first if
-   the inputs do not fit what the runbook [declares](#declared-inputs)). A new run
+   `run_id` exists with a different resource or parameters, and `ParameterError` first if
+   the parameters do not fit what the runbook [declares](#declared-parameters)). A new run
    is pinned to `runbook.version`.
 2. An already `SUCCEEDED` run returns at once (and is never version-checked).
 3. Acquires the lease on `resource_id` (`BUSY` if another worker holds it) and
@@ -250,7 +272,7 @@ read or written when the run starts, nothing is done.
 | `LEASE_LOST` | 3 | This worker lost its lease part way and stopped. The run record is left to the new holder. |
 | `BUSY` | 4 | Another worker holds the resource's lease; nothing was done. |
 | `RUNBOOK_CHANGED` | 5 | The runbook's code is not what the run began with; nothing was done and the run record is untouched. Restore the code, use a new run id, or have an approver `repin`. |
-| `PAUSED` | 6 | Azure is still working on a step and this run waited `operation_wait`. Nothing is wrong: the run stays `RUNNING`, the stage `IN_PROGRESS` with its handle. Re-run the same run id to keep waiting. |
+| `PAUSED` | 6 | Someone asked for a pause: the run is `PAUSED` and stopped before `stage`, which has not started. Or Azure is still working on a step and this run waited `operation_wait`. Nothing is wrong: the run stays `RUNNING`, the stage `IN_PROGRESS` with its handle. Re-run the same run id to keep waiting. |
 
 ### Audit actions the Runner emits
 
@@ -272,12 +294,12 @@ One durable record per run, keyed `runbook_id | run_id`.
 ### `RunRecord` (frozen dataclass)
 
 `runbook_id`, `run_id`, `resource_id`, `started_by`, `state: RunState`,
-`inputs: Mapping[str, str]`, `current_stage`, `last_error`, `fencing_token` (highest lease token that wrote it), `version` (the row's compare-and-set counter),
+`parameters: Mapping[str, str]`, `current_stage`, `last_error`, `fencing_token` (highest lease token that wrote it), `version` (the row's compare-and-set counter),
 `created_at`, `updated_at`, `runbook_version` (the pinned fingerprint, or None on
 a run from before pins), `runbook_label`, `runbook_sources` (shortened per-file
-hashes, used only to say what changed); `key` property.
+hashes, used only to say what changed), `pause_asked_by`; `key` property.
 
-`RunState`: `RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`, `INDETERMINATE`.
+`RunState`: `RUNNING`, `WAITING_FOR_APPROVAL`, `SUCCEEDED`, `FAILED`, `INDETERMINATE`, `PAUSED`.
 
 ### `RunStore` (Protocol — seam)
 
@@ -291,9 +313,10 @@ Same shape as `LedgerStore`: `get(key)`, `put_if_absent(record) -> bool`,
 | Method | Description |
 | --- | --- |
 | `get(runbook_id, run_id)` | The run record, or None. |
-| `open(*, runbook_id, run_id, resource_id, inputs, started_by, runbook_version=None, runbook_label=None, runbook_sources=None)` | Create (pinned to `runbook_version`), or return the existing record with the pin it already has. **Raises** `RunMismatchError` on a different resource or inputs. |
+| `open(*, runbook_id, run_id, resource_id, parameters, started_by, runbook_version=None, runbook_label=None, runbook_sources=None)` | Create (pinned to `runbook_version`), or return the existing record with the pin it already has. **Raises** `RunMismatchError` on a different resource or parameters. |
 | `pin(runbook_id, run_id, *, fencing_token, runbook_version, runbook_label, runbook_sources)` | Fenced update of the pin only. **Raises** `FenceError`. |
 | `set_state(runbook_id, run_id, *, fencing_token, state, current_stage, last_error)` | Fenced + version-CAS update. **Raises** `FenceError` if a higher token already wrote the run, `UnknownRunError`, `RunConflictError`. |
+| `ask_pause(runbook_id, run_id, asked_by, *, fencing_token=None)` | Ask the run to stop before its next stage; `None` takes it back. Needs no lease. The Runner looks for it before it starts each stage, and clears it when the run next begins. |
 
 `run_key(runbook_id, run_id)` rejects `|` and empty parts.
 
@@ -373,26 +396,36 @@ Entering starts a daemon thread that renews every `renew_every` (default
 
 ## Module `models`
 
-Runbook-declared stages and inputs, operation states and reversibility. There is no built-in
+Runbook-declared stages and parameters, operation states and reversibility. There is no built-in
 stage list.
 
 ### `Stage` (frozen dataclass)
 
-`Stage(value: str, reversibility: Reversibility = REVERSIBLE, gated: bool = False)`
+`Stage(value: str, reversibility: Reversibility = REVERSIBLE, gated: bool = False, light: str = "", light_says: str = "")`
 
 `value` is the stage id and must match `^[a-z0-9][a-z0-9-]{0,62}$` (so `|` can
 never appear in a ledger key); anything else raises `ValueError`. `gated` means the
-stage needs upstream approval. `irreversible` (property) is true for
+stage needs upstream approval. Stages with the same `light` share one on the panel,
+with `light_says` on it; neither is part of what makes two stages equal. `irreversible` (property) is true for
 `IRREVERSIBLE` and `POINT_OF_NO_RETURN`.
 
-### `Input` (frozen dataclass)
+### `Parameter` (frozen dataclass)
 
-`Input(name: str, description: str, required: bool = False, default: str | None = None)`
+`Parameter(name: str, description: str, required: bool = False, default: str | None = None, choices: tuple[Choice, ...] = ())`
 
-One input a runbook declares (see [declared inputs](#declared-inputs)). Names, values
+One parameter a runbook declares (see [declared parameters](#declared-parameters)). Names, values
 and defaults are all text. `default=None` means there is no default; `""` is a
-default. A required input with a default may be left off. An empty name, or a
+default. A required parameter with a default may be left off. An empty name, or a
 description or default that is not text, raises `ValueError`.
+
+With `choices`, a new run is refused any other value. Each needs a value of its own, and a
+default must be one of them, or it raises `ValueError`.
+
+### `Choice` (frozen dataclass)
+
+`Choice(value: str, name: str = "", description: str = "")`
+
+One value a parameter can have. `value` is what a run gets; the panel shows the other two.
 
 ### `OperationState` (Enum)
 
@@ -792,7 +825,7 @@ both.
 ### `AzureTableRunStore`
 
 `AzureTableRunStore(backend: TableBackend)` — implements `RunStore`. One row per
-run: `PartitionKey=encode(runbook_id|run_id)`, `RowKey='run'`; inputs and
+run: `PartitionKey=encode(runbook_id|run_id)`, `RowKey='run'`; parameters and
 `runbook_sources` are JSON strings, and the pin columns are optional so older
 rows still load (an `approvals` column left by an older version is ignored). Same re-read +
 version check + If-Match update as the ledger store. Lock, ledger and run rows can
@@ -927,7 +960,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | `shell` | `python` (the Python running Astromech), `pwsh`, `bash` or `dotnet` (`dotnet run --file app.cs`, .NET 10 SDK). |
 | `args` | Fixed arguments, passed as they are. No shell is involved. |
 | `busy_check` | A read-only script whose last non-empty line is `busy` or `idle` (anything else, or a non-zero exit, raises `CheckFailed`). Pinned with the runbook. `ScriptStage.busy(ctx)` runs it; `None` without one. |
-| `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_input("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
+| `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_parameter("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
 | `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
 | `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). A name from `WITHHELD_VARIABLES` given in `env` is passed on as given. |
 
@@ -940,7 +973,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | timeout, lease lost mid-script | the script is killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
 | check exits not 0 | `CheckFailed`: the state is unknown, the stage stops `INDETERMINATE`. |
 
-The script gets `ASTROMECH_INPUT_<NAME>` for each run input (`input_variable(name)`
+The script gets `ASTROMECH_PARAMETER_<NAME>` for each run parameter (`parameter_variable(name)`
 gives the name), and `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,
 `ASTROMECH_RESOURCE_ID`, `ASTROMECH_FENCING_TOKEN`. It inherits the worker's
 environment less `WITHHELD_VARIABLES` (the pipeline's sign-in tokens and

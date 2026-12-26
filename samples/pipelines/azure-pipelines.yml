@@ -87,13 +87,13 @@ variables:
   ASTROMECH_CREDENTIAL: azure-pipelines
   ASTROMECH_RUN_ID: $(Build.BuildId)        # one pipeline run = one Astromech run
   ASTROMECH_RESOURCE: ${{ parameters.resource }}
-  # The run's inputs. A re-run must pass the same ones, so keep them in one
-  # place. Each script reads them from its environment, quoted ("$INPUT_VALUE").
+  # The run's parameters. A re-run must pass the same ones, so keep them in one
+  # place. Each script reads them from its environment, quoted ("$PARAMETER_VALUE").
   # Never paste a parameter into a script's text with $(...) or ${{ }}: the
   # agent pastes the value in before bash runs, so bash would run whatever
   # the person queueing the pipeline typed.
-  INPUT_VALUE: ${{ parameters.value }}
-  INPUT_PATH: $(Pipeline.Workspace)/hello-world.json
+  PARAMETER_VALUE: ${{ parameters.value }}
+  PARAMETER_PATH: $(Pipeline.Workspace)/hello-world.json
 
 stages:
   - stage: Run
@@ -120,12 +120,12 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: >-
-                astromech run --input "value=$INPUT_VALUE" --input "path=$INPUT_PATH"
+                astromech run --parameter "value=$PARAMETER_VALUE" --parameter "path=$PARAMETER_PATH"
                 --wait-ok --result-file "$(Build.ArtifactStagingDirectory)/result-run.json"
             env:
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-              INPUT_VALUE: $(INPUT_VALUE)
-              INPUT_PATH: $(INPUT_PATH)
+              PARAMETER_VALUE: $(PARAMETER_VALUE)
+              PARAMETER_PATH: $(PARAMETER_PATH)
           - publish: $(Build.ArtifactStagingDirectory)
             artifact: astromech-run
             condition: always()
@@ -187,12 +187,12 @@ stages:
                     scriptType: bash
                     scriptLocation: inlineScript
                     inlineScript: >-
-                      astromech run --input "value=$INPUT_VALUE" --input "path=$INPUT_PATH"
+                      astromech run --parameter "value=$PARAMETER_VALUE" --parameter "path=$PARAMETER_PATH"
                       --result-file "$(Build.ArtifactStagingDirectory)/result-approve.json"
                   env:
                     SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-                    INPUT_VALUE: $(INPUT_VALUE)
-                    INPUT_PATH: $(INPUT_PATH)
+                    PARAMETER_VALUE: $(PARAMETER_VALUE)
+                    PARAMETER_PATH: $(PARAMETER_PATH)
                 - task: AzureCLI@2
                   displayName: astromech status
                   condition: always()

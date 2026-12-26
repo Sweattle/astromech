@@ -361,7 +361,8 @@ class AzureTableRunStore:
     """`RunStore` backed by an Azure Table.
 
     One row per run: ``PartitionKey=encode(runbook_id|run_id)``, ``RowKey='run'``.
-    Inputs and the pinned runbook sources are stored as JSON strings (approvals live in their own table, see
+    Parameters and the pinned runbook sources are stored as JSON strings
+    (approvals live in their own table, see
     `AzureTableApprovalStore`; an ``approvals`` column left by an older version
     is ignored). `update` is the same
     re-read + version check + If-Match replace as the ledger store. It can share
@@ -387,12 +388,13 @@ class AzureTableRunStore:
             "resource_id": record.resource_id,
             "started_by": record.started_by,
             "state": record.state.value,
-            "inputs": json.dumps(dict(record.inputs), sort_keys=True),
+            "parameters": json.dumps(dict(record.parameters), sort_keys=True),
             "fencing_token": record.fencing_token,
             "version": record.version,
         }
         for name in ("current_stage", "last_error", "created_at", "updated_at",
-                     "runbook_version", "runbook_label"):
+                     "runbook_version", "runbook_label", "pause_asked_by",
+                     "trip", "environment"):
             value = getattr(record, name)
             if value is not None:
                 entity[name] = value
@@ -410,7 +412,9 @@ class AzureTableRunStore:
             resource_id=_as_str(props["resource_id"]),
             started_by=_as_str(props["started_by"]),
             state=RunState(_as_str(props["state"])),
-            inputs=_str_map(json.loads(_as_str(props["inputs"]))),
+            # Runs saved before the rename have them under "inputs".
+            parameters=_str_map(json.loads(_as_str(
+                props["parameters"] if "parameters" in props else props["inputs"]))),
             current_stage=_opt_str(props.get("current_stage")),
             last_error=_opt_str(props.get("last_error")),
             fencing_token=_as_int(props["fencing_token"]),
@@ -419,6 +423,9 @@ class AzureTableRunStore:
             updated_at=_opt_datetime(props.get("updated_at")),
             runbook_version=_opt_str(props.get("runbook_version")),
             runbook_label=_opt_str(props.get("runbook_label")),
+            pause_asked_by=_opt_str(props.get("pause_asked_by")),
+            trip=_opt_str(props.get("trip")),
+            environment=_opt_str(props.get("environment")),
             runbook_sources=(
                 _str_map(json.loads(_as_str(sources))) if sources is not None else {}
             ),

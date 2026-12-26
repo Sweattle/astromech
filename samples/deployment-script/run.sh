@@ -152,14 +152,14 @@ fi
 export PATH="$venv/bin:$PATH"
 
 # --- 4. Run the runbook -------------------------------------------------------
-# The same inputs on every rerun: Astromech checks that a run keeps its inputs.
+# The same parameters on every rerun: Astromech checks that a run keeps its parameters.
 # --result-file saves the outcome as JSON, read just below.
 result_file="$root/result.json"
 set +e   # astromech's exit code is the answer here, not a reason to stop
 astromech run \
-    --input "group=$DS_COSMOS_RESOURCE_GROUP" \
-    --input "account=$DS_COSMOS_ACCOUNT" \
-    --input "region=$DS_TARGET_REGION" \
+    --parameter "group=$DS_COSMOS_RESOURCE_GROUP" \
+    --parameter "account=$DS_COSMOS_ACCOUNT" \
+    --parameter "region=$DS_TARGET_REGION" \
     --result-file "$result_file"
 run_exit=$?
 set -e

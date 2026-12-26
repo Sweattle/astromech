@@ -21,7 +21,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..audit import StoredAuditRecord
+from ..models import Choice
+from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..scomp.reader import LogLine, News, read_news
+from ..sets import left_by_run, web_address
+from .limits import READERS
+from .lights import lights
+from .times import read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
 _COMMAND_SECONDS = 120  # plan and approve; a run has no limit
@@ -29,21 +36,33 @@ RUN = "Run"  # who a line is from when the line itself doesn't say
 EVIDENCE = "Approved in the Astromech panel"
 
 StatusReader = Callable[[str], "dict[str, Any] | None"]
+TrailReader = Callable[[str], Sequence[StoredAuditRecord]]
 
 
 class Refused(Exception):
     """The button did nothing. The message is for the person who pressed it."""
 
 
+# What `run` prints that the stage tiles already show. It's left out when the
+# runbook writes a log of its own; other runbooks have little else to show.
+_ON_THE_TILES = re.compile(
+    r"Stage \d+ of \d+: \S+ (started|done( in .+)?|already done on an earlier run, skipped"
+    r"|is waiting for approval)$|Stage \S+ of run \S+ approved by "
+    r"|WARNING: Run \S+ is waiting for approval"
+    r"|Run \S+ of \S+: \S+$|  \d+\. \S+ \(.+$|Run \S+ is done\.$")
+
+
 @dataclass(frozen=True)
 class Field:
-    """One input box."""
+    """One parameter box."""
 
     name: str
     description: str = ""
     required: bool = False
     default: str | None = None
     value: str = ""  # what the box starts with
+    choices: tuple[Choice, ...] = ()
+    remember: bool = False  # start with what the newest run had
 
 
 @dataclass(frozen=True)
@@ -64,21 +83,25 @@ class Driver:
 
     def __init__(
         self, *, runbook_id: str, version: str, stages: Sequence[Mapping[str, Any]],
-        fields: Sequence[Field], lists_inputs: bool, resource: str, user: str,
+        fields: Sequence[Field], lists_parameters: bool, resource: str, user: str,
         folder: Path, commands: Commands, read_status: StatusReader,
         run_id: str | None = None, log_folder: Path | None = None,
+        read_trail: TrailReader = lambda run_id: [],
+        recent_runs: Callable[[int], Sequence[str]] = lambda most: [],
     ) -> None:
         self._runbook_id = runbook_id
         self._version = version
         self._stages = [dict(stage) for stage in stages]
         self._fields = tuple(fields)
-        self._lists_inputs = lists_inputs
+        self._lists_parameters = lists_parameters
         self._resource = resource
         self._user = user
         self._folder = folder
         self._commands = commands
         self._read_status = read_status
         self._log_folder = log_folder  # where the runbook writes logs of its own
+        self._read_trail = read_trail
+        self._recent_runs = recent_runs  # newest first
 
         self._pressing = threading.Lock()  # one button at a time
         self._lock = threading.Lock()  # guards the fields below
@@ -89,33 +112,51 @@ class Driver:
 
     # -- the buttons ---------------------------------------------------- #
 
-    def start(self, inputs: Mapping[str, str], resource: str) -> None:
+    def start(self, parameters: Mapping[str, str], resource: str) -> None:
         """Start a new run. Boxes left empty are left off, so defaults apply."""
         with self._one_press():
             if self._run_id is not None:
                 raise Refused("There is already a run here. Choose New run first.")
-            unknown = set(inputs) - {field.name for field in self._fields}
+            unknown = set(parameters) - {field.name for field in self._fields}
             if unknown:
-                raise Refused(f"There is no input called {', '.join(sorted(unknown))}.")
+                raise Refused(f"There is no parameter called {', '.join(sorted(unknown))}.")
             if not resource.strip():
                 raise Refused("Say what this run acts on.")
             self._check_same_code()
-            given = {name: value for name, value in inputs.items() if value != ""}
+            given = {name: value for name, value in parameters.items() if value != ""}
             run_id = f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
             self._launch(run_id, resource.strip(), given)
 
     def carry_on(self, run_id: str) -> None:
-        """Run the same run again, with the inputs it began with."""
+        """Run the same run again, with the parameters it began with."""
         with self._one_press():
             now = self._expect(run_id, "carry-on")
             self._relaunch(now)
 
-    def approve(self, run_id: str, stage: str) -> None:
-        """Approve the stage the run is waiting at, then carry on."""
+    def pause(self, run_id: str) -> None:
+        """Stop before the next stage. The stage that is going finishes."""
+        self._ask_pause(run_id, "pause")
+
+    def keep_going(self, run_id: str) -> None:
+        """Take a pause back, if the run hasn't stopped yet."""
+        self._ask_pause(run_id, "keep-going", "--cancel")
+
+    def _ask_pause(self, run_id: str, button: str, *extra: str) -> None:
+        with self._one_press():
+            self._expect(run_id, button)
+            done = self._command("pause", f"--run-id={run_id}", f"--by={self._user}", *extra)
+            if done.returncode != 0:
+                raise Refused(_last_line(done.stdout) or "The run could not be asked to pause.")
+
+    def approve(self, run_id: str, stage: str, read: str | None = None) -> None:
+        """Approve the stage the run is waiting at, then carry on. `read` is the
+        text the person was shown, if there was any."""
         with self._one_press():
             now = self._expect(run_id, "approve")
             if now["stage"] != stage:
                 raise Refused(f"The run is not waiting at {stage} any more.")
+            if now["for_approval"] != read:
+                raise Refused("What you would be approving has changed. Read it again.")
             done = self._command(
                 "approve", f"--run-id={run_id}", f"--stage={stage}",
                 f"--by={self._user}", f"--evidence={EVIDENCE}")
@@ -137,23 +178,110 @@ class Driver:
     # -- what the page shows -------------------------------------------- #
 
     def about(self) -> dict[str, Any]:
-        """What never changes while the panel is open."""
+        """What only changes when a run is started."""
         return {
             "runbook": self._runbook_id,
-            "fields": [asdict(field) for field in self._fields],
-            "lists_inputs": self._lists_inputs,
+            "fields": [asdict(self._as_last_time(field)) for field in self._fields],
+            "lists_parameters": self._lists_parameters,
             "resource": self._resource,
             "user": self._user,
         }
 
+    def droids(self) -> dict[str, Any] | None:
+        """The choice of AI, if every one is an AI the panel has a droid for."""
+        field = next((field for field in self._fields if field.name == "models"), None)
+        if field is None or not field.choices or not {
+                choice.value for choice in field.choices} <= set(READERS):
+            return None
+        now = self._now()["parameters"] or {}
+        shown = self._as_last_time(field)
+        return {"choices": [asdict(choice) for choice in field.choices],
+                "value": now.get(field.name, shown.value)}
+
+    def _as_last_time(self, field: Field) -> Field:
+        if not field.remember:
+            return field
+        newest = self.newest_run()
+        value = newest["run"]["parameters"].get(field.name) if newest else None
+        known = value in [choice.value for choice in field.choices]
+        return replace(field, value=value) if value is not None and known else field
+
     def now(self) -> dict[str, Any]:
-        """Where the run is, and which buttons make sense."""
+        """Where the run is, which buttons make sense, and how long it has taken."""
+        now = self._now()
+        run_id, going = now["run_id"], now["state"] == "running"
+        begun = now["parameters"] is not None  # until then it has no records
+        trail = self._read_trail(run_id) if begun else []
+        times = read_times(trail, going=going)
+        # A moment, not a count that changes on every look.
+        since = times.since.timestamp() * 1000 if times.since else None
+        done = [(one.record.stage.value, one.record.after_state or "") for one in trail
+                if one.record.stage and one.record.action == "stage-completed"]
+        idle, sent_back = ({stage for stage, after in done if after.endswith(ending)}
+                           for ending in (NOTHING_TO_DO, SENT_BACK))
+        left, by_last = web_address(trail, self._stages[-1]["id"]) if trail else (None, False)
+        your_turn = now["state"] == "succeeded" and by_last
+        return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, "since": since,
+                "stages": lights([
+                    {**stage, "idle": stage["id"] in idle, "sent_back": stage["id"] in sent_back}
+                    for stage in now["stages"]],
+                    asking=None if now["state"] == "running" else now["stage"])}
+
+    def newest_run(self) -> Mapping[str, Any] | None:
+        """The status of this runbook's newest run, from before the panel opened too."""
+        run_id = next(iter(self._recent_runs(1)), None)
+        return self._read_status(run_id) if run_id is not None else None
+
+    def pick_up(self, run_id: str) -> None:
+        """Show a run from before the panel opened."""
+        with self._lock:
+            self._run_id, self._log = run_id, self._log_for(run_id)
+
+    def last_finished(self, *, earlier: bool) -> str | None:
+        """This runbook's newest run, if it finished. `earlier` also counts runs
+        from before the panel opened. An older one is never used in its place."""
+        run_id = self._run_id
+        if run_id is None and earlier:
+            run_id = next(iter(self._recent_runs(1)), None)
+        status = self._read_status(run_id) if run_id is not None else None
+        succeeded = status is not None and status["outcome"] == "succeeded"
+        return left_by_run("run", run_id, succeeded, lambda: [])
+
+    def last_fingerprint(self, *, earlier: bool) -> str | None:
+        """The last fingerprint a stage of that run recorded."""
+        run_id = self.last_finished(earlier=earlier)
+        return left_by_run("fingerprint", run_id, True,
+                           lambda: self._read_trail(run_id) if run_id else [])
+
+    def usage(self) -> dict[str, Any] | None:
+        """What the run's agents have used, or the newest run's while there is none here.
+        A runbook that has agents says so in a file beside its log."""
+        run_id = self._run_id
+        last = run_id is None
+        if run_id is None:
+            run_id = next(iter(self._recent_runs(1)), None)
+        name = f"{run_id}.usage.json"
+        if self._log_folder is None or run_id is None or Path(name).name != name:
+            return None
+        try:
+            file = self._log_folder / name
+            said, written = json.loads(file.read_text(encoding="utf-8")), file.stat().st_mtime
+            agents = [{"name": str(agent), "tokens": int(tokens)}
+                      for agent, tokens in said["agents"].items()]
+            read, cached, limit = int(said["read"]), int(said["cached"]), said["limit"]
+            return {"agents": agents, "last": last, "written": written,
+                    "cached": round(100 * cached / read) if read else 0,
+                    "limit": None if limit is None else int(limit)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def _now(self) -> dict[str, Any]:
         with self._lock:
             run_id, process, problem = self._run_id, self._process, self._problem
         nothing: dict[str, Any] = {
             "run_id": None, "state": "ready", "message": problem, "stage": None,
-            "stages": self._stages, "resource": None, "inputs": None,
-            "buttons": ["start"], "command": None,
+            "stages": self._stages, "resource": None, "parameters": None,
+            "buttons": ["start"], "command": None, "for_approval": None,
         }
         if run_id is None:
             return nothing
@@ -178,11 +306,13 @@ class Driver:
 
         now = {
             "run_id": run_id, "stage": status["stage"], "stages": status["stages"],
-            "resource": status["resource_id"], "inputs": status["run"]["inputs"],
+            "resource": status["resource_id"], "parameters": status["run"]["parameters"],
             "message": status["message"], "buttons": [], "command": None,
+            "for_approval": None,
         }
         if going or status["outcome"] == "busy":
-            return {**now, "state": "running", "message": None}
+            return {**now, "state": "running", "message": None,
+                    "buttons": self._while_going(status)}
         if status["outcome"] == "succeeded":
             return {**now, "state": "succeeded", "message": None, "buttons": ["new"]}
         if code == _CHANGED or status["runbook_version"]["state"] == "changed":
@@ -200,19 +330,30 @@ class Driver:
                 return {**now, "state": "stopped", "buttons": ["carry-on", "new"],
                         "message": f"{waiting['approved_by']} approved {waiting['id']}, "
                                    "but the run hasn't carried on yet."}
-            return {**now, "state": "waiting", "message": None, "buttons": ["approve", "new"]}
+            shown = status["for_approval"]
+            return {**now, "state": "waiting", "message": shown["problem"],
+                    "for_approval": shown["text"],
+                    "buttons": ["new"] if shown["problem"] else ["approve", "new"]}
         if status["outcome"] == "failed":
             return {**now, "state": "failed", "buttons": ["carry-on", "new"]}
-        # Nobody knows how a step ended. A person has to look, so no button
-        # carries on; the page shows the command to use once they have.
+        if status["outcome"] == "paused":
+            return {**now, "state": "paused", "buttons": ["carry-on", "new"]}
+        # Nobody knows how a step ended. One that can be undone is safe to do
+        # again. For any other a person has to look first, so no button carries
+        # on; the page shows the command to use once they have.
         stage = next((s for s in status["stages"] if s["id"] == status["stage"]), None)
         if stage is not None and stage["reversibility"] in ("reversible", "read-only"):
-            again = [f"--resource={now['resource']}",
-                     *(f"--input={k}={v}" for k, v in now["inputs"].items())]
-            command = self._commands.shown("run", run_id, *again)
-        else:
-            command = self._commands.shown("status", run_id)
-        return {**now, "state": "unknown", "buttons": ["new"], "command": command}
+            return {**now, "state": "unknown", "buttons": ["carry-on", "new"]}
+        return {**now, "state": "unknown", "buttons": ["new"],
+                "command": self._commands.shown("status", run_id)}
+
+    @staticmethod
+    def _while_going(status: Mapping[str, Any]) -> list[str]:
+        """A pause comes before the next stage, so the last one can't have one."""
+        ids = [stage["id"] for stage in status["stages"]]
+        if status["outcome"] != "busy" or status["stage"] not in ids[:-1]:
+            return []
+        return ["keep-going" if status["run"]["pause_asked_by"] else "pause"]
 
     def lines(self, log_name: str, after: tuple[int, int] = (0, 0)) -> dict[str, Any]:
         """New lines in the log called `log_name`, and who each one is from.
@@ -229,10 +370,12 @@ class Driver:
         restarted = printed.restarted or own.restarted
         if restarted:  # one file began again, so show both from the start
             printed, own = self._read_both(log, run_id, (0, 0))
+        shown = [line for line in printed.lines
+                 if self._log_folder is None or not _ON_THE_TILES.match(line.text)]
         return {
             "log": log.name, "after": (printed.position, own.position),
             "restarted": restarted or not same,
-            "lines": [asdict(line) for line in [*map(_from_the_run, printed.lines), *own.lines]],
+            "lines": [asdict(line) for line in [*map(_from_the_run, shown), *own.lines]],
         }
 
     def _read_both(self, log: Path, run_id: str, after: tuple[int, int]) -> tuple[News, News]:
@@ -283,15 +426,15 @@ class Driver:
             raise Refused(f"astromech {command} could not be run: {error}") from error
 
     def _relaunch(self, now: Mapping[str, Any]) -> None:
-        self._launch(now["run_id"], now["resource"], now["inputs"])
+        self._launch(now["run_id"], now["resource"], now["parameters"])
 
-    def _launch(self, run_id: str, resource: str, inputs: Mapping[str, str]) -> None:
+    def _launch(self, run_id: str, resource: str, parameters: Mapping[str, str]) -> None:
         log = self._log_for(run_id)
         result = _result_file(log)
         line = self._commands.line(
             "run", f"--run-id={run_id}", f"--resource={resource}",
             f"--started-by={self._user}", f"--result-file={result}",
-            *(f"--input={name}={value}" for name, value in inputs.items()))
+            *(f"--parameter={name}={value}" for name, value in parameters.items()))
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
             result.unlink(missing_ok=True)  # the last attempt's

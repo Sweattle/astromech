@@ -106,4 +106,4 @@ $runbook = New-AstroRunbook -Name 'script-stages' -Version '1.0.0' -Sources @($S
 # Run every stage that can run. The last output line starts with
 # ASTROMECH_SUMMARY and holds the outcome as JSON for the pipeline to read.
 Invoke-AstroRunbook -Runbook $runbook -RunId $RunId -ResourceId $ResourceId `
-    -Inputs @{ value = $Value; path = $Path } -StartedBy $StartedBy -Context $Context
+    -Parameters @{ value = $Value; path = $Path } -StartedBy $StartedBy -Context $Context
