@@ -19,8 +19,9 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from . import codex
-from .agent import CODEX, clean_environment
+from .agent import CLAUDE_CODE, CODEX, clean_environment
 from .candidate import set_aside
+from .roles import crew
 from .runlog import Level, RunLog, Speaker
 
 # The parameters that all three runbooks have.
@@ -95,7 +96,8 @@ class CheckSetup:
             *get_ready(work, state, repo, branch, log),
         ]
         if not lens_problems:
-            problems.extend(ai_problems(ctx.parameters.get("models", ""), self._claude))
+            problems.extend(ai_problems(ctx.parameters.get("models", ""), self._claude)
+                            or _model_problems(ctx.parameters, log))
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
         if problems:
@@ -110,6 +112,28 @@ class CheckSetup:
 def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
     """What stops the AI that does the work, whichever that is."""
     return codex.problems() if models == CODEX else claude_problems(claude)
+
+
+def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
+    """What is wrong with the models that were set. The log says which will be used."""
+    models = parameters.get("models") or CLAUDE_CODE
+    try:
+        team = crew(models, parameters)
+    except PreIssuanceFailure as error:
+        return [str(error)]
+    using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
+    if parameters.get("lens-temper", "").strip():
+        using.append(("Lens Temper", team.lens_reviewer.model))
+    if models == CODEX and (unknown := codex.unknown_models([model for _, model in using])):
+        return unknown
+    log.write(Speaker.ASTROMECH,
+              "Models: " + ", ".join(f"{who} {model}" for who, model in using))
+    same = [role.speaker.value for role in (team.enforcer, team.code_reviewer)
+            if role.model == team.coder.model]
+    if same:
+        log.write(Speaker.ASTROMECH, f"The Coder has the same model as the {' and the '.join(same)}"
+                  ", so they are more likely to miss the same things", Level.WARNING)
+    return []
 
 
 def claude_problems(claude: Sequence[str]) -> list[str]:

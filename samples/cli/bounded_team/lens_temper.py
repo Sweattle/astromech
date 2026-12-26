@@ -99,7 +99,7 @@ class LensTemper:
         work = setupcheck.path_parameter(ctx.parameters, "work")
         branch = setupcheck.text_parameter(ctx.parameters, "branch")
         log = setupcheck.open_log(ctx)
-        planner = crew(ctx.parameters.get("models") or CLAUDE_CODE).planner
+        reviewer = crew(ctx.parameters.get("models") or CLAUDE_CODE, ctx.parameters).lens_reviewer
         proposed_plan = as_markdown(contract, fingerprint, plain=True)
         common = {
             "pass_id": f"{ctx.run_id}-lens-temper",
@@ -120,7 +120,7 @@ class LensTemper:
 
         with ThreadPoolExecutor(max_workers=len(_LENSES)) as pool:
             reviews = {
-                lens: pool.submit(self._review, replace(planner, speaker=speaker, progress=False),
+                lens: pool.submit(self._review, replace(reviewer, speaker=speaker, progress=False),
                                   prompts[lens], work, log)
                 for lens, speaker in _LENSES.items()
             }
@@ -133,7 +133,7 @@ class LensTemper:
                 problems.append(str(error))
         _stop_if(problems, log)
 
-        saved = {"fingerprint": fingerprint, "reviews": answers}
+        saved = {"fingerprint": fingerprint, "model": reviewer.model, "reviews": answers}
         ctx.ensure_lease()
         write_whole(_file(ctx, "lens-temper.json"),
                     (json.dumps(saved, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -225,6 +225,8 @@ def approval_review(path: Path, fingerprint: str) -> str:
     findings = [(lens, item) for lens, answer in reviews.items() for item in answer["findings"]]
     findings.sort(key=lambda pair: _SEVERITIES.index(pair[1]["severity"]))
     lines = ["## Lens Temper review", ""]
+    if model := saved.get("model"):
+        lines += [f"By {model}.", ""]
     for lens, item in findings:
         lines.extend([f"- {item['severity'].capitalize()} ({lens}): {item['problem']}",
                       f"  Smallest fix: {item['smallest_fix']}"])

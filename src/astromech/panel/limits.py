@@ -72,7 +72,24 @@ def _read_codex() -> list[Limit]:
 
 
 def ask_codex(codex: Sequence[str]) -> list[Limit]:
-    """Ask Codex's own server, which is started for this one question."""
+    said = _codex_says(codex, "account/rateLimits/read")
+    return from_codex(said["rateLimits"]) if said else []
+
+
+def codex_models(codex: Sequence[str]) -> list[str]:
+    """The models this person can use, or none if Codex can't say. It uses no tokens."""
+    try:
+        said = _codex_says(codex, "model/list", {"includeHidden": True})
+        return [str(one["model"]) for one in said["data"]] if said else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _codex_says(
+    codex: Sequence[str], method: str, params: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ask Codex's own server, which is started for this one question. Empty if it ends
+    without an answer."""
     with subprocess.Popen(
             [*codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=_environment("OPENAI", "CODEX"), cwd=tempfile.gettempdir(),
@@ -92,13 +109,14 @@ def ask_codex(codex: Sequence[str]) -> list[Limit]:
                 said = json.loads(line)
                 if said.get("id") == 1:
                     send({"method": "initialized"})
-                    send({"id": 2, "method": "account/rateLimits/read"})
+                    send({"id": 2, "method": method, **({"params": params} if params else {})})
                 elif said.get("id") == 2:
-                    return from_codex(said["result"]["rateLimits"])
+                    result: dict[str, Any] = said["result"]
+                    return result
         finally:
             too_long.cancel()
             process.kill()
-    return []
+    return {}
 
 
 def from_codex(said: Mapping[str, Any]) -> list[Limit]:

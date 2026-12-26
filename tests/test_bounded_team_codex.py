@@ -11,9 +11,9 @@ import pytest
 
 from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import build, codex
-from samples.cli.bounded_team.agent import CODEX
+from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
-from samples.cli.bounded_team.roles import CREWS, MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.roles import CREWS, MODELS, ROLE_MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
 from tests.test_bounded_team_build import (
@@ -106,10 +106,10 @@ def test_the_choice_goes_in_the_contract_with_what_to_know_about_it(
     bench.run()
     saved = json.loads((bench.state / "plan-1.contract.json").read_text(encoding="utf-8"))
     assert saved["models"] == "Codex"
-    assert saved["planner"] == "Planner, gpt-6.3-astra, high effort"
+    assert saved["planner"] == "Planner, gpt-6.2-sol, high effort"
     assert approved_role(saved, Speaker.CODER) == CREWS[CODEX].coder
     readable = (bench.state / "plan-1.contract.md").read_text(encoding="utf-8")
-    for part in ("- Coder: gpt-6.2-sol, medium effort, up to 30 minutes a call",
+    for part in ("- Coder: gpt-6.1-sol, medium effort, up to 30 minutes a call",
                  "told not to run the project's code",
                  "at 3 strikes, or once it has used 1,500,000 tokens"):
         assert part in readable
@@ -129,7 +129,7 @@ def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
     assert run.run() == DONE, run.printed
 
     coder, enforcer, _ = pretend.calls
-    assert coder[coder.index("--model") + 1] == "gpt-6.2-sol"
+    assert coder[coder.index("--model") + 1] == "gpt-6.1-sol"
     assert coder[coder.index("--sandbox") + 1] == "workspace-write"
     assert enforcer[enforcer.index("--sandbox") + 1] == "read-only"
     for call in pretend.calls:
@@ -138,7 +138,7 @@ def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
 
     for part in ("SAYS: x should be 2", f"EDIT: {FILE}", "  - x = 1", "  + x = 2",
                  "RAN: python a.py (it failed)",
-                 "Tokens for the Coder (gpt-6.2-sol), attempt 1: normal input 1000, "
+                 "Tokens for the Coder (gpt-6.1-sol), attempt 1: normal input 1000, "
                  "cache writes 0, cache reads 5000, output 100"):
         assert part in run.log
     assert "Get-Content" not in run.log
@@ -192,6 +192,63 @@ def test_there_is_a_crew_for_every_choice() -> None:
         assert one.coder.model != one.code_reviewer.model
     with pytest.raises(PreIssuanceFailure, match="--models ClaudeCode or Codex"):
         crew("Other")
+
+
+def test_each_roles_model_can_be_set_and_goes_in_the_contract(
+    tmp_path: Path, pretend: PretendCodex,
+) -> None:
+    chosen = {"codex-planner": "model-a", "codex-coder": " model-b ", "codex-enforcer": "",
+              "codex-release-manager": "model-c", "claude-code-reviewer": "claude-other"}
+
+    class Chosen(CodexBench):
+        @property
+        def parameters(self) -> dict[str, str]:
+            return {**super().parameters, **chosen}
+
+    bench = Chosen(tmp_path)
+    pretend.answer(GOOD)
+    bench.run()
+    [call] = pretend.calls
+    assert call[call.index("--model") + 1] == "model-a"
+    saved = json.loads((bench.state / "plan-1.contract.json").read_text(encoding="utf-8"))
+    usual = CREWS[CODEX]
+    assert saved["planner"] == "Planner, model-a, high effort"
+    assert {member["role"]: member["model"] for member in saved["team"]} == {
+        "Coder": "model-b", "Enforcer": usual.enforcer.model,
+        "Code Reviewer": usual.code_reviewer.model, "Release Manager": "model-c"}
+    assert approved_role(saved, Speaker.CODER).model == "model-b"
+    assert crew(CLAUDE_CODE, chosen).code_reviewer.model == "claude-other"
+
+
+def test_every_role_has_a_model_to_set_for_each_ai() -> None:
+    for name, prefix in ((CLAUDE_CODE, "claude"), (CODEX, "codex")):
+        names = [one.name for one in ROLE_MODELS if one.name.startswith(f"{prefix}-")]
+        team = crew(name, {one: "claude-mine" for one in names})
+        roles = (team.planner, *team.team, team.lens_reviewer)
+        assert len(names) == len(roles)
+        assert {role.model for role in roles} == {"claude-mine"}
+
+
+@pytest.mark.parametrize("models,name,model", [
+    (CODEX, "codex-coder", "a model"), (CODEX, "codex-coder", "a&calc"),
+    (CODEX, "codex-lens-temper", "--full-auto"), (CLAUDE_CODE, "claude-coder", "opus"),
+    (CLAUDE_CODE, "claude-planner", "gpt-6.2-sol"),
+])
+def test_what_cannot_be_a_model_is_refused(models: str, name: str, model: str) -> None:
+    with pytest.raises(PreIssuanceFailure, match=name):
+        crew(models, {name: model})
+
+
+def test_a_model_codex_does_not_have_stops_the_run_before_it_costs_anything(
+    pretend: PretendCodex, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(codex, "codex_models", lambda command: ["model-a", "model-b"])
+    assert codex.unknown_models(["model-b", "model-a"]) == []
+    [problem] = codex.unknown_models(["model-a", "modle-b", "modle-b"])
+    assert "no model called modle-b" in problem and "model-a, model-b" in problem
+    monkeypatch.setattr(codex, "codex_models", lambda command: [])  # it can't say
+    assert codex.unknown_models(["modle-b"]) == []
+    assert not pretend.calls
 
 
 @pytest.mark.parametrize("typed", [
