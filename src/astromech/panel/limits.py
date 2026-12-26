@@ -24,11 +24,14 @@ from typing import Any
 _KEEP_SECONDS = 60  # an answer is used again for this long
 _WAIT_SECONDS = 30
 _WINDOWS = {300: "5 hours", 10080: "Week"}  # minutes, as Codex gives them
-_CLAUDE_LINES = (("5 hours", re.compile(r"^Current session: (\d+)% used(?: · resets (.+))?$", re.M)),
-                 ("Week", re.compile(r"^Current week \(all models\): (\d+)% used(?: · resets (.+))?$",
-                                     re.M)))
+# Other parts can come before when it resets, such as "day 1 of 7".
+_CLAUDE_USED = re.compile(r": (\d+)% used(?: · (?!resets )[^·\n]+)*(?: · resets (.+))?")
+_CLAUDE_LINES = (("5 hours", re.compile(r"^Current session\b(.*)$", re.M)),
+                 ("Week", re.compile(r"^Current week \(all models\)(.*)$", re.M)))
 
-Limit = dict[str, Any]  # name, used (percent) and resets (a moment in milliseconds, or None)
+# name, used (percent) and resets (a moment in milliseconds, or None). `used` is None for
+# a limit the account has but the panel can't read. One it doesn't have is left out.
+Limit = dict[str, Any]
 
 
 class Limits:
@@ -120,14 +123,23 @@ def _codex_says(
 
 
 def from_codex(said: Mapping[str, Any]) -> list[Limit]:
-    limits = []
+    limits, unknown = [], False
     for window in (said.get("primary"), said.get("secondary")):
         if window and window["windowDurationMins"] in _WINDOWS:
             resets = window.get("resetsAt")
             limits.append({"name": _WINDOWS[window["windowDurationMins"]],
                            "used": round(window["usedPercent"]),
                            "resets": resets * 1000 if resets else None})
+        elif window:
+            unknown = True  # a length the panel has no bar for
+    if unknown:
+        known = {limit["name"] for limit in limits}
+        limits += [_unread(name) for name in _WINDOWS.values() if name not in known]
     return limits
+
+
+def _unread(name: str) -> Limit:
+    return {"name": name, "used": None, "resets": None}
 
 
 def _read_claude() -> list[Limit]:
@@ -149,15 +161,25 @@ def ask_claude(claude: Sequence[str]) -> list[Limit]:
 def from_claude(said: str, now: datetime) -> list[Limit]:
     limits = []
     for name, line in _CLAUDE_LINES:
-        if found := line.search(said):
-            limits.append({"name": name, "used": int(found[1]),
-                           "resets": _moment(found[2] or "", now)})
+        if not (found := line.search(said)):
+            continue
+        if used := _CLAUDE_USED.fullmatch(found[1].rstrip()):
+            limits.append({"name": name, "used": int(used[1]),
+                           "resets": _moment(used[2] or "", now)})
+        else:
+            limits.append(_unread(name))
     return limits
 
 
 def _moment(said: str, now: datetime) -> float | None:
-    """"Dec 25, 4:20pm (America/Los_Angeles)", which is this computer's own time."""
+    """"Dec 25, 4:20pm (America/Los_Angeles)", which is this computer's own time. It can
+    give the year too: "Jan 1, 2027, 12pm"."""
     day = re.sub(r"\s*\(.*\)$", "", said)
+    for layout in ("%b %d, %Y, %I:%M%p", "%b %d, %Y, %I%p"):
+        try:
+            return datetime.strptime(day, layout).timestamp() * 1000
+        except ValueError:
+            continue
     for layout in ("%Y %b %d, %I:%M%p", "%Y %b %d, %I%p"):
         try:
             at = datetime.strptime(f"{now.year} {day}", layout)

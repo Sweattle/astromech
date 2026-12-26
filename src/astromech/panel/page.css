@@ -156,6 +156,9 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #droid-says { position: absolute; left: 26px; top: 187px; width: 222px; height: 46px; margin: 0; display: grid; place-content: center; font-size: 13px; }
 #limits div:not(.bar) { position: absolute; left: 26px; top: 238px; width: 222px; }
 #limits div + div:not(.bar) { top: 282px; }
+/* With one limit, the hold has one slot, in the middle. */
+#droids:has(#limits > div:only-child) { background-image: url(parts/droid-hold-one.webp); }
+#limits > div:only-child { top: 260px; }
 #limits p { display: flex; justify-content: space-between; align-items: baseline; height: 19px; margin: 0; padding: 0 2px; line-height: 14px; }
 #limits b { font-weight: 600; color: #fff; }
 #limits .bar { height: 14px; padding: 2px; background: none; }
