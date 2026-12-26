@@ -1251,10 +1251,13 @@ def test_with_no_url_and_an_idle_account_a_person_still_decides() -> None:
     assert world.acts == {"failover": 1}
 
 
-def test_an_unreadable_url_falls_back_to_the_busy_check() -> None:
+@pytest.mark.parametrize("answers", [
+    [OperationStatus(Progress.GONE, "Azure no longer has the operation (HTTP 404)")] * 3,
+    [OperationStatus(Progress.UNKNOWN, "not allowed to read it (HTTP 403)")] * 9,
+], ids=["gone", "never readable"])
+def test_an_unreadable_url_falls_back_to_the_busy_check(answers: list[OperationStatus]) -> None:
     env, world = Env(), World()
-    gone = OperationStatus(Progress.GONE, "Azure no longer has the operation (HTTP 404)")
-    handler = Failover(world, answers=[gone, gone, gone], busy_for=1)
+    handler = Failover(world, answers=answers, busy_for=1)
     rb = Runbook("deploy", [(FAILOVER, handler)])
     _dead_worker(env, rb)
     result = _go(env, rb)

@@ -338,8 +338,9 @@ simply return. The Runner then waits: it asks every 30 seconds
 | Azure says failed | The stage fails, with Azure's reason |
 | Nothing is in flight and the change is not there | Exit 3, as before. It was refused or never arrived, and nothing can tell which, so a person decides |
 
-The step is never sent twice in any of these cases. The saved URL stays in the
-ledger; it is not written to the log or the audit trail.
+An irreversible step is never sent twice in any of these cases. A reversible one
+is sent again only once nothing seems to be in flight and the change is not
+there. The saved URL stays in the ledger; it is not written to the log or the audit trail.
 
 The CLI loads a runbook by `package.module:name`, where `name` is a `Runbook`
 or a function with no arguments that returns one. The current folder is
@@ -1535,9 +1536,10 @@ Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
 `-Busy` is the fallback for when there is no URL: Azure gave none, or the job
 died in the instant between Azure accepting and the URL being saved. It
 returns `$true` while the resource is mid-change and `$false` once it has
-settled, and it must only read. The request is never sent twice in any of
-these cases. The URL stays in the ledger; it is not written to the job log or
-the audit trail.
+settled, and it must only read. An irreversible stage's request is never sent
+twice in any of these cases; a reversible stage's is sent again only once
+nothing seems to be in flight and the change is not there. The URL stays in the
+ledger; it is not written to the job log or the audit trail.
 
 ### Stages in other languages
 

@@ -328,9 +328,14 @@ function Invoke-AstroAct {
         # stage can never save a URL onto this stage's record.
         $script:AstroActive = @{ S = $S; Record = $Record }
         $problems = [System.Collections.Generic.List[object]]::new()
-        try { $output = @(Invoke-AstroAuthorBlock $Stage.Act $StageContext $problems) }
-        finally { $script:AstroActive = $null }
-        Show-AstroActOutput $S $output
+        # Collected line by line: if Act throws, what it printed first (an id
+        # to look the change up by, say) is what a person needs most.
+        $output = [System.Collections.Generic.List[object]]::new()
+        try { Invoke-AstroAuthorBlock $Stage.Act $StageContext $problems | ForEach-Object { $output.Add($_) } }
+        finally {
+            $script:AstroActive = $null
+            Show-AstroActOutput $S $output.ToArray()
+        }
         Assert-AstroNoProblem 'Act' $problems
     } catch {
         $kind = Get-AstroErrorKind $_

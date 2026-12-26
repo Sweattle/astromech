@@ -513,8 +513,11 @@ Describe 'A rerun goes back to waiting for Azure (the restart gap)' {
         $w.acts | Should -Be 1
     }
 
-    It 'falls back to the Busy block when Azure no longer has the operation' {
-        $w = New-Failover -Answers '404', '404', '404' -BusyFor 1
+    It 'falls back to the Busy block when <why>' -ForEach @(
+        @{ why = 'Azure no longer has the operation'; answers = @('404') * 3 }
+        @{ why = 'the URL can never be read'; answers = @('503') * 9 }
+    ) {
+        $w = New-Failover -Answers $answers -BusyFor 1
         $ctx = New-FailoverContext $w
         [void](Invoke-TestRun $ctx $w.book)
         (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
@@ -1089,59 +1092,29 @@ Describe 'Irreversible steps are never repeated by themselves' {
     }
 }
 
-Describe 'Errors Act reports without stopping' {
+Describe 'Errors that a block reports (errors: <preference>)' -ForEach @(@{ preference = 'Continue' }, @{ preference = 'Stop' }) {
     BeforeAll {
         # One irreversible stage with no Observe block, so nothing but Act's
-        # own word says whether it worked. Runs with PowerShell's default
-        # preference, as an Automation job does, unless told otherwise. It is
-        # set globally too: a block made with GetNewClosure reads only that one,
-        # and GitHub's pwsh steps set it to 'Stop'.
+        # own word says whether it worked. 'Continue' is PowerShell's default,
+        # and what an Automation job has; the user guide suggests 'Stop'. It is
+        # set globally too, because a block made with GetNewClosure reads only
+        # that one, and GitHub's pwsh steps set it to 'Stop'.
         $script:PreferenceBefore = $global:ErrorActionPreference
-        $global:ErrorActionPreference = 'Continue'
+        $global:ErrorActionPreference = $preference
         function Invoke-ActRun {
             param([scriptblock]$Act)
-            $ErrorActionPreference = $global:ErrorActionPreference
+            $ErrorActionPreference = $preference
             $script:ActContext = New-TestContext
             $script:ActBook = New-AstroRunbook -Name 'act' -Path '' -Stages @(
                 New-AstroStage -Id 'change' -Reversibility 'irreversible' -Act $Act)
             return Invoke-TestRun $script:ActContext $script:ActBook
         }
     }
-    AfterEach { $global:ErrorActionPreference = 'Continue' }
     AfterAll { $global:ErrorActionPreference = $script:PreferenceBefore }
-    It 'does not record a step as done when a cmdlet in it failed' {
-        $w = @{ acts = 0 }
-        $result = Invoke-ActRun { $w.acts++; Get-Item 'no-such-drive:/x'; Write-Error 'update refused' }.GetNewClosure()
-        $result.outcome | Should -Be 'indeterminate'
-        $result.exit_code | Should -Be 3
-        $result.message | Should -BeLike '*Act reported an error but carried on*no-such-drive*(and 1 more*'
-        # And it is never run again by itself.
-        (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
-        $w.acts | Should -Be 1
-    }
-    It 'is as careful when the runbook makes errors stop the script' {
-        $global:ErrorActionPreference = 'Stop'
-        $w = @{ acts = 0; carriedOn = $false }
-        $result = Invoke-ActRun { $w.acts++; Write-Error 'update refused'; $w.carriedOn = $true }.GetNewClosure()
-        $w.carriedOn | Should -BeFalse
-        $result.outcome | Should -Be 'indeterminate'
-        $result.message | Should -BeLike '*update refused*'
-        (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
-        $w.acts | Should -Be 1
-    }
     It 'sees an error from a function in another module, which ignores the caller''s preference' {
         $module = New-Module -Name 'FakeAz' { function Set-FakeThing { [CmdletBinding()] param() Write-Error 'refused' } }
         try { (Invoke-ActRun { Set-FakeThing }).outcome | Should -Be 'indeterminate' }
         finally { Remove-Module $module }
-    }
-    It 'accepts an error that Act handled itself' {
-        (Invoke-ActRun {
-            try { Get-Item 'no-such-drive:/x' -ErrorAction Stop } catch { 'fine' }
-            Get-Item 'no-such-drive:/x' -ErrorAction SilentlyContinue
-            Get-Item 'no-such-drive:/x' 2>$null
-            try { Get-Item 'no-such-drive:/x' -ErrorAction Stop } catch { $_ }   # printed, not reported
-            Get-Item 'no-such-drive:/x' 2>&1
-        }).outcome | Should -Be 'succeeded'
     }
     It 'does not take a program''s stderr for an error' {
         $pwsh = (Get-Process -Id $PID).Path
@@ -1158,11 +1131,7 @@ Describe 'Errors Act reports without stopping' {
             if ($LASTEXITCODE) { Write-Error -ErrorRecord @($said)[0] }
         }.GetNewClosure()).outcome | Should -Be 'indeterminate'
     }
-    It 'does not take an Observe that failed for an answer (errors: <preference>)' -ForEach @(
-        @{ preference = 'Continue'; says = '*Observe reported an error but carried on*429*' }
-        @{ preference = 'Stop'; says = '*429*' }
-    ) {
-        $global:ErrorActionPreference = $preference
+    It 'does not take an Observe that failed for an answer' {
         $w = @{ region = 'eastus'; acts = 0; looks = 0 }
         $ctx = New-TestContext
         $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
@@ -1174,7 +1143,7 @@ Describe 'Errors Act reports without stopping' {
         )
         $first = Invoke-TestRun $ctx $book 2>$null
         $first.outcome | Should -Be 'indeterminate'
-        $first.message | Should -BeLike $says
+        $first.message | Should -BeLike $(if ($preference -eq 'Stop') { '*429*' } else { '*Observe reported an error but carried on*429*' })
         (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'     # the next job looks again
         $w.acts | Should -Be 1
     }
@@ -1228,14 +1197,6 @@ Describe 'Errors Act reports without stopping' {
         $result.message | Should -BeLike '*bash was not found*'
         $result.message | Should -Not -BeLike '*before anything started*'
     }
-    It 'says where an error came from' {
-        $shown = & { Invoke-ActRun { Get-Item 'no-such-drive:/x' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
-        "$shown" | Should -BeLike "*no-such-drive*Astromech.Automation.Tests.ps1:*Get-Item 'no-such-drive:/x'*"
-        $shown.FullyQualifiedErrorId | Should -BeLike 'DriveNotFound*'
-        # And one that the block wrote itself, not a cmdlet it called.
-        $shown = & { Invoke-ActRun { Write-Error 'refused' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
-        "$shown" | Should -BeLike '*refused*Astromech.Automation.Tests.ps1: line *'
-    }
     It 'shows a program''s stderr as a warning, not as an error' {
         $pwsh = (Get-Process -Id $PID).Path
         $act = { & $pwsh -NoProfile -Command '[Console]::Error.WriteLine("just a note")' }.GetNewClosure()
@@ -1256,10 +1217,52 @@ Describe 'Errors Act reports without stopping' {
             if ($global:Error.Count) { throw 'something failed' }
         }.GetNewClosure()).outcome | Should -Be 'succeeded'
     }
-    It 'still shows an error when Act throws or stops right after it' {
-        foreach ($act in { Write-Error 'the real reason'; throw 'az failed' }, { Write-Error 'the real reason'; Stop-AstroStage -Rejected 'refused' }) {
-            $shown = & { Invoke-ActRun $act } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
-            "$shown" | Should -BeLike '*the real reason*'
+
+    # What differs: with 'Stop' the first error ends the block and is itself the
+    # reason that is shown.
+    if ($preference -eq 'Stop') {
+        It 'does not record a step as done when its first error stopped it' {
+            $w = @{ acts = 0; carriedOn = $false }
+            $result = Invoke-ActRun { $w.acts++; Write-Error 'update refused'; $w.carriedOn = $true }.GetNewClosure()
+            $w.carriedOn | Should -BeFalse
+            $result.outcome | Should -Be 'indeterminate'
+            $result.message | Should -BeLike '*update refused*'
+            (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
+            $w.acts | Should -Be 1
+        }
+    } else {
+        It 'does not record a step as done when a cmdlet in it failed' {
+            $w = @{ acts = 0 }
+            $result = Invoke-ActRun { $w.acts++; Get-Item 'no-such-drive:/x'; Write-Error 'update refused' }.GetNewClosure()
+            $result.outcome | Should -Be 'indeterminate'
+            $result.exit_code | Should -Be 3
+            $result.message | Should -BeLike '*Act reported an error but carried on*no-such-drive*(and 1 more*'
+            # And it is never run again by itself.
+            (Invoke-TestRun $script:ActContext $script:ActBook).outcome | Should -Be 'indeterminate'
+            $w.acts | Should -Be 1
+        }
+        It 'accepts an error that Act handled itself' {
+            (Invoke-ActRun {
+                try { Get-Item 'no-such-drive:/x' -ErrorAction Stop } catch { 'fine' }
+                Get-Item 'no-such-drive:/x' -ErrorAction SilentlyContinue
+                Get-Item 'no-such-drive:/x' 2>$null
+                try { Get-Item 'no-such-drive:/x' -ErrorAction Stop } catch { $_ }   # printed, not reported
+                Get-Item 'no-such-drive:/x' 2>&1
+            }).outcome | Should -Be 'succeeded'
+        }
+        It 'says where an error came from' {
+            $shown = & { Invoke-ActRun { Get-Item 'no-such-drive:/x' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+            "$shown" | Should -BeLike "*no-such-drive*Astromech.Automation.Tests.ps1:*Get-Item 'no-such-drive:/x'*"
+            $shown.FullyQualifiedErrorId | Should -BeLike 'DriveNotFound*'
+            # And one that the block wrote itself, not a cmdlet it called.
+            $shown = & { Invoke-ActRun { Write-Error 'refused' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+            "$shown" | Should -BeLike '*refused*Astromech.Automation.Tests.ps1: line *'
+        }
+        It 'still shows an error when Act throws or stops right after it' {
+            foreach ($act in { Write-Error 'the real reason'; throw 'az failed' }, { Write-Error 'the real reason'; Stop-AstroStage -Rejected 'refused' }) {
+                $shown = & { Invoke-ActRun $act } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+                "$shown" | Should -BeLike '*the real reason*'
+            }
         }
     }
 }
