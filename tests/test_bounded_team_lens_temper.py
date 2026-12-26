@@ -77,7 +77,7 @@ class ReviewRun:
                            "repo": "https://example.com/project", "job": str(self.job),
                            "lens-temper": str(lens_folder)}
         self.outputs: list[StageOutput] = []
-        self.save_contract()
+        self.written = self.save_contract()
 
     def file(self, ending: str) -> Path:
         return self.state / f"plan-1.{ending}"
@@ -101,7 +101,8 @@ class ReviewRun:
         return StageContext(
             runbook_id="bounded-team-plan", run_id="plan-1", resource_id="demo",
             stage=Stage(stage), parameters=self.parameters, fencing_token=1,
-            _guard=lambda: None, _record=self.outputs.append)
+            _guard=lambda: None, _record=self.outputs.append,
+            _recorded=lambda stage: (self.written,) if stage == "write-contract" else ())
 
     def approval(self) -> str:
         return LockContract().for_approval(self.ctx("lock-contract"))
@@ -172,7 +173,7 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
     prompts: dict[Speaker, list[str]] = {}
     completed: list[Speaker] = []
     checks: list[tuple[Path, str]] = []
-    severity = dict(zip(LENSES.values(), ("low", "critical", "high"), strict=True))
+    severity = dict(zip(LENSES.values(), ("minor", "critical", "major"), strict=True))
 
     def transport(command: Sequence[str], prompt: str, role: Role, folder: Path,
                   add: Callable[[str], None], environment: Mapping[str, str]) -> str:
@@ -199,9 +200,9 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
         answer: dict[str, Any] = {
             "findings": [{"severity": level, "problem": f"{level} problem",
                           "smallest_fix": f"{level} fix"}],
-            "questions": ["Ask the owner"] if level == "high" else [],
+            "questions": ["Ask the owner"] if level == "major" else [],
         }
-        if level == "low" and first:
+        if level == "minor" and first:
             answer["findings"][0]["severity"] = "impossible"
         checking = "CHECKING: the requirements"
         if provider == CODEX:
@@ -257,21 +258,24 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
     usage = json.loads(review_run.file("usage.json").read_bytes())
     assert usage == {"agents": {"Lens Temper": 36}, "read": 40, "cached": 12, "limit": None}
     approval = review_run.approval()
-    ordered = ["Critical (test-strategy)", "High (risk)", "Low (implementation)",
+    ordered = ["Critical (test-strategy)", "Major (risk)", "Minor (implementation)",
                "Questions for you", "Ask the owner", "# Contract"]
     positions = [approval.index(text) for text in ordered]
     assert positions == sorted(positions)
-    assert "high problem\n  Smallest fix: high fix" in approval
-    review_run.save_contract("A changed requirement")
+    assert "major problem\n  Smallest fix: major fix" in approval
+    changed = review_run.save_contract("A changed requirement")
+    with pytest.raises(PreIssuanceFailure, match="have changed since"):
+        review_run.approval()
+    review_run.written = changed  # even for a contract that may be locked, an old review won't do
     stale = review_run.approval()
     assert "The contract changed after review" in stale
-    assert "A changed requirement" in stale and "high fix" not in stale
+    assert "A changed requirement" in stale and "major fix" not in stale
 
 
 @pytest.mark.parametrize("bad", [
     {},
     {"findings": "none", "questions": []},
-    {"findings": [{"severity": "high", "problem": "problem", "smallest_fix": " "}],
+    {"findings": [{"severity": "major", "problem": "problem", "smallest_fix": " "}],
      "questions": []},
     {"findings": [], "questions": [42]},
 ])

@@ -26,7 +26,7 @@ _LENSES = {
     "test-strategy": Speaker.TEST_STRATEGY_LENS,
     "risk": Speaker.RISK_LENS,
 }
-_SEVERITIES = ("critical", "high", "medium", "low")
+_SEVERITIES = ("critical", "major", "minor")  # Lens Temper's own words
 _BLANK = re.compile(r"\{\{([^{}]*)\}\}")
 _TEMPLATE = Path("reviews/reviewer-template.md")
 
