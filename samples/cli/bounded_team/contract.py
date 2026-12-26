@@ -109,7 +109,8 @@ class WriteContract:
     def act(self, ctx: StageContext) -> None:
         work = path_parameter(ctx.parameters, "work")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
-        planner = crew(models := ctx.parameters.get("models") or CLAUDE_CODE).planner
+        planner = crew(
+            models := ctx.parameters.get("models") or CLAUDE_CODE, ctx.parameters).planner
         log = open_log(ctx)
         job = read_job(ctx.parameters)
         # The setup check may have passed days ago, so look again.
@@ -130,7 +131,7 @@ class WriteContract:
                       for question in plan["questions"]], log)
 
         contract = {"job": job, "commit": commit, "planner": _describe(planner),
-                    **plan, **terms(ctx.run_id, repo, branch, models)}
+                    **plan, **terms(ctx.run_id, repo, branch, models, ctx.parameters)}
         data = (json.dumps(contract, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         fingerprint = hashlib.sha256(data).hexdigest()
 

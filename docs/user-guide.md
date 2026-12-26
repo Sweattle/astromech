@@ -828,7 +828,7 @@ The bounded team's Plan runbook can use your local copy of Lens Temper to review
 a proposed contract through implementation, test strategy and risk lenses.
 The findings and questions appear above the contract for your approval. The review
 is advisory, and you decide whether to approve. Enabling it costs three extra AI
-reviews using the Planner's provider and settings. [Lens Temper](https://github.com/540lyle/lens-temper)
+reviews, by the AI you picked and with [a model you can set](#each-roles-model). [Lens Temper](https://github.com/540lyle/lens-temper)
 
 Add a `tick` to the Plan entry in your set's `runbooks` list. Set `LensTemperFolder`
 to the path of your local Lens Temper folder in your variables or a variable group.
@@ -850,6 +850,46 @@ When running Plan through a set from the command line, pass
 `--parameter lens-temper=yes` to use the folder configured in the set. When running the Plan
 runbook directly, pass `--parameter lens-temper=<folder>` with the path to your
 folder. Leaving the switch off or the parameter unset or blank skips the reviews.
+
+#### Each role's model
+
+The bounded team's Plan runbook has a parameter for the model of each role. Claude Code and
+Codex have their own, so changing AI never mixes them up:
+
+| Role | Claude Code | Codex |
+| --- | --- | --- |
+| Planner | `claude-planner` | `codex-planner` |
+| Coder | `claude-coder` | `codex-coder` |
+| Enforcer | `claude-enforcer` | `codex-enforcer` |
+| Code Reviewer | `claude-code-reviewer` | `codex-code-reviewer` |
+| Release Manager | `claude-release-manager` | `codex-release-manager` |
+| All three Lens Temper reviewers | `claude-lens-temper` | `codex-lens-temper` |
+
+Left empty, a role uses its usual model, which the parameter's description names. To keep
+your choices in a [variable group](#variable-groups), use a variable for each one in the
+set. Give each an empty value in the set's own variables, so a group only needs the ones
+you want to change:
+
+```json
+{
+  "variables": { "CodexCoder": "", "CodexPlanner": "" },
+  "runbooks": [
+    {
+      "name": "Plan",
+      "runbook": "samples.cli.bounded_team.plan:runbook",
+      "parameters": { "codex-coder": "$(CodexCoder)", "codex-planner": "$(CodexPlanner)" }
+    }
+  ]
+}
+```
+
+- **Before any AI is used,** the log says which model each role has. The contract you
+  approve lists them too, and Build and Release use those.
+- **Codex:** a model you don't have stops the run at the start, with the ones you do have.
+- **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
+  misspelled one stops the run when that role starts work.
+- **Give the Coder a different model from its reviewers.** With the same one they are more
+  likely to miss the same things, so the log warns you.
 
 ### Variable groups
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from astromech.operations import PreIssuanceFailure
+from astromech.panel.limits import codex_models
 from astromech.panel.limits import find_codex as find
 
 from .agent import AgentStopped, BadAnswer, Role, clean_environment, run_agent
@@ -75,6 +76,17 @@ def problems() -> list[str]:
         return ["Codex's sandbox doesn't work here, so its agents could change anything: "
                 "open Codex once and set the sandbox up"]
     return []
+
+
+def unknown_models(wanted: Sequence[str]) -> list[str]:
+    """The models Codex says this person doesn't have, and those they do. Asking uses no
+    tokens. If it can't say, nothing is wrong yet: a call with such a model stops."""
+    codex = find()
+    have = codex_models(codex) if codex is not None else []
+    if not have:
+        return []
+    return [f"Codex has no model called {model} for you. It has {', '.join(have)}"
+            for model in dict.fromkeys(wanted) if model not in have]
 
 
 def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Path,

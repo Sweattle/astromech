@@ -177,7 +177,7 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
 
     def transport(command: Sequence[str], prompt: str, role: Role, folder: Path,
                   add: Callable[[str], None], environment: Mapping[str, str]) -> str:
-        assert role == replace(crew(provider).planner, speaker=role.speaker, progress=False)
+        assert role == replace(crew(provider).lens_reviewer, speaker=role.speaker, progress=False)
         assert folder == review_run.work
         assert command[command.index("--model") + 1] == role.model
         if provider == CODEX:
@@ -258,6 +258,7 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
     usage = json.loads(review_run.file("usage.json").read_bytes())
     assert usage == {"agents": {"Lens Temper": 36}, "read": 40, "cached": 12, "limit": None}
     approval = review_run.approval()
+    assert f"By {crew(provider).lens_reviewer.model}." in approval
     ordered = ["Critical (test-strategy)", "Major (risk)", "Minor (implementation)",
                "Questions for you", "Ask the owner", "# Contract"]
     positions = [approval.index(text) for text in ordered]
