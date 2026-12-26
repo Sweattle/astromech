@@ -1158,7 +1158,7 @@ def cmd_status(
     out.line(f"Run {run.run_id} of {runbook.runbook_id} on {run.resource_id}: {outcome}")
     _print_stages(out, rows)
     if run.state is RunState.WAITING_FOR_APPROVAL and pin.state != "changed":
-        _show_for_approval(out, runbook, run, payload)
+        _show_for_approval(out, runbook, run, svc.audit_reader, payload)
     if message:
         out.issue("error" if code in (1, 3) else "warning", message)
     _note_pin(out, run, pin)
@@ -1166,12 +1166,14 @@ def cmd_status(
 
 
 def _show_for_approval(
-    out: Output, runbook: Runbook, run: RunRecord, payload: dict[str, Any]
+    out: Output, runbook: Runbook, run: RunRecord, reader: AuditReader | None,
+    payload: dict[str, Any],
 ) -> None:
     """Add what the waiting stage has to read before a yes, if it has anything."""
     text = problem = None
     try:
-        text = read_for_approval(runbook, run, runbook.definition.stage(str(run.current_stage)))
+        stage = runbook.definition.stage(str(run.current_stage))
+        text = read_for_approval(runbook, run, stage, reader)
     except PreIssuanceFailure as exc:  # the runbook says why not, in its own words
         problem = str(exc)
         out.issue("warning", problem)

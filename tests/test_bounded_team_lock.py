@@ -13,6 +13,7 @@ from astromech.cli import main
 from astromech.models import Stage
 from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import plan
+from samples.cli.bounded_team.contract import as_markdown
 from samples.cli.bounded_team.lock import load_locked
 from tests.bounded_team import PretendClaude, make_work_copy
 
@@ -126,6 +127,31 @@ def test_a_contract_edited_after_it_was_written_is_not_locked(
     assert not waiting.file("locked.json").exists()
 
     path.write_bytes(original)  # put it back, and the same run carries on
+    assert waiting.run() == DONE
+
+
+@pytest.mark.parametrize("approved_first", [False, True])
+def test_swapping_both_files_for_another_contract_is_noticed(
+    waiting: PlanRun, approved_first: bool,
+) -> None:
+    paths = waiting.file("contract.json"), waiting.file("contract.md")
+    originals = [path.read_bytes() for path in paths]
+    if approved_first:
+        assert waiting.approve() == DONE
+    contract = json.loads(originals[0])
+    contract["requirements"][0]["must"] = "Anything goes"
+    data = json.dumps(contract).encode("utf-8")
+    paths[0].write_bytes(data)
+    paths[1].write_bytes(as_markdown(contract, hashlib.sha256(data).hexdigest()).encode("utf-8"))
+    if not approved_first:
+        shown = waiting.for_approval()
+        assert shown["text"] is None and "have changed since" in str(shown["problem"])
+        assert waiting.approve() == DONE
+    assert waiting.run() == FAILED
+    assert not waiting.file("locked.json").exists()
+
+    for path, original in zip(paths, originals, strict=True):
+        path.write_bytes(original)
     assert waiting.run() == DONE
 
 

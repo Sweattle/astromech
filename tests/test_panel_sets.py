@@ -442,7 +442,12 @@ def test_a_tick_box_gives_the_sets_value_or_nothing(
         assert about["tick"] == {"parameter": "file", "label": "Use a file"}
         assert "file" not in [field["name"] for field in about["fields"]]
         board.start(_page(board), {"account": "", "file": sent}, "")
-        assert _wait(board, "succeeded")["parameters"].get("file", "") == got
+        finished = _wait(board, "succeeded")
+        assert finished["parameters"].get("file", "") == got
+        assert board.now()["parameters"].get("file", "") == got
+        board.driver.new(finished["run_id"])
+        ready = board.now()
+        assert ready["run_id"] is None and ready["parameters"] is None
 
 
 def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Path) -> None:

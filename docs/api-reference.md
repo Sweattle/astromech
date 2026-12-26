@@ -159,6 +159,11 @@ stage wasn't needed this time: the panel leaves it dark and says "Skipped". `sen
 says the stage turned the work down: the panel says "Sent back". The last call wins; it is
 kept only for the run in progress.
 
+`recorded(stage: str) -> tuple[str, ...]` gives the `digests` an earlier stage of the same run
+recorded, read from the audit trail, so a stage can check that a file is still the one that
+stage left. It works in `for_approval` too. It is empty if the stage hasn't completed, gave
+none, or there is no trail to read: treat that as a mismatch.
+
 `save_operation(url)` saves the URL Azure gave for a request it accepted (the
 `Azure-AsyncOperation` or `Location` header of a 202). Call it inside `act`,
 straight after Azure accepts. It is written to the ledger at once, fenced, as

@@ -19,6 +19,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .contract import as_markdown, write_whole
+from .lens_temper import approval_review
 from .runlog import Level, Speaker
 from .setupcheck import open_log, path_parameter
 
@@ -49,15 +50,21 @@ class LockContract:
 
     def for_approval(self, ctx: StageContext) -> str:
         data, fingerprint = _unchanged(ctx)
-        return as_markdown(json.loads(data), fingerprint, plain=True)
+        contract = as_markdown(json.loads(data), fingerprint, plain=True)
+        if ctx.parameters.get("lens-temper", "").strip():
+            return approval_review(_file(ctx, "lens-temper.json"), fingerprint) + contract
+        return contract
 
 
 def _unchanged(ctx: StageContext) -> tuple[bytes, str]:
     """The contract and its fingerprint. The owner may read the .md file, and the
-    team will work from the .json one, so they must still say the same thing."""
+    team will work from the .json one, so they must still say the same thing. And it
+    must be the one the Planner wrote: the audit trail has its fingerprint, so
+    swapping both files is noticed too, before the owner's yes or after it."""
     data = _read(_file(ctx, "contract.json"))
     fingerprint = hashlib.sha256(data).hexdigest()
-    if not data or _read(_file(ctx, "contract.md")) != _readable(data, fingerprint):
+    if (not data or _read(_file(ctx, "contract.md")) != _readable(data, fingerprint)
+            or ctx.recorded("write-contract") != (fingerprint,)):
         raise PreIssuanceFailure(
             "the contract files have changed since the Planner wrote them. Put "
             "them back, or change the job file and start a new run")

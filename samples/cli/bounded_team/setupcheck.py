@@ -81,16 +81,21 @@ class CheckSetup:
         return None  # nothing is changed, so there is nothing to look for afterwards
 
     def act(self, ctx: StageContext) -> None:
+        from .lens_temper import setup_problems
+
         work = path_parameter(ctx.parameters, "work")
         state = path_parameter(ctx.parameters, "state")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
         log = open_log(ctx)
 
+        lens_problems = setup_problems(ctx.parameters)
         problems = [
             *_job_problems(ctx.parameters),
+            *lens_problems,
             *get_ready(work, state, repo, branch, log),
-            *ai_problems(ctx.parameters.get("models", ""), self._claude),
         ]
+        if not lens_problems:
+            problems.extend(ai_problems(ctx.parameters.get("models", ""), self._claude))
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
         if problems:

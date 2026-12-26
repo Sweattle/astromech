@@ -150,6 +150,11 @@ def _cannot_save(url: str) -> None:
     raise RuntimeError("save_operation only works while the Runner runs the stage")
 
 
+def _nothing_recorded(stage: str) -> tuple[str, ...]:
+    # The default for a StageContext built outside the Runner: no audit trail.
+    return ()
+
+
 def _nothing_saved() -> str | None:
     # The default for a StageContext built outside the Runner: no ledger, so
     # nothing was ever saved.
@@ -170,6 +175,7 @@ class StageContext:
     _record: Callable[[StageOutput], None] = field(default=_ignore_output, repr=False)
     _save: Callable[[str], None] = field(default=_cannot_save, repr=False)
     _saved: Callable[[], str | None] = field(default=_nothing_saved, repr=False)
+    _recorded: Callable[[str], tuple[str, ...]] = field(default=_nothing_recorded, repr=False)
 
     def ensure_lease(self) -> None:
         """Raise `LeaseLostError` if this worker no longer holds the lease.
@@ -228,6 +234,29 @@ class StageContext:
         starting a second one. The value is read fresh from the ledger.
         """
         return self._saved()
+
+    def recorded(self, stage: str) -> tuple[str, ...]:
+        """The digests an earlier stage of this run gave to `record_output`, read
+        from the audit trail. Use it to check that a file is still the one that
+        stage left. Empty if the stage hasn't completed, gave none, or there is no
+        trail to read, so treat empty as a mismatch."""
+        return self._recorded(stage)
+
+
+def _recorded_by(
+    reader: AuditReader | None, run: RunRecord,
+) -> Callable[[str], tuple[str, ...]]:
+    """What is behind ctx.recorded."""
+    def recorded(stage: str) -> tuple[str, ...]:
+        rows = reader.read_run(run.runbook_id, run.run_id) if reader is not None else []
+        for row in reversed(rows):
+            record = row.record
+            if (record.action == "stage-completed" and record.stage is not None
+                    and record.stage.value == stage):
+                return tuple(record.artifact_digests)
+        return ()
+
+    return recorded
 
 
 class StageHandler(Protocol):
@@ -336,15 +365,19 @@ class AsksIfNeeded(StageHandler, Protocol):
         ...
 
 
-def read_for_approval(runbook: Runbook, run: RunRecord, stage: Stage) -> str | None:
-    """What a yes to `stage` is a yes to, or None if its handler doesn't say."""
+def read_for_approval(
+    runbook: Runbook, run: RunRecord, stage: Stage, audit_reader: AuditReader | None = None,
+) -> str | None:
+    """What a yes to `stage` is a yes to, or None if its handler doesn't say.
+    `audit_reader` is what `ctx.recorded` reads."""
     handler = runbook.handler(stage)
     if not isinstance(handler, ShowsForApproval):
         return None
     text = handler.for_approval(StageContext(
         runbook_id=run.runbook_id, run_id=run.run_id, resource_id=run.resource_id,
         stage=stage, parameters=_stage_parameters(runbook, run.parameters),
-        fencing_token=run.fencing_token, _guard=_no_lease))
+        fencing_token=run.fencing_token, _guard=_no_lease,
+        _recorded=_recorded_by(audit_reader, run)))
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"stage {stage.value!r} has nothing to show")
     return text
@@ -1266,6 +1299,7 @@ class Runner:
             parameters=_stage_parameters(runbook, run.parameters),
             fencing_token=token, _guard=keeper.ensure_held,
             _record=reported.append, _save=save, _saved=saved,
+            _recorded=_recorded_by(self._audit_reader, run),
         )
 
         def observe() -> str:

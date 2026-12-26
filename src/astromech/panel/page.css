@@ -252,6 +252,8 @@ input:disabled { opacity: .7; }
 #new { width: 100%; }
 
 .tick { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 0 0 10px; }
+.field-with-tick { min-width: 0; }
+#fields > .tick { grid-column: 1 / -1; }
 .tick input { flex: none; width: 56px; height: 25px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 13px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 100% 200%; }
 .tick input:checked { background-position: 0 100%; }
 #foot .tick { margin: 0; }

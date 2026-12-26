@@ -20,6 +20,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,7 @@ class Role:
     minutes: float  # how long one call may take
     dollars: float  # the most one call may spend, at list price. Codex has no such limit
     models: str = CLAUDE_CODE
+    progress: bool = True
 
 
 def ask(
@@ -87,7 +89,8 @@ def ask(
     attempt it was. `spent` is told what it cost, if Claude Code says, and `used` how
     many tokens Codex used, without what it had read before.
     """
-    prompt = f"{prompt}\n\n{EXPLAIN if 'Edit' in role.tools else KEEP_POSTED}"
+    if role.progress:
+        prompt = f"{prompt}\n\n{EXPLAIN if 'Edit' in role.tools else KEEP_POSTED}"
     if role.models == CODEX:
         return _ask_codex(role, prompt, answer_format, folder, log, attempt, used)
     command = [
@@ -252,6 +255,8 @@ def run_agent(
         try:
             assert process.stdin is not None and process.stdout is not None
             try:
+                if not role.progress and isinstance(process.stdin, TextIOWrapper):
+                    process.stdin.reconfigure(newline="\n")
                 process.stdin.write(prompt)
                 process.stdin.close()
             except OSError:
