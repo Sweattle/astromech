@@ -11,14 +11,18 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from .runlog import RunLog, Speaker
 
 _warnings = logging.getLogger(__name__)
+_write_lock = Lock()
 
 _NAMES = {Speaker.PLANNER: "Plan", Speaker.CODER: "Code", Speaker.ENFORCER: "Enforce",
-          Speaker.CODE_REVIEWER: "Review", Speaker.RELEASE_MANAGER: "Release"}
+          Speaker.CODE_REVIEWER: "Review", Speaker.RELEASE_MANAGER: "Release",
+          Speaker.IMPLEMENTATION_LENS: "Lens Temper", Speaker.TEST_STRATEGY_LENS: "Lens Temper",
+          Speaker.RISK_LENS: "Lens Temper"}
 
 
 def begin(log: RunLog, earlier: str) -> None:
@@ -61,16 +65,17 @@ def _read(path: Path) -> dict[str, Any]:
 
 def _change(log: RunLog, change: Callable[[dict[str, Any]], None]) -> None:
     path = usage_file(log.path)
-    now = _read(path)
-    change(now)
-    unfinished = path.with_name(path.name + ".tmp")
-    for wait in (0.05, 0.2, 0):  # Windows won't replace a file while the panel reads it
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            unfinished.write_text(json.dumps(now), encoding="utf-8")
-            unfinished.replace(path)
-            return
-        except OSError as error:
-            problem = error
-        time.sleep(wait)
+    with _write_lock:
+        now = _read(path)
+        change(now)
+        unfinished = path.with_name(path.name + ".tmp")
+        for wait in (0.05, 0.2, 0):  # Windows won't replace a file while the panel reads it
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                unfinished.write_text(json.dumps(now), encoding="utf-8")
+                unfinished.replace(path)
+                return
+            except OSError as error:
+                problem = error
+            time.sleep(wait)
     _warnings.warning("could not write %s: %s", path, problem)

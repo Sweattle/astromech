@@ -177,6 +177,7 @@ function build() {
   $("request-box").replaceChildren();
   boxes = new Map();
   resource = null;
+  tick = null;
   $("runbook").textContent = set?.name ?? about.runbook ?? "No set loaded";
   document.title = `${set?.name ?? about.runbook ?? "Pick a set"} - Astromech`;
   $("no-list").hidden = about.lists_parameters;
@@ -243,13 +244,19 @@ function build() {
     boxes.set(field.name, box);
     if (field.browse) addBrowse(field.name, box);
   }
-  tick = null;
   if (about.tick) {
     const label = element("label", ` ${about.tick.label}`, "tick");
     tick = document.createElement("input");
     tick.type = "checkbox";
     label.prepend(tick);
-    $("fields").append(label);
+    const field = $("form").querySelector(".field .row")?.closest(".field");
+    if (field) {
+      const group = element("div", "", "field-with-tick");
+      field.replaceWith(group);
+      group.append(label, field);
+    } else {
+      $("fields").append(label);
+    }
   }
   $("fields").classList.toggle("many", $("fields").childElementCount > 5);
 }
@@ -709,8 +716,11 @@ function showBoxes() {
       box.value = box.title = now.parameters[name] ?? "";
     }
   }
-  if (tick && now.parameters) tick.checked = Boolean(now.parameters[about.tick.parameter]);
   const locked = now.run_id !== null;
+  if (tick) {
+    if (locked && now.parameters) tick.checked = Boolean(now.parameters[about.tick.parameter]);
+    if (!locked && tick.disabled) tick.checked = false;
+  }
   const none = resource === null && boxes.size === 0 && !tick && about.lists_parameters;
   $("no-boxes").hidden = locked || !(now.needs || (none && !about.show));
   showText();

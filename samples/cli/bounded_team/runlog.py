@@ -16,6 +16,7 @@ import logging
 from datetime import datetime
 from enum import Enum, IntEnum
 from pathlib import Path
+from threading import Lock
 
 _warnings = logging.getLogger(__name__)
 
@@ -25,6 +26,9 @@ class Speaker(Enum):
 
     ASTROMECH = "Astromech"
     PLANNER = "Planner"
+    IMPLEMENTATION_LENS = "Implementation Reviewer"
+    TEST_STRATEGY_LENS = "Test Strategy Reviewer"
+    RISK_LENS = "Risk Reviewer"
     CODER = "Coder"
     ENFORCER = "Enforcer"
     CODE_REVIEWER = "Code Reviewer"
@@ -74,6 +78,7 @@ class RunLog:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = Lock()
 
     def write(self, speaker: Speaker, message: str, level: Level = Level.INFO) -> None:
         """Add a message. Each line of a longer message gets its own log line."""
@@ -86,7 +91,9 @@ class RunLog:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # Open and close the file every time, so a viewer sees each line at once.
-            with self.path.open("a", encoding="utf-8", errors="replace", newline="\n") as file:
+            with self._lock, self.path.open(
+                "a", encoding="utf-8", errors="replace", newline="\n",
+            ) as file:
                 file.writelines(lines)
         except OSError as error:
             _warnings.warning("could not write to the log %s: %s", self.path, error)

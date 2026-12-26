@@ -19,6 +19,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from .contract import as_markdown, write_whole
+from .lens_temper import approval_review
 from .runlog import Level, Speaker
 from .setupcheck import open_log, path_parameter
 
@@ -49,7 +50,10 @@ class LockContract:
 
     def for_approval(self, ctx: StageContext) -> str:
         data, fingerprint = _unchanged(ctx)
-        return as_markdown(json.loads(data), fingerprint, plain=True)
+        contract = as_markdown(json.loads(data), fingerprint, plain=True)
+        if ctx.parameters.get("lens-temper", "").strip():
+            return approval_review(_file(ctx, "lens-temper.json"), fingerprint) + contract
+        return contract
 
 
 def _unchanged(ctx: StageContext) -> tuple[bytes, str]:

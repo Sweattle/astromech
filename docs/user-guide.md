@@ -822,6 +822,35 @@ panel can't tell which environment a run was for.
 Don't put secrets in a set. Its values are plain text, and Astromech keeps a run's
 parameters as plain text too.
 
+#### Lens Temper reviews for Plan
+
+The bounded team's Plan runbook can use your local copy of Lens Temper to review
+a proposed contract through implementation, test strategy and risk lenses.
+The findings and questions appear above the contract for your approval. The review
+is advisory, and you decide whether to approve. Enabling it costs three extra AI
+reviews using the Planner's provider and settings. [Lens Temper](https://github.com/540lyle/lens-temper)
+
+Add a `tick` to the Plan entry in your set's `runbooks` list. Set `LensTemperFolder`
+to the path of your local Lens Temper folder in your variables or a variable group.
+
+```json
+{
+  "name": "Plan",
+  "runbook": "samples.cli.bounded_team.plan:runbook",
+  "tick": {
+    "parameter": "lens-temper",
+    "label": "Review with Lens Temper",
+    "value": "$(LensTemperFolder)"
+  }
+}
+```
+
+Turn on **Review with Lens Temper** in the panel for each run you want reviewed.
+When running Plan through a set from the command line, pass
+`--parameter lens-temper=yes` to use the folder configured in the set. When running the Plan
+runbook directly, pass `--parameter lens-temper=<folder>` with the path to your
+folder. Leaving the switch off or the parameter unset or blank skips the reviews.
+
 ### Variable groups
 
 A variable group is a named list of values that any set can use, so you keep a

@@ -24,6 +24,7 @@ from astromech.models import Parameter, Stage
 from astromech.runner import Runbook
 
 from .contract import WriteContract
+from .lens_temper import LensTemper
 from .lock import LockContract
 from .roles import MODELS
 from .setupcheck import STATE, WORK, CheckSetup
@@ -31,6 +32,7 @@ from .setupcheck import STATE, WORK, CheckSetup
 runbook = Runbook("bounded-team-plan", [
     (Stage("check-setup"), CheckSetup()),
     (Stage("write-contract"), WriteContract()),
+    (Stage("lens-temper"), LensTemper()),
     (Stage("lock-contract", gated=True), LockContract()),
 ], parameters=[
     Parameter("job", "A text file that says what you want done, in your own words",
@@ -40,4 +42,5 @@ runbook = Runbook("bounded-team-plan", [
     Parameter("branch", "The branch to work from, which the pull request goes into",
               required=True),
     MODELS, WORK, STATE,
+    Parameter("lens-temper", "Optional Lens Temper folder for advisory contract reviews"),
 ])
