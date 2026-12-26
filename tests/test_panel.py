@@ -474,6 +474,23 @@ def test_claude_codes_limits_can_say_the_day_and_the_year() -> None:
         {"name": "Week", "used": 3, "resets": None}]
 
 
+def test_a_limit_that_cant_be_read_is_not_taken_for_one_the_account_lacks() -> None:
+    now = datetime(2026, 12, 25, 21)
+    session, week = "Current session: 37% used", "Current week (all models): 3% used"
+    five = {"name": "5 hours", "used": 37, "resets": None}
+    unread = [{"name": name, "used": None, "resets": None} for name in ("5 hours", "Week")]
+    assert from_claude(session, now) == [five]  # it has no weekly limit
+    assert from_claude(f"{session}\nCurrent week (all models): a little", now) == [five, unread[1]]
+    assert from_claude(f"Current session is new\n{week}", now) == [
+        unread[0], {"name": "Week", "used": 3, "resets": None}]
+
+    known = {"usedPercent": 37, "windowDurationMins": 300}
+    other = {"usedPercent": 90, "windowDurationMins": 20160}
+    assert from_codex({"primary": known, "secondary": None}) == [five]
+    assert from_codex({"primary": known, "secondary": other}) == [five, unread[1]]
+    assert from_codex({"primary": other, "secondary": None}) == unread  # it could be either
+
+
 def test_codexs_limits_are_read_from_its_answer() -> None:
     assert from_codex({
         "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1000},

@@ -700,8 +700,8 @@ and asks you.
 is Codex. Pick before you choose **Run**. The bars are your own limits with that
 AI, for the last 5 hours and for the week, and each light is 5%. If the AI's tool gives
 only one of them, there is one bar: not every account has both. The panel asks the
-tool every few minutes, which uses no tokens. If it can't say either, the panel shows
-"Not available".
+tool every few minutes, which uses no tokens. A limit the panel can't read says
+"Not available", and so do both if the tool gives neither.
 
 A runbook of your own gets these too:
 
