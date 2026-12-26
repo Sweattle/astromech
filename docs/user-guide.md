@@ -697,10 +697,11 @@ round has used more than 70% of what it may, and red over 90%. At 100% Build sto
 and asks you.
 
 **Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
-is Codex. Pick before you choose **Run**. The two bars are your own limits with that
-AI, for the last 5 hours and for the week, and each light is 5%. The panel asks the
-AI's own tool every few minutes, which uses no tokens. If the tool can't say, the
-panel shows "Not available".
+is Codex. Pick before you choose **Run**. The bars are your own limits with that
+AI, for the last 5 hours and for the week, and each light is 5%. If the AI's tool gives
+only one of them, there is one bar: not every account has both. The panel asks the
+tool every few minutes, which uses no tokens. If it can't say either, the panel shows
+"Not available".
 
 A runbook of your own gets these too:
 

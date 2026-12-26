@@ -474,9 +474,11 @@ async function askLimits() {
 }
 
 // 20 lights, 5% each: the first 14 are green, the next 4 yellow and the last 2 red.
+// Not every account has both limits. One that is missing gets no bar, unless both are.
 function showLimits(limits) {
-  $("limits").replaceChildren(...["5 hours", "Week"].map((name) => {
-    const limit = limits?.find((one) => one.name === name);
+  const limitOf = (name) => limits?.find((one) => one.name === name);
+  $("limits").replaceChildren(...["5 hours", "Week"].filter((name) => !limits?.length || limitOf(name)).map((name) => {
+    const limit = limitOf(name);
     const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");
     bar.setAttribute("aria-hidden", "true");
     top.append(element("span", name), element("b", limit ? `${limit.used}% used` : limits ? "Not available" : "Checking"),

@@ -24,9 +24,10 @@ from typing import Any
 _KEEP_SECONDS = 60  # an answer is used again for this long
 _WAIT_SECONDS = 30
 _WINDOWS = {300: "5 hours", 10080: "Week"}  # minutes, as Codex gives them
-_CLAUDE_LINES = (("5 hours", re.compile(r"^Current session: (\d+)% used(?: · resets (.+))?$", re.M)),
-                 ("Week", re.compile(r"^Current week \(all models\): (\d+)% used(?: · resets (.+))?$",
-                                     re.M)))
+# Other parts can come before when it resets, such as "day 1 of 7".
+_CLAUDE_USED = r": (\d+)% used(?: · (?!resets )[^·\n]+)*(?: · resets (.+))?$"
+_CLAUDE_LINES = (("5 hours", re.compile(r"^Current session" + _CLAUDE_USED, re.M)),
+                 ("Week", re.compile(r"^Current week \(all models\)" + _CLAUDE_USED, re.M)))
 
 Limit = dict[str, Any]  # name, used (percent) and resets (a moment in milliseconds, or None)
 
@@ -156,8 +157,14 @@ def from_claude(said: str, now: datetime) -> list[Limit]:
 
 
 def _moment(said: str, now: datetime) -> float | None:
-    """"Dec 25, 4:20pm (America/Los_Angeles)", which is this computer's own time."""
+    """"Dec 25, 4:20pm (America/Los_Angeles)", which is this computer's own time. It can
+    give the year too: "Jan 1, 2027, 12pm"."""
     day = re.sub(r"\s*\(.*\)$", "", said)
+    for layout in ("%b %d, %Y, %I:%M%p", "%b %d, %Y, %I%p"):
+        try:
+            return datetime.strptime(day, layout).timestamp() * 1000
+        except ValueError:
+            continue
     for layout in ("%Y %b %d, %I:%M%p", "%Y %b %d, %I%p"):
         try:
             at = datetime.strptime(f"{now.year} {day}", layout)

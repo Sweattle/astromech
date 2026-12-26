@@ -461,6 +461,19 @@ def test_claude_codes_limits_are_read_from_its_words() -> None:
     assert from_claude("You have used some of it", datetime.now()) == []
 
 
+def test_claude_codes_limits_can_say_the_day_and_the_year() -> None:
+    now = datetime(2026, 12, 25, 21)
+    said = ("Current week (all models): 3% used · day 1 of 7 · resets Jan 1, 2027, 12pm "
+            "(America/Los_Angeles)\n"
+            "Current week (Fable): 1% used · resets Jan 1, 2027, 12pm (America/Los_Angeles)")
+    assert from_claude(said, now) == [
+        {"name": "Week", "used": 3, "resets": datetime(2027, 1, 1, 12).timestamp() * 1000}]
+    assert from_claude("Current session: 9% used · resets Dec 26, 2026, 1:30am", now) == [
+        {"name": "5 hours", "used": 9, "resets": datetime(2026, 12, 26, 1, 30).timestamp() * 1000}]
+    assert from_claude("Current week (all models): 3% used · day 1 of 7", now) == [
+        {"name": "Week", "used": 3, "resets": None}]
+
+
 def test_codexs_limits_are_read_from_its_answer() -> None:
     assert from_codex({
         "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1000},
