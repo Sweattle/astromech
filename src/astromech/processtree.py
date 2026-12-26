@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import FrameType, TracebackType
 
@@ -107,12 +107,31 @@ if sys.platform == "win32":
     _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
     _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD)
+    _kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     _kernel32.CloseHandle.restype = wintypes.BOOL
     # Popen closes the handle of the first thread, so ResumeThread cannot be used.
     _ntdll = ctypes.WinDLL("ntdll")
     _ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
     _ntdll.NtResumeProcess.restype = ctypes.c_long
+
+    class _JobAccounting(ctypes.Structure):
+        """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION."""
+
+        _fields_ = [
+            ("TotalUserTime", wintypes.LARGE_INTEGER),
+            ("TotalKernelTime", wintypes.LARGE_INTEGER),
+            ("ThisPeriodTotalUserTime", wintypes.LARGE_INTEGER),
+            ("ThisPeriodTotalKernelTime", wintypes.LARGE_INTEGER),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    _JOB_ACCOUNTING = 1  # JobObjectBasicAccountingInformation
 
     class _Others:
         """What the program starts: the members of a job object.
@@ -151,9 +170,31 @@ if sys.platform == "win32":
             pass
 
         def kill(self) -> None:
-            if self._job and not _kernel32.TerminateJobObject(self._job, 1):
+            if not self._job:
+                return
+            if not _kernel32.TerminateJobObject(self._job, 1):
                 _log.warning("could not end what the script started: %s",
                              ctypes.WinError(ctypes.get_last_error()))
+                return
+            # They are only told to end: wait until they have.
+            give_up = time.monotonic() + _KILL_SECONDS
+            while running := self._count():
+                if time.monotonic() > give_up:
+                    _log.warning("%s programs the script started are still there "
+                                 "%gs after they were killed", running, _KILL_SECONDS)
+                    return
+                time.sleep(0.01)
+
+        def _count(self) -> int:
+            """How many programs in the job have not ended."""
+            told = _JobAccounting()
+            if not _kernel32.QueryInformationJobObject(
+                    self._job, _JOB_ACCOUNTING, ctypes.byref(told),
+                    ctypes.sizeof(told), None):
+                _log.warning("could not see whether what the script started has "
+                             "ended: %s", ctypes.WinError(ctypes.get_last_error()))
+                return 0
+            return int(told.ActiveProcesses)
 
 else:
     _CREATION_FLAGS = 0
@@ -226,71 +267,65 @@ else:
 
 
 class StopSignals:
-    """While a script runs, being told to stop raises instead of ending Python.
+    """While a script runs, being told to stop is noted instead of ending Python.
 
     A script in its own session no longer gets the signals that the terminal or
     a cancelled CI job sends to the whole group, so Astromech must pass them on.
     Inside the `with` block:
 
-    * Ctrl+C raises `KeyboardInterrupt`, and SIGTERM, SIGHUP and SIGQUIT raise
-      `SystemExit`, so the caller can stop the script on the way out. They are
-      held back until `let_through` is called, so none is lost while the script
-      is being started.
+    * Ctrl+C, SIGTERM, SIGHUP and SIGQUIT are only noted. The caller asks with
+      `check`, which raises, at a point where it is ready to stop the script. A
+      signal that raised by itself could land while the script is being started
+      or killed, and leave it running.
     * Ctrl+Z does nothing. It would suspend Astromech, with its lease and its
       time limit, and leave the script running.
 
-    Signals somebody else handles, or ignores (`nohup`), are left alone. So is
-    Windows, where the console reaches the script either way.
+    One that nobody asked about is raised when the block ends. Signals somebody
+    else handles, or ignores (`nohup`), are left alone. So is Windows, where the
+    console reaches the script either way.
     """
 
     def __init__(self) -> None:
-        self._taken: dict[signal.Signals, object] = {}
-        self._held: signal.Signals | None = None
-        self._open = False
-        self._raised = False
+        self._usual: dict[signal.Signals, object] = {}
+        self._noted: signal.Signals | None = None
+        self._leaving = False
 
     def __enter__(self) -> StopSignals:
         if (sys.platform != "win32"
                 and threading.current_thread() is threading.main_thread()):
-            usual = {signal.SIGINT: signal.default_int_handler,
-                     signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_DFL,
-                     signal.SIGQUIT: signal.SIG_DFL, signal.SIGTSTP: signal.SIG_DFL}
-            for number, handler in usual.items():
-                if signal.getsignal(number) is handler:
-                    self._taken[number] = handler
-                    signal.signal(number, self._ignore if number is signal.SIGTSTP
-                                  else self._receive)
+            self._take(signal.SIGINT, signal.default_int_handler, self._note)
+            for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                self._take(number, signal.SIG_DFL, self._note)
+            self._take(signal.SIGTSTP, signal.SIG_DFL, self._ignore)
         return self
 
-    def let_through(self) -> None:
-        """From now on a signal raises at once; one held back raises here."""
-        self._open = True
-        if self._held is not None:
-            self._raise(self._held)
-
-    def _receive(self, number: int, frame: FrameType | None) -> None:
-        if self._raised:
-            return  # already leaving; do not disturb the stopping of the script
-        if self._open:
-            self._raise(signal.Signals(number))
-        self._held = signal.Signals(number)
-
-    def _raise(self, number: signal.Signals) -> None:
-        self._raised, self._held = True, None
-        if number is signal.SIGINT:
+    def check(self) -> None:
+        """Raise `KeyboardInterrupt` (Ctrl+C) or `SystemExit` if told to stop. Only
+        the first time: after that the caller is on its way out."""
+        if self._noted is None or self._leaving:
+            return
+        self._leaving = True
+        if self._noted is signal.SIGINT:
             raise KeyboardInterrupt
-        raise SystemExit(128 + number)
+        raise SystemExit(128 + self._noted)
+
+    def _take(self, number: signal.Signals, usual: object,
+              handler: Callable[[int, FrameType | None], None]) -> None:
+        if signal.getsignal(number) is usual:
+            self._usual[number] = usual
+            signal.signal(number, handler)
+
+    def _note(self, number: int, frame: FrameType | None) -> None:
+        self._noted = self._noted or signal.Signals(number)
 
     def _ignore(self, number: int, frame: FrameType | None) -> None:
         pass
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None,
                  trace: TracebackType | None) -> None:
-        self._open = False
-        for number, handler in self._taken.items():
-            signal.signal(number, handler)  # type: ignore[arg-type]
-        if self._held is not None:
-            signal.raise_signal(self._held)  # nothing to stop: do as usual
+        for number, usual in self._usual.items():
+            signal.signal(number, usual)  # type: ignore[arg-type]
+        self.check()
 
 
 __all__ = ["ProcessTree", "StopSignals"]

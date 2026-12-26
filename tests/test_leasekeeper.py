@@ -135,6 +135,66 @@ def test_a_lease_that_runs_out_during_a_failing_read_is_lost() -> None:
         keeper.ensure_not_lost()
 
 
+def test_a_lease_that_runs_out_during_a_slow_read_is_lost() -> None:
+    clock = FakeClock()
+
+    class Slow(FencedLock):
+        def is_held(self, lease: Lease) -> bool:
+            held = super().is_held(lease)
+            clock.advance(TTL)  # the answer was right when it was given
+            return held
+
+    lock = Slow(InMemoryLockStore(), clock)
+    keeper = LeaseKeeper(lock, lock.acquire(KEY, TTL), TTL, clock)
+    with pytest.raises(LeaseLostError, match="expired"):
+        keeper.ensure_held()
+
+
+def test_a_renewal_waits_for_a_read_so_neither_misreads_the_other() -> None:
+    clock = FakeClock()
+    reading, renewing = threading.Event(), threading.Event()
+
+    class Slow(FencedLock):
+        def is_held(self, lease: Lease) -> bool:
+            reading.set()
+            overlapped = renewing.wait(0.5)  # it must not get that far
+            assert not overlapped
+            return super().is_held(lease)
+
+        def renew(self, lease: Lease, ttl: timedelta) -> Lease:
+            renewing.set()
+            return super().renew(lease, ttl)
+
+    lock = Slow(InMemoryLockStore(), clock)
+    keeper = LeaseKeeper(lock, lock.acquire(KEY, TTL), TTL, clock)
+    beat = threading.Thread(target=lambda: reading.wait(10) and keeper.beat())
+    beat.start()
+    clock.advance(timedelta(seconds=1))
+    keeper.ensure_held()
+    beat.join()
+    assert renewing.is_set() and not keeper.lost
+
+
+def test_a_lease_given_up_by_the_clock_is_still_released() -> None:
+    clock = FakeClock()
+
+    class Slow(FencedLock):
+        def renew(self, lease: Lease, ttl: timedelta) -> Lease:
+            renewed = super().renew(lease, ttl)
+            clock.advance(timedelta(seconds=8))  # the reply is slow to come back
+            with pytest.raises(LeaseLostError, match="expired"):
+                keeper.ensure_in_date()
+            return renewed
+
+    store = InMemoryLockStore()
+    lock = Slow(store, clock)
+    keeper = LeaseKeeper(lock, lock.acquire(KEY, TTL), TTL, clock)
+    clock.advance(TTL - timedelta(seconds=10))
+    assert keeper.beat() is False  # given up, though the renewal went through
+    keeper.stop()
+    assert FencedLock(store, clock).acquire(KEY, TTL).token == 2
+
+
 def test_waiting_still_notices_a_takeover() -> None:
     clock, store, lock = _setup()
     keeper = LeaseKeeper(lock, lock.acquire(KEY, TTL), TTL, clock)
@@ -181,6 +241,22 @@ def test_the_clock_is_read_on_time_while_a_store_call_hangs() -> None:
     finally:
         let_go.set()
         reader.join()
+
+
+def test_a_heartbeat_that_cannot_start_does_not_keep_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock, store, lock = _setup()
+    keeper = LeaseKeeper(lock, lock.acquire(KEY, TTL), TTL, clock)
+
+    def no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        with keeper:
+            pytest.fail("it has no heartbeat")
+    assert FencedLock(store, clock).acquire(KEY, TTL).token == 2
 
 
 def test_stop_releases_so_the_next_worker_gets_in_at_once() -> None:

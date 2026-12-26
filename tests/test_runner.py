@@ -6,8 +6,10 @@ same world plays the part of a re-run, or of another worker.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -30,6 +32,7 @@ from astromech.runner import (
     RunOutcome,
     Runbook,
     Runner,
+    RunResult,
     StageContext,
     stage_busy,
 )
@@ -1566,6 +1569,180 @@ def test_an_unreadable_lease_does_not_end_a_wait() -> None:
     handler.operation_status = status  # type: ignore[method-assign]
     assert _go(env, rb).outcome is RunOutcome.SUCCEEDED  # type: ignore[attr-defined]
     assert world.acts == {"failover": 1} and handler.polls == 3
+
+
+class _NoUrl(Failover):
+    """Azure accepts the request but gives no URL to ask."""
+
+    def act(self, ctx: StageContext) -> LongRunningOperation | None:
+        self.world.acts["failover"] = self.world.acts.get("failover", 0) + 1
+        return None
+
+
+@pytest.mark.parametrize("make", [
+    lambda world: Failover(world, die=None, answers=[RUNNING, DONE]),
+    lambda world: _NoUrl(world, die=None, busy_for=2),
+], ids=["with a URL", "without one"])
+def test_no_single_unreadable_lease_strands_a_step(
+    make: Callable[[World], Failover],
+) -> None:
+    look = 1
+    while True:
+        env, world = Env(), World()
+        env.lock = lock = _UnreadableLock(env, look)
+        rb = Runbook("deploy", [(FAILOVER, make(world))])
+        first = _finish(env, rb)
+        if lock.looks < look:
+            break  # every look has had its turn
+        if first.outcome is not RunOutcome.SUCCEEDED:
+            assert "safe to re-run" in (first.message or ""), f"look {look}"
+            assert world.acts == {}
+            assert _finish(env, rb).outcome is RunOutcome.SUCCEEDED
+        assert world.acts == {"failover": 1}, f"look {look}"
+        look += 1
+    assert look > 5
+
+
+def _finish(env: Env, rb: Runbook, minutes: float = 2) -> RunResult:
+    return _waiting_runner(env, minutes).run(
+        rb, run_id="42", resource_id=RESOURCE, started_by="pipeline")
+
+
+def _busy_says(*answers: bool | None | Exception) -> Any:
+    """A busy check that gives these answers in turn, then the last one for good."""
+    left = list(answers)
+
+    def busy(ctx: StageContext) -> bool | None:
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return busy
+
+
+OUT = ConnectionError("HTTP 429")
+
+
+@pytest.mark.parametrize("die", [None, "before-save"])
+def test_a_busy_check_that_fails_in_passing_does_not_end_the_wait(die: str | None) -> None:
+    env, world = Env(), World()
+    handler = _NoUrl(world, die=None) if die is None else Failover(world, die=die)
+    says = _busy_says(True, OUT, OUT, True, OUT, False)
+
+    def busy(ctx: StageContext) -> bool | None:
+        answer: bool | None = says(ctx)
+        if answer is False:
+            world.state["region"] = "westus"
+        return answer
+
+    handler.busy = busy  # type: ignore[method-assign]
+    rb = Runbook("deploy", [(FAILOVER, handler)])
+    if die is not None:
+        _dead_worker(env, rb)
+    assert _finish(env, rb, minutes=10).outcome is RunOutcome.SUCCEEDED
+    assert world.acts == {"failover": 1}
+
+
+def test_a_busy_check_that_keeps_failing_ends_the_wait_unsettled() -> None:
+    env, world = Env(), World()
+    handler = _NoUrl(world, die=None)
+    handler.busy = _busy_says(True, OUT)  # type: ignore[method-assign]
+    result = _finish(env, Runbook("deploy", [(FAILOVER, handler)]), minutes=60)
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "HTTP 429" in (result.message or "")
+
+
+@pytest.mark.parametrize("looks_with", ["busy", "observe"])
+def test_a_look_that_cannot_start_after_act_is_not_called_nothing_started(
+    looks_with: str,
+) -> None:
+    # A check script whose interpreter has gone raises this. Before act it means
+    # that nothing was started; after act it says nothing about act.
+    cannot = PreIssuanceFailure("bash was not found")
+
+    def fail_once_acted(ctx: StageContext) -> str:
+        if world.acts:
+            raise cannot
+        return "eastus"
+
+    env, world = Env(), World()
+    handler = _NoUrl(world, die=None)
+    if looks_with == "busy":
+        handler.busy = _busy_says(True, cannot)  # type: ignore[method-assign]
+    else:
+        handler.observe = fail_once_acted  # type: ignore[method-assign]
+    result = _finish(env, Runbook("deploy", [(FAILOVER, handler)]), minutes=60)
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "bash was not found" in (result.message or "")
+    assert "before anything started" not in (result.message or "")
+    assert "stage-pre-issuance-failure" not in env.actions()
+
+
+def test_a_busy_check_is_forgiven_afresh_once_the_url_has_answered() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[
+        RUNNING, THROTTLED, THROTTLED, THROTTLED, RUNNING, GONE, GONE])
+    says = _busy_says(True, OUT, OUT, OUT, False)
+
+    def busy(ctx: StageContext) -> bool | None:
+        answer: bool | None = says(ctx)
+        if answer is False:
+            world.state["region"] = "westus"
+        return answer
+
+    handler.busy = busy  # type: ignore[method-assign]
+    assert _finish(env, Runbook("deploy", [(FAILOVER, handler)]),
+                   minutes=60).outcome is RunOutcome.SUCCEEDED
+
+
+def test_a_wait_the_busy_check_can_no_longer_follow_says_so() -> None:
+    env, world = Env(), World()
+    handler = _NoUrl(world, die=None)
+    handler.busy = _busy_says(True, None)  # type: ignore[method-assign]
+    result = _finish(env, Runbook("deploy", [(FAILOVER, handler)]))
+    assert result.outcome is RunOutcome.PAUSED
+    assert "since then it could not be asked" in (result.message or "")
+
+
+def test_a_bug_in_a_busy_check_is_not_taken_for_a_wrong_answer() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING, THROTTLED, DONE])
+    handler.busy = _busy_says(TypeError("'NoneType' object is not subscriptable"))  # type: ignore[method-assign]
+    assert _finish(env, Runbook("deploy", [(FAILOVER, handler)])).outcome is RunOutcome.SUCCEEDED
+
+
+def test_a_wrong_answer_from_a_busy_check_is_reported_even_while_azure_is_silent() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[RUNNING, THROTTLED, DONE])
+    handler.busy = lambda ctx: "False"  # type: ignore[method-assign, assignment, return-value]
+    result = _finish(env, Runbook("deploy", [(FAILOVER, handler)]))
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "must return True, False or None" in (result.message or "")
+
+
+def test_a_silent_url_does_not_end_a_wait_the_busy_check_began() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[THROTTLED] * 6 + [DONE])
+    handler.busy = _busy_says(True, None)  # type: ignore[method-assign]
+    assert _finish(env, Runbook("deploy", [(FAILOVER, handler)]),
+                   minutes=10).outcome is RunOutcome.SUCCEEDED
+    assert handler.polls == 7
+
+
+def test_a_change_that_landed_completes_although_its_url_never_answered() -> None:
+    env, world = Env(), World()
+    handler = Failover(world, die=None, answers=[THROTTLED] * 3)
+    ask = handler.operation_status
+
+    def status(ctx: StageContext, url: str) -> OperationStatus:
+        if handler.polls == 2:
+            world.state["region"] = "westus"
+        return ask(ctx, url)
+
+    handler.operation_status = status  # type: ignore[method-assign]
+    assert _finish(env, Runbook("deploy", [(FAILOVER, handler)])).outcome is RunOutcome.SUCCEEDED
+    assert handler.polls == 3
 
 
 def test_a_wait_left_to_the_runner_pauses_and_resumes_across_runs() -> None:

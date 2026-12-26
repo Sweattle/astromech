@@ -226,7 +226,14 @@ function Start-AstroChildJob {
     $values = [ordered]@{}
     foreach ($key in $child.Params.Keys) {
         $value = $child.Params[$key]
-        $values[$key] = if ($value -is [scriptblock]) { Invoke-AstroBlock $value $StageContext } else { [string]$value }
+        try { $values[$key] = Invoke-AstroBlock 'it' $value $StageContext }
+        catch {
+            # No job has been asked for yet, so this one is safe to run again.
+            # An error with a kind (Stop-AstroStage -Rejected, a lost lease) says
+            # itself what it means.
+            if ((Get-AstroErrorKind $_) -notin '', 'LeaseCheck') { throw }
+            Stop-AstroStage -NotStarted "parameter '$key' could not be worked out: $(Get-AstroErrorText $_)"
+        }
     }
     $body = ConvertTo-AstroJson @{
         properties = @{

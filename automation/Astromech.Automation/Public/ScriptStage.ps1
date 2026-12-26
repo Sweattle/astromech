@@ -15,8 +15,9 @@
 #   * If the interpreter cannot be started, or the script is not the file the
 #     runbook was pinned with, nothing ran: the stage fails "safe to run
 #     again".
-#   * A script that runs past its timeout is stopped; its outcome is unknown,
-#     so an irreversible stage then waits for a person.
+#   * A script that runs past its timeout is stopped, with everything it
+#     started (see Private/ProcessTree.ps1). Its outcome is unknown, so an
+#     irreversible stage then waits for a person.
 #   * -Check names a script whose last non-empty output line is the state of
 #     the world, and -Want the state the stage should leave. -BusyCheck names
 #     a script that prints "busy" or "idle".
@@ -373,16 +374,21 @@ function Invoke-AstroScriptFile {
     $prefix = "[$($StageContext.StageId)$(if ($Label) { " $Label" })] "
     if ($withheld.Count -and $say) { & $say ($prefix + 'not passed to the script: ' + ($withheld -join ', ')) }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    try { $process = [System.Diagnostics.Process]::Start($info) }
-    catch { throw (New-AstroException 'NotStarted' "could not start $name with ${interpreter}: $($_.Exception.Message)") }
-    $process.StandardInput.Close()
+    $tree = New-AstroProcessTree $info
+    try { $process = Start-AstroProcessTree $tree $info }
+    catch {
+        Close-AstroProcessTree $tree
+        throw (New-AstroException 'NotStarted' "could not start $name with ${interpreter}: $($_.Exception.Message)")
+    }
 
     $out = [System.Text.StringBuilder]::new(); $err = [System.Text.StringBuilder]::new()
-    $outTask = $process.StandardOutput.ReadLineAsync()
-    $errTask = $process.StandardError.ReadLineAsync()
     $exitedAt = $null
     $lastLease = 0
+    $ended = $false
     try {
+        $process.StandardInput.Close()
+        $outTask = $process.StandardOutput.ReadLineAsync()
+        $errTask = $process.StandardError.ReadLineAsync()
         while ($outTask -or $errTask) {
             # Take every line that has arrived, from both streams.
             $moved = $false
@@ -413,7 +419,7 @@ function Invoke-AstroScriptFile {
             }
             # Still our lease? Checked about once a second while it runs. One
             # failed read does not kill a healthy script.
-            if ($clock.Elapsed.TotalSeconds - $lastLease -ge 1) { Assert-AstroLeaseNotLost $StageContext._Context $StageContext._Keeper; $lastLease = $clock.Elapsed.TotalSeconds }
+            if ($clock.Elapsed.TotalSeconds - $lastLease -ge 1) { Watch-AstroLease $StageContext._Context $StageContext._Keeper; $lastLease = $clock.Elapsed.TotalSeconds }
             if ($clock.Elapsed.TotalSeconds -gt $Spec.TimeoutSeconds) {
                 throw "$name ran past its $($Spec.TimeoutSeconds)s timeout and was stopped; its outcome is unknown"
             }
@@ -425,10 +431,12 @@ function Invoke-AstroScriptFile {
             }
         }
         $process.WaitForExit()
-    } catch {
-        # Lease lost, timed out, or anything else: never leave it running.
-        if (-not $process.HasExited) { try { $process.Kill($true) } catch { } }
-        throw
+        $ended = $true
+    } finally {
+        # Lease lost, timed out, the job stopped from outside, or anything else:
+        # never leave it running.
+        if (-not $ended) { Stop-AstroProcessTree $tree $process }
+        Close-AstroProcessTree $tree
     }
 
     $stdout = $out.ToString(); $stderr = $err.ToString()

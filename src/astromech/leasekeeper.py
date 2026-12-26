@@ -78,6 +78,8 @@ class LeaseKeeper:
         # `_store_calls` first when both are needed.
         self._mutex = threading.Lock()
         self._lost: str | None = None
+        # Set when there is nothing of ours in the store to release.
+        self._gone = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -113,7 +115,7 @@ class LeaseKeeper:
             try:
                 renewed = self._lock.renew(lease, self._ttl)
             except FencingError as exc:
-                self._lose(f"lease renewal refused: {exc}")
+                self._lose_for_good(f"lease renewal refused: {exc}")
                 _log.warning("lease %s lost: %s", lease.key, exc)
             except Exception as exc:  # transient: retry on the next beat
                 _log.warning("lease %s renewal failed: %r", lease.key, exc)
@@ -143,7 +145,7 @@ class LeaseKeeper:
                     f"lease {lease.key!r}: could not check it is still held: "
                     f"{type(exc).__name__}: {exc}") from exc
             if not held:
-                self._lose("store no longer shows this lease as the holder")
+                self._lose_for_good("store no longer shows this lease as the holder")
             self._check_clock()
 
     def ensure_not_lost(self) -> None:
@@ -175,9 +177,10 @@ class LeaseKeeper:
             if self._lost is not None:
                 raise LeaseLostError(f"lease {self._lease.key!r}: {self._lost}")
 
-    def _lose(self, reason: str) -> None:
-        """Mark the lease lost. The first reason stands."""
+    def _lose_for_good(self, reason: str) -> None:
+        """Mark the lease lost, with nothing left to release. The first reason stands."""
         with self._mutex:
+            self._gone = True
             if self._lost is None:
                 self._lost = reason
 
@@ -190,28 +193,39 @@ class LeaseKeeper:
     def start(self) -> None:
         """Start the background heartbeat thread (idempotent)."""
         if self._thread is None:
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run, name=f"lease-keeper:{self._lease.key}", daemon=True
             )
-            self._thread.start()
+            thread.start()
+            self._thread = thread
 
     def stop(self) -> None:
-        """Stop the heartbeat, then release the lease if it is still ours."""
+        """Stop the heartbeat, then release the lease if it is still ours.
+
+        A lease given up on by the clock may be ours all the same: a renewal that
+        was under way can still have gone through. Left alone, it would keep
+        everybody out for as long as it lasts.
+        """
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
             self._thread = None
         with self._store_calls:
-            if self.lost:
+            lease = self.lease
+            if self._gone or lease.expires_at <= self._clock.now():
                 return
             try:
-                self._lock.release(self.lease)
+                self._lock.release(lease)
             except Exception as exc:  # never mask the run's own outcome
-                _log.warning("lease %s release failed: %r", self.lease.key, exc)
-            self._lose("released")
+                _log.warning("lease %s release failed: %r", lease.key, exc)
+            self._lose_for_good("released")
 
     def __enter__(self) -> LeaseKeeper:
-        self.start()
+        try:
+            self.start()
+        except BaseException:
+            self.stop()  # nobody will leave the block, so release the lease here
+            raise
         return self
 
     def __exit__(

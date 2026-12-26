@@ -150,6 +150,44 @@ Describe 'New-AstroRunbookStage: running a child job' {
         (Get-StageRecord $ctx).lro_token | Should -BeLike "*/jobs/$name`?api-version=*"
     }
 
+    It 'starts no job when a parameter cannot be worked out, and may be run again' {
+        $azure = New-FakeAzure
+        $ctx = New-ChildContext $azure
+        $fails = @{ left = 1 }
+        $book = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
+            New-AstroRunbookStage -Id 'child' -Runbook 'Child' -AutomationAccountId $script:Account -Irreversible -Parameters @{
+                region = { if ($fails.left-- -gt 0) { Write-Error 'HTTP 429' }; 'westeurope' }.GetNewClosure() })
+        $first = Invoke-ChildRun $ctx $book 2>$null
+        $first.outcome | Should -Be 'failed'
+        $first.message | Should -BeLike "*safe to run again*parameter 'region' could not be worked out*429*"
+        (Invoke-ChildRun $ctx $book).outcome | Should -Be 'succeeded'
+        $azure.Creates | Should -Be 1
+    }
+    It 'is not stranded by a parameter that checks the lease and cannot' {
+        $azure = New-FakeAzure
+        $ctx = New-ChildContext $azure
+        $real = InModuleScope Astromech.Automation { Get-Command Test-AstroLockHeld }
+        $lock = @{ fail = $false; failed = $false }
+        Mock Test-AstroLockHeld -ModuleName Astromech.Automation {
+            if ($lock.fail) { $lock.fail = $false; throw 'HTTP 503' }
+            & $real @PesterBoundParameters
+        }
+        $book = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
+            New-AstroRunbookStage -Id 'child' -Runbook 'Child' -AutomationAccountId $script:Account -Irreversible -Parameters @{
+                region = { if (-not $lock.failed) { $lock.failed = $true; $lock.fail = $true }; $args[0].EnsureLease(); 'westeurope' }.GetNewClosure() })
+        (Invoke-ChildRun $ctx $book).message | Should -BeLike '*safe to run again*'
+        (Invoke-ChildRun $ctx $book).outcome | Should -Be 'succeeded'
+        $azure.Creates | Should -Be 1
+    }
+    It 'shows an error in a parameter once, with where it came from' {
+        $ctx = New-ChildContext (New-FakeAzure)
+        $book = New-AstroRunbook -Name 'parent' -Path '' -Stages @(
+            New-AstroRunbookStage -Id 'child' -Runbook 'Child' -AutomationAccountId $script:Account -Parameters @{ region = { Write-Error 'refused' } })
+        $all = & { Invoke-ChildRun $ctx $book } 2>&1
+        $shown = "$($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })"
+        $shown | Should -BeLike '*refused*ChildRunbook.Tests.ps1: line *'
+        $shown | Should -Not -BeLike '*Show-AstroBlockError*'
+    }
     It 'is never stranded because the lease could not be read once' {
         $real = InModuleScope Astromech.Automation { Get-Command Test-AstroLockHeld }
         $lock = @{ looks = 0; failOn = 0 }

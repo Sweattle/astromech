@@ -75,6 +75,7 @@ from .models import (
 )
 from .operations import (
     ARM_OPERATION,
+    BadBusyAnswer,
     LongRunningOperation,
     OperationStatus,
     OperationWatch,
@@ -352,7 +353,7 @@ def stage_busy(handler: StageHandler, ctx: StageContext) -> bool | None:
     # 0 by mistake would otherwise be read the wrong way round, and this
     # answer decides whether a run keeps waiting.
     if answer is not None and not isinstance(answer, bool):
-        raise TypeError(
+        raise BadBusyAnswer(
             f"stage {ctx.stage.value!r}: busy() must return True, False or None, "
             f"not {answer!r}")
     return answer
@@ -1209,23 +1210,20 @@ class Runner:
                                    after_state=message, output=_last(reported))
             return _Stop(RunOutcome.PAUSED, RunState.RUNNING,
                          message + _audit_note(error))
-        except PreIssuanceFailure as exc:
+        except Exception as exc:
+            current = self._ledger.lookup(rb, run_id, stage, resource_id)
+            # The same error can come from a look at the world: a check whose
+            # interpreter has gone raises it too. While the record is IN_PROGRESS
+            # `act` has run, so it does not mean that nothing was started.
+            acted = current is not None and current.state is OperationState.IN_PROGRESS
+            if not isinstance(exc, PreIssuanceFailure) or acted:
+                return self._outcome_unknown(run, stage, token, exc, current,
+                                             approval, _last(reported))
             message = f"rejected before anything started (safe to re-run): {exc}"
             error = self._try_emit(run, stage, "stage-pre-issuance-failure",
                                    fencing_token=token, approval=approval,
                                    after_state=message)
             return _Stop(RunOutcome.FAILED, RunState.FAILED,
-                         message + _audit_note(error))
-        except Exception as exc:
-            _log.exception("run %s stage %s", run.key, stage.value)
-            current = self._ledger.lookup(rb, run_id, stage, resource_id)
-            message = _unknown_outcome(
-                stage, current, f"{type(exc).__name__}: {exc}"
-            )
-            error = self._try_emit(run, stage, "stage-error", fencing_token=token,
-                                   record=current, approval=approval,
-                                   after_state=message, output=_last(reported))
-            return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
                          message + _audit_note(error))
 
         if result.state is OperationState.COMPLETED:
@@ -1425,6 +1423,19 @@ class Runner:
             poller_factory=_StagePollerFactory(handler, ctx),
             watch=watch,
         )
+
+    def _outcome_unknown(
+        self, run: RunRecord, stage: Stage, token: int, exc: Exception,
+        record: LedgerRecord | None, approval: Approval | None,
+        output: StageOutput | None,
+    ) -> _Stop:
+        _log.error("run %s stage %s", run.key, stage.value, exc_info=exc)
+        message = _unknown_outcome(stage, record, f"{type(exc).__name__}: {exc}")
+        error = self._try_emit(run, stage, "stage-error", fencing_token=token,
+                               record=record, approval=approval,
+                               after_state=message, output=output)
+        return _Stop(RunOutcome.INDETERMINATE, RunState.INDETERMINATE,
+                     message + _audit_note(error))
 
     def _lease_lost(
         self, run: RunRecord, stage: Stage, token: int, exc: Exception

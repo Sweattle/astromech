@@ -364,8 +364,6 @@ class ScriptStage:
             account = check_az_account(environ=env)
             _say(f"{prefix}az account allowed: {account.user_name} in tenant "
                  f"{account.tenant_id}")
-        # A signal that arrives while the script is being started is held until
-        # there is something to stop.
         with StopSignals() as signals:
             try:
                 tree = ProcessTree(argv, cwd=self.cwd, env=env)
@@ -380,12 +378,13 @@ class ScriptStage:
         started = time.monotonic()
         proc = tree.process
         assert proc.stdout is not None and proc.stderr is not None
-        out = _Pump(proc.stdout, sys.stdout, prefix, _STDOUT_TAIL_CHARS)
-        err = _Pump(proc.stderr, sys.stderr, prefix, _STDERR_TAIL_CHARS)
-        lease = _LeaseWatch(ctx)
+        pumps: list[_Pump] = []
         try:
-            signals.let_through()
-            self._wait(lease, proc, started, prefix, (out, err))
+            # The script is running, so whatever goes wrong from here must stop it.
+            pumps.append(_Pump(proc.stdout, sys.stdout, prefix, _STDOUT_TAIL_CHARS))
+            pumps.append(_Pump(proc.stderr, sys.stderr, prefix, _STDERR_TAIL_CHARS))
+            with _LeaseWatch(ctx) as lease:
+                self._wait(lease, signals, proc, started, prefix, pumps)
         except (KeyboardInterrupt, SystemExit):
             tree.stop()  # asked to leave: let the script tidy up first
             raise
@@ -393,11 +392,11 @@ class ScriptStage:
             tree.kill()
             raise
         finally:
-            lease.close()
             # A process the script started can hold the pipes open after the
             # script exits (a build server), so do not wait on them for ever.
-            out.join(_DRAIN_SECONDS)
-            err.join(_DRAIN_SECONDS)
+            for pump in pumps:
+                pump.join(_DRAIN_SECONDS)
+        out, err = pumps
         return ScriptResult(
             exit_code=proc.returncode,
             stdout_tail=out.tail(),
@@ -408,8 +407,9 @@ class ScriptStage:
             interpreter=interpreter,
         )
 
-    def _wait(self, lease: _LeaseWatch, proc: subprocess.Popen[bytes],
-              started: float, prefix: str, pumps: Sequence[_Pump]) -> None:
+    def _wait(self, lease: _LeaseWatch, signals: StopSignals,
+              proc: subprocess.Popen[bytes], started: float, prefix: str,
+              pumps: Sequence[_Pump]) -> None:
         last_beat = started
         while True:
             try:
@@ -417,7 +417,9 @@ class ScriptStage:
                 return
             except subprocess.TimeoutExpired:
                 pass
-            lease.check()  # raises LeaseLostError: stop the script
+            # Each of these raises if the script must be stopped.
+            signals.check()
+            lease.check()
             now = time.monotonic()
             if self.heartbeat is not None:
                 quiet_since = max([last_beat, *(p.last_output for p in pumps)])
@@ -626,7 +628,10 @@ class _LeaseWatch:
             raise self._problem
         self._ctx.ensure_lease_in_date()
 
-    def close(self) -> None:
+    def __enter__(self) -> _LeaseWatch:
+        return self
+
+    def __exit__(self, *_: object) -> None:
         """Stop asking. Does not wait for a read that is still under way."""
         self._closed.set()
 

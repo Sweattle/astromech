@@ -332,6 +332,7 @@ simply return. The Runner then waits: it asks every 30 seconds
 | --- | --- |
 | Azure is still working | It waits. Out of time: outcome `paused` (exit 6). Run the same run id again to keep waiting |
 | Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, the busy check decides. Without one, the stage completes if `observe` shows the desired state; otherwise exit 3, and the same run id asks again |
+| There is no URL, and the busy check fails after it has said `True` | It asks again. Three failures running end the wait with exit 3 |
 | Azure no longer has the operation (it keeps them only for a while) | The busy check and `observe` decide |
 | Azure says succeeded, or the resource has settled and `observe` shows the desired state | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
@@ -1525,6 +1526,7 @@ Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
 | --- | --- |
 | Azure is still working | It waits. At the stage's `-MaxMinutes` the job ends `paused`; the next job (same run id) reads the saved URL and waits on |
 | Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, `-Busy` decides. Without it, the stage completes if `-Observe` shows `-Desired`; otherwise `indeterminate`, and the next job asks again |
+| There is no URL, and `-Busy` fails after it has said `$true` | It asks again. Three failures running end the wait as `indeterminate` |
 | Azure no longer has the operation (it keeps them only for a while) | `-Busy` and `-Observe` decide |
 | Azure says succeeded, or the resource has settled and `-Observe` shows `-Desired` | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
@@ -1594,7 +1596,8 @@ in the account and is not. Python runbooks read positional arguments
 `New-AstroScriptStage` follows the CLI's `ScriptStage` rules exactly: exit 0
 means done; a missing interpreter or an edited script means nothing ran
 ("safe to run again"); a script past `-TimeoutSeconds` (default: the stage's
-`-MaxMinutes`) is stopped and its outcome is unknown; parameters arrive as
+`-MaxMinutes`) is stopped, with everything it started, and its outcome is
+unknown; parameters arrive as
 `ASTROMECH_PARAMETER_<NAME>` environment variables; output streams to the job log
 with secret-looking strings masked. `-Check` and `-Want` work like `check` and
 `want`, and `-BusyCheck` like `busy_check`. `-Arguments`, `-Environment` (a
@@ -1617,9 +1620,20 @@ block with `$ErrorActionPreference = 'Stop'`; commands from some modules ignore
 that, so give those `-ErrorAction Stop`. If an error is expected, handle it:
 use `try`/`catch` or `-ErrorAction SilentlyContinue`.
 
-Programs such as `az` are different. What they write to stderr does not count as
-an error, and neither does their exit code. Check it yourself:
-`if ($LASTEXITCODE -ne 0) { throw 'az failed' }`.
+The same goes for `-Observe`, `-Desired` and `-Busy`: an error there means the
+question could not be answered, so nothing is decided on it. If "not found" is one
+of the answers, don't use `-ErrorAction SilentlyContinue`: it also hides "could not
+ask" (throttled, not allowed), which would then be read as "not found". List and
+filter instead. A list leaves out what the identity may not see, so make sure it
+can read the resource:
+
+```powershell
+-Observe { if (Get-AzResourceGroup | Where-Object ResourceGroupName -eq $name) { 'there' } else { 'gone' } }
+```
+
+Programs such as `az` are different. What they write to stderr is shown as a
+warning and does not count as an error, and neither does their exit code. Check
+it yourself: `if ($LASTEXITCODE -ne 0) { throw 'az failed' }`.
 
 When you know better, say so:
 

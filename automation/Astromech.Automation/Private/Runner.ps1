@@ -145,14 +145,98 @@ function Get-AstroTrailKey {
 # Running one stage's script blocks
 # --------------------------------------------------------------------------- #
 
+function Test-AstroProgramStderr {
+    # True for an error record that is only a line a program wrote to its stderr.
+    # A block may report such a record as an error of its own (Write-Error). It
+    # then keeps its id but names Write-Error as its activity, so it does count.
+    param([System.Management.Automation.ErrorRecord]$Record)
+    return $Record.FullyQualifiedErrorId -in 'NativeCommandError', 'NativeCommandErrorMessage' -and -not $Record.CategoryInfo.Activity
+}
+
+function Show-AstroBlockError {
+    # Pass on an error record that was read from a block's error stream, at once:
+    # the block may throw next, and this may be the only line that says why.
+    param([System.Management.Automation.ErrorRecord]$Record)
+    if (Test-AstroProgramStderr $Record) {
+        # Only text. The warning stream is one that an Automation job shows.
+        # Whatever the runbook prefers, it must not stop the block.
+        Write-Warning "$Record" -WarningAction Continue
+        return
+    }
+    # Write-Error signs the error with this file's name, so say where it came from.
+    # It also adds it to $Error, where the error is already: undo that, because
+    # the block may be counting.
+    $where = $Record.InvocationInfo.PositionMessage
+    if ($Record.InvocationInfo.ScriptName -eq $PSCommandPath) {
+        # The block called Write-Error itself, and PowerShell names the line that
+        # called the block. The first line of the stack is the one inside it.
+        $where = "$($Record.ScriptStackTrace)".Split("`n")[0].Trim()
+        # A block inside a block (a child runbook's parameter, inside Act): this
+        # function has been here before and has said where.
+        if ($where.StartsWith("at $($MyInvocation.MyCommand.Name),")) { $where = '' }
+    }
+    $origin = @{
+        Exception = $Record.Exception
+        Message   = $(if ($where) { "$Record`n$where" } else { "$Record" })
+        ErrorId   = $Record.FullyQualifiedErrorId
+        Category  = $Record.CategoryInfo.Category
+    }
+    $newest = if ($global:Error.Count) { $global:Error[0] } else { $null }
+    Write-Error @origin -TargetObject $Record.TargetObject -ErrorAction Continue
+    if ($global:Error.Count -and -not [object]::ReferenceEquals($global:Error[0], $newest)) { $global:Error.RemoveAt(0) }
+}
+
+function Invoke-AstroAuthorBlock {
+    # Run a script block from the runbook and return what it printed. Every error
+    # it reported without stopping is added to $Problems.
+    #
+    # Why: most cmdlets, Az ones included, report a refusal as an error that
+    # does not stop the script. The block then carries on and returns. A change
+    # Azure refused would be recorded as done, and a read that failed would be
+    # taken for an answer. The module's own "Stop" preference does not reach a
+    # script block written in a runbook, and setting it for the block would
+    # still miss cmdlets written as script functions, so the error stream is
+    # read instead.
+    #
+    # An error that the block handled never gets here: one caught by try/catch,
+    # silenced with -ErrorAction SilentlyContinue, or sent to $null (2>$null).
+    # Nor does what a program writes to stderr count: many, az included, write
+    # notes and progress there.
+    param([scriptblock]$Block, $StageContext, [System.Collections.Generic.List[object]]$Problems)
+    # The block may print an error record it has caught, so the type alone does
+    # not tell the two streams apart. What it prints is wrapped before they merge.
+    & { & $Block $StageContext | ForEach-Object { @{ AstroPrinted = $_ } } } 2>&1 | ForEach-Object {
+        if ($_ -isnot [System.Management.Automation.ErrorRecord]) { , $_.AstroPrinted; return }   # the comma keeps an array in one piece
+        if (-not (Test-AstroProgramStderr $_)) { $Problems.Add($_) }
+        Show-AstroBlockError $_
+    }
+}
+
+function Assert-AstroNoProblem {
+    # Throw if a block (-Act, say) reported an error without stopping.
+    param([string]$Name, [System.Collections.Generic.List[object]]$Problems)
+    if ($Problems.Count -eq 0) { return }
+    $more = if ($Problems.Count -gt 1) { " (and $($Problems.Count - 1) more, in the job's error stream)" } else { '' }
+    throw "$Name reported an error but carried on: $(Get-AstroErrorText $Problems[0])$more"
+}
+
+function Read-AstroAuthorBlock {
+    # Run a block that answers a question (Observe, Desired, Busy) and return what
+    # it printed. Throws if it reported an error: what it says then is a guess.
+    param([string]$Name, [scriptblock]$Block, $StageContext)
+    $problems = [System.Collections.Generic.List[object]]::new()
+    $out = @(Invoke-AstroAuthorBlock $Block $StageContext $problems)
+    Assert-AstroNoProblem $Name $problems
+    return $out
+}
+
 function Invoke-AstroBlock {
-    # Run a stage's Observe or Desired block and return its result as text.
-    # A fixed string is returned as is; no block returns $null.
-    param($Block, $StageContext)
+    # Run a block that gives a value and return it as text. A fixed string is
+    # returned as is; no block returns $null. $Name is for the error message.
+    param([string]$Name, $Block, $StageContext)
     if ($null -eq $Block) { return $null }
     if ($Block -isnot [scriptblock]) { return [string]$Block }
-    $out = @(& $Block $StageContext)
-    return (($out | ForEach-Object { "$_" }) -join "`n")
+    return ((Read-AstroAuthorBlock $Name $Block $StageContext | ForEach-Object { "$_" }) -join "`n")
 }
 
 function Get-AstroObserved {
@@ -162,7 +246,7 @@ function Get-AstroObserved {
     param($S)
     Assert-AstroLeaseNotLost $S.Ctx $S.Keeper   # it only looks
     if ($null -eq $S.Stage.Observe) { return 'not-observed' }
-    return Invoke-AstroBlock $S.Stage.Observe $S.StageContext
+    return Invoke-AstroBlock 'Observe' $S.Stage.Observe $S.StageContext
 }
 
 function Test-AstroBusy {
@@ -174,7 +258,7 @@ function Test-AstroBusy {
     if ($null -eq $S.Stage.Busy) { return $null }
     # Reading is harmless, but a job that lost the lease should stop, not look.
     Assert-AstroLeaseNotLost $S.Ctx $S.Keeper
-    $out = @(& $S.Stage.Busy $S.StageContext)
+    $out = @(Read-AstroAuthorBlock 'Busy' $S.Stage.Busy $S.StageContext)
     $answer = if ($out.Count -gt 0) { $out[-1] } else { $null }
     # Be strict. In PowerShell the text 'False' counts as true, so a block
     # that returns text by mistake would be read the wrong way round, and
@@ -205,45 +289,6 @@ function Add-AstroLedgerNote {
         if ((Get-AstroErrorKind $_) -ne 'Replay') { throw }
         $now = Get-AstroLedgerRecord $S.Ctx $Record.runbook_id $Record.run_id $Record.stage $Record.resource_id
         if ($now) { return $now } else { return $Record }
-    }
-}
-
-function Test-AstroProgramStderr {
-    # True for an error record that is only a line a program wrote to its stderr.
-    # Act may report such a record as an error of its own (Write-Error). It then
-    # keeps its id but names Write-Error as its activity, so it does count.
-    param([System.Management.Automation.ErrorRecord]$Record)
-    return $Record.FullyQualifiedErrorId -in 'NativeCommandError', 'NativeCommandErrorMessage' -and -not $Record.CategoryInfo.Activity
-}
-
-function Invoke-AstroActBlock {
-    # Run a stage's Act block and return what it printed. Every error it
-    # reported without stopping is added to $Problems.
-    #
-    # Why: most cmdlets, Az ones included, report a refusal as an error that
-    # does not stop the script. Act then carries on and returns, and a change
-    # Azure refused would be recorded as done. The module's own "Stop"
-    # preference does not reach a script block written in a runbook, and
-    # setting it for the block would still miss cmdlets written as script
-    # functions, so the error stream is read instead.
-    #
-    # An error that Act handled never gets here: one caught by try/catch,
-    # silenced with -ErrorAction SilentlyContinue, or sent to $null (2>$null).
-    param([scriptblock]$Act, $StageContext, [System.Collections.Generic.List[object]]$Problems)
-    # Act may print an error record it has caught, so the type alone does not
-    # tell the two streams apart. What Act prints is wrapped before they merge.
-    & { & $Act $StageContext | ForEach-Object { @{ AstroPrinted = $_ } } } 2>&1 | ForEach-Object {
-        if ($_ -isnot [System.Management.Automation.ErrorRecord]) { $_.AstroPrinted; return }
-        # A program's stderr is only text: many programs, az included, write
-        # notes and progress there.
-        if (-not (Test-AstroProgramStderr $_)) { $Problems.Add($_) }
-        # Pass it on to the job's error stream at once, where it would have gone.
-        # Act may throw next, and this may be the only line that says why.
-        # Passing it on also adds it to $Error, which Act may be counting. A real
-        # error is there already and a program's stderr should not be: undo that.
-        $newest = if ($global:Error.Count) { $global:Error[0] } else { $null }
-        Write-Error -ErrorRecord $_ -ErrorAction Continue
-        if ($global:Error.Count -and -not [object]::ReferenceEquals($global:Error[0], $newest)) { $global:Error.RemoveAt(0) }
     }
 }
 
@@ -283,13 +328,10 @@ function Invoke-AstroAct {
         # stage can never save a URL onto this stage's record.
         $script:AstroActive = @{ S = $S; Record = $Record }
         $problems = [System.Collections.Generic.List[object]]::new()
-        try { $output = @(Invoke-AstroActBlock $Stage.Act $StageContext $problems) }
+        try { $output = @(Invoke-AstroAuthorBlock $Stage.Act $StageContext $problems) }
         finally { $script:AstroActive = $null }
         Show-AstroActOutput $S $output
-        if ($problems.Count -gt 0) {
-            $more = if ($problems.Count -gt 1) { " (and $($problems.Count - 1) more, in the job's error stream)" } else { '' }
-            throw "Act reported an error but carried on: $(Get-AstroErrorText $problems[0])$more"
-        }
+        Assert-AstroNoProblem 'Act' $problems
     } catch {
         $kind = Get-AstroErrorKind $_
         $text = $_.Exception.Message
@@ -473,10 +515,57 @@ function Read-AstroSavedState {
     }
 }
 
-# How often in a row a saved URL is asked before "no answer" is believed. One
-# throttled or dropped request must not settle a stage. (The Python CLI's
-# _LOOKS_WITHOUT_ANSWER is the twin.)
+# How many looks in a row without an answer it takes to believe there is none. One
+# throttled or dropped request must not settle a stage, or end a wait. (The
+# Python CLI's _LOOKS_WITHOUT_ANSWER is the twin.)
 $script:AstroLooksWithoutAnswer = 3
+
+function New-AstroBusyMemory {
+    # What the Busy block has said so far in one wait (see Read-AstroBusy).
+    # Failures counts those in a row; the caller clears it when the URL answers.
+    return @{ SaidRunning = $false; Failures = 0 }
+}
+
+function Read-AstroBusy {
+    # Ask the Busy block. Returns @{ Answer; Trouble }: $true, $false or $null
+    # (cannot tell), and why it failed, if it did.
+    #
+    # A failure is "cannot tell" while the saved URL is silent too (-UrlIsSilent):
+    # both ask Azure, so both fail when Azure is out of reach. It is also forgiven
+    # for a few looks once the block has said "running". Any other time it is an
+    # error, because the block may be the only witness there is.
+    # (The Python CLI's _BusyCheck is the twin.)
+    param($S, [hashtable]$Memory, [switch]$UrlIsSilent)
+    try { $answer = Test-AstroBusy $S }
+    catch {
+        # A wrong answer ('BadBusy') is the author's mistake.
+        if ((Get-AstroErrorKind $_) -in 'LeaseLost', 'BadBusy') { throw }
+        $Memory.Failures++
+        $passing = $Memory.SaidRunning -and $Memory.Failures -lt $script:AstroLooksWithoutAnswer
+        if (-not $UrlIsSilent -and -not $passing) { throw }
+        return @{ Answer = $null; Trouble = "the Busy block failed: $(Get-AstroErrorText $_)" }
+    }
+    $Memory.Failures = 0
+    if ($answer -eq $true) { $Memory.SaidRunning = $true }
+    return @{ Answer = $answer; Trouble = $null }
+}
+
+function Test-AstroSilenceBelieved {
+    # Whether to stop waiting after $Looks looks in a row at which nothing said
+    # that Azure is working on the stage. $Url is what the saved URL gave:
+    # 'unknown' (it could not be asked), 'gone', or '' when there is no URL to ask.
+    # -Idle is the Busy block saying so; without it, the block could not tell.
+    # (The Python CLI's _silence_is_believed is the twin.)
+    param([string]$Url, [int]$Looks, [switch]$Idle, [switch]$UrlSaidRunning, [switch]$BusySaidRunning)
+    $enough = $Looks -ge $script:AstroLooksWithoutAnswer
+    switch ($Url) {
+        # "Idle" does not outweigh it: the resource may not show the change yet.
+        'unknown' { return $enough -and -not $UrlSaidRunning -and ($Idle -or -not $BusySaidRunning) }
+        'gone' { return $Idle -or ($enough -and -not $BusySaidRunning) }
+        '' { return $Idle -or -not $BusySaidRunning }
+        default { throw "unexpected state of a saved URL: $Url" }
+    }
+}
 
 function Get-AstroSettledLook {
     # Look at Azure, waiting between looks, until it is no longer working on the
@@ -490,53 +579,37 @@ function Get-AstroSettledLook {
     #                       no Busy block
     #
     # The saved URL is the best witness: it speaks for this very request. The
-    # Busy block only knows about the resource, and may not show the change yet,
-    # so an "idle" from it does not outweigh a URL that merely could not be asked.
+    # Busy block only knows about the resource.
     #
     # Throws 'StillRunning' when the stage's MaxMinutes are used up and Azure
     # was working when it last answered.
     # (The Python CLI's _look_until_settled is the twin.)
     param($S, $Url)
-    $urlSaidRunning = $false; $busySaidRunning = $false
-    $withoutAnswer = 0   # looks in a row
+    $memory = New-AstroBusyMemory
+    $urlSaidRunning = $false
+    $looks = 0   # in a row, at which nothing said "running"
     while ($true) {
-        $state = $null; $detail = $null
-        if ($Url) { $answer = Read-AstroSavedState $S $Url; $state = $answer.State; $detail = $answer.Detail }
+        $state = ''; $detail = $null
+        if ($Url) { $said = Read-AstroSavedState $S $Url; $state = $said.State; $detail = $said.Detail }
         if ($state -in 'succeeded', 'failed', 'stuck') { return @{ What = $state; Detail = $detail } }
-        if ($state -eq 'running') { $urlSaidRunning = $true; $withoutAnswer = 0 }
+        $noAnswer = if ($state -eq 'unknown') { 'unread' } else { 'unknown' }
+        if ($state -eq 'running') { $urlSaidRunning = $true; $looks = 0; $memory.Failures = 0 }
         else {
-            $busy = $null
-            try { $busy = Test-AstroBusy $S }
-            catch {
-                # When Busy stands in for a URL that could not be asked, a failure
-                # means "cannot tell": both ask Azure, so both fail when Azure is
-                # out of reach. Any other time its failure is an error: it may be
-                # the only witness left. A wrong answer is the author's mistake.
-                if ($state -ne 'unknown' -or (Get-AstroErrorKind $_) -in 'LeaseLost', 'BadBusy') { throw }
-                $failed = "the Busy block failed: $(Get-AstroErrorText $_)"
-                $detail = if ($detail) { "$detail; $failed" } else { $failed }
-            }
-            if ($busy -eq $true) { $busySaidRunning = $true; $withoutAnswer = 0 }
-            else {
-                $withoutAnswer++
-                $idle = $busy -eq $false
-                $enough = $withoutAnswer -ge $script:AstroLooksWithoutAnswer
-                $what = if ($idle) { 'settled' } elseif ($state -eq 'unknown') { 'unread' } else { 'unknown' }
-                $believed = switch ($state) {
-                    'unknown' { $enough -and -not ($urlSaidRunning -or ($busySaidRunning -and -not $idle)) }
-                    'gone' { $idle -or ($enough -and -not $busySaidRunning) }
-                    default { $idle -or -not $busySaidRunning }   # there is no URL to ask
-                }
-                if ($believed) { return @{ What = $what; Detail = $detail } }
+            $busy = Read-AstroBusy $S $memory -UrlIsSilent:($state -eq 'unknown')
+            $detail = (@($detail, $busy.Trouble) | Where-Object { $_ }) -join '; '
+            $looks = if ($busy.Answer -eq $true) { 0 } else { $looks + 1 }
+            $idle = $busy.Answer -eq $false
+            if ($looks -and (Test-AstroSilenceBelieved $state $looks -Idle:$idle -UrlSaidRunning:$urlSaidRunning -BusySaidRunning:$memory.SaidRunning)) {
+                return @{ What = $(if ($idle) { 'settled' } else { $noAnswer }); Detail = $detail }
             }
         }
         # Never heard that it is working, and no time to ask again. Say so now:
         # with a short limit every job would end here, "paused" for ever.
-        if (-not ($urlSaidRunning -or $busySaidRunning) -and -not (Test-AstroPauseFits $S)) {
-            return @{ What = $(if ($state -eq 'unknown') { 'unread' } else { 'unknown' }); Detail = $detail }
+        if (-not ($urlSaidRunning -or $memory.SaidRunning) -and -not (Test-AstroPauseFits $S)) {
+            return @{ What = $noAnswer; Detail = $detail }
         }
         # Wait one interval and look again, until the time allowed runs out.
-        Wait-AstroPause $S $detail -Silent:($withoutAnswer -gt 0)
+        Wait-AstroPause $S $detail -Silent:($looks -gt 0)
     }
 }
 
@@ -578,7 +651,12 @@ function Wait-AstroWhileBusy {
     # Wait until the current stage's Busy block stops saying "mid-change".
     # Returns at once when the stage has no Busy block.
     param($S)
-    while ((Test-AstroBusy $S) -eq $true) { Wait-AstroPause $S $null }
+    $memory = New-AstroBusyMemory
+    while ($true) {
+        $busy = Read-AstroBusy $S $memory
+        if ($busy.Answer -eq $false -or -not $memory.SaidRunning) { return }
+        Wait-AstroPause $S $busy.Trouble -Silent:($null -eq $busy.Answer)
+    }
 }
 
 function Add-AstroUnreadNote {
@@ -908,7 +986,7 @@ function Invoke-AstroStep {
         $S.StageStartedAt = Get-AstroNow $ctx
 
         Assert-AstroLeaseNotLost $ctx $S.Keeper
-        $desired = Invoke-AstroBlock $Stage.Desired $stageContext
+        $desired = Invoke-AstroBlock 'Desired' $Stage.Desired $stageContext
         $record = $existing
         $intentKey = $null
         if ($null -eq $record) {
@@ -937,13 +1015,16 @@ function Invoke-AstroStep {
             $err = Write-AstroAuditSafe $ctx $run $token $Stage 'stage-still-running' @{ Approval = $approval; After = $message; OutputText = $S.OutputText }
             return @{ Outcome = 'paused'; State = 'running'; Message = $message + (Get-AstroAuditNote $err) }
         }
-        if ($kind -eq 'NotStarted') {
+        # The same error can come from a look at the world: a check whose
+        # interpreter has gone says so in these words. While the record is
+        # "in-progress" Act has run, so it does not mean that nothing was started.
+        $current = Get-AstroLedgerRecord $ctx $run.runbook_id $run.run_id $Stage.Id $run.resource_id
+        if ($kind -eq 'NotStarted' -and ($null -eq $current -or $current.state -ne 'in-progress')) {
             $message = "rejected before anything started (safe to run again): $($_.Exception.Message)"
             $err = Write-AstroAuditSafe $ctx $run $token $Stage 'stage-pre-issuance-failure' @{ Approval = $approval; After = $message }
             & $S.Say "$label failed: $message"
             return @{ Outcome = 'failed'; State = 'failed'; Message = $message + (Get-AstroAuditNote $err) }
         }
-        $current = Get-AstroLedgerRecord $ctx $run.runbook_id $run.run_id $Stage.Id $run.resource_id
         $message = Get-AstroUnknownOutcome $Stage $current (Get-AstroErrorText $_)
         $err = Write-AstroAuditSafe $ctx $run $token $Stage 'stage-error' @{ Record = $current; Approval = $approval; After = $message; OutputText = $S.OutputText }
         & $S.Say "$label stopped: $message"

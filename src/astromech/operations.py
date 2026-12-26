@@ -233,6 +233,11 @@ class OperationWatch:
     act_only_starts: bool = False
 
 
+class BadBusyAnswer(TypeError):
+    """A handler's `busy` returned something other than True, False or None. That is
+    a mistake in the runbook, not Azure being out of reach."""
+
+
 class StillRunning(Exception):
     """Azure is still working on the operation and the time allowed for waiting
     ran out. Nothing is wrong: the record stays IN_PROGRESS with its handle,
@@ -583,15 +588,13 @@ def _wait_while_busy(watch: OperationWatch | None) -> None:
     """
     if watch is None:
         return
-    seen_busy = False
-    while (busy := watch.busy()) is not False:
-        if busy is None and not seen_busy:
+    check = _BusyCheck(watch)
+    while True:
+        busy, detail = check.ask()
+        if busy is False or not check.said_running:
             return
-        seen_busy = True  # from here on "cannot tell" does not end the wait
         if not watch.pause():
-            raise StillRunning(
-                "Azure is still working on this step. Nothing is wrong: run "
-                "the same run id again to keep waiting")
+            raise StillRunning(_why_paused(detail, now_silent=busy is None))
 
 
 def _describe(exc: BaseException) -> str:
@@ -689,9 +692,61 @@ _SUCCEEDED, _FAILED, _STUCK, _SETTLED, _UNREAD, _UNKNOWN = (
 _FINAL = {Progress.SUCCEEDED: _SUCCEEDED, Progress.FAILED: _FAILED,
           Progress.STUCK: _STUCK}
 
-# How often in a row a saved URL is asked before "no answer" is believed. One
-# throttled or dropped request must not settle a stage.
+# How many looks in a row without an answer it takes to believe there is none. One
+# throttled or dropped request must not settle a stage, or end a wait.
 _LOOKS_WITHOUT_ANSWER = 3
+
+
+class _BusyCheck:
+    """The resource's busy check, and what it has said so far in this wait."""
+
+    def __init__(self, watch: OperationWatch) -> None:
+        self._ask = watch.busy
+        self.failures = 0  # in a row; cleared by the caller when the URL answers
+        self.said_running = False
+
+    def ask(self, *, url_is_silent: bool = False) -> tuple[bool | None, str | None]:
+        """Its answer (None: it cannot tell), and why it failed, if it did.
+
+        A failure is "cannot tell" while the saved URL is silent too: both ask
+        Azure, so both fail when Azure is out of reach. It is also forgiven for a
+        few looks once the check has said "running". Any other time it is an
+        error, because the check may be the only witness there is.
+        """
+        try:
+            busy = self._ask()
+        except (LeaseLostError, BadBusyAnswer):
+            raise
+        except Exception as exc:
+            self.failures += 1
+            passing = self.said_running and self.failures < _LOOKS_WITHOUT_ANSWER
+            if not url_is_silent and not passing:
+                raise
+            return None, f"the busy check failed: {_describe(exc)}"
+        self.failures = 0
+        self.said_running = self.said_running or busy is True
+        return busy, None
+
+
+def _silence_is_believed(
+    url: Progress | None, *, looks: int, idle: bool,
+    url_said_running: bool, busy_said_running: bool,
+) -> bool:
+    """Whether to stop waiting after `looks` looks in a row at which nothing said
+    that Azure is working on the step.
+
+    `url` is what the saved URL gave: UNKNOWN (it could not be asked), GONE, or
+    None when there is no URL to ask. `idle` is the busy check saying so; if it is
+    False, the check could not tell.
+    """
+    enough = looks >= _LOOKS_WITHOUT_ANSWER
+    if url is Progress.UNKNOWN:
+        # "Idle" does not outweigh it: the resource may not show the change yet.
+        return enough and not url_said_running and (idle or not busy_said_running)
+    if url is Progress.GONE:
+        return idle or (enough and not busy_said_running)
+    assert url is None, url
+    return idle or not busy_said_running
 
 
 def _look_until_settled(
@@ -701,8 +756,7 @@ def _look_until_settled(
     step. Returns what that came to, and Azure's own words if there are any.
 
     The saved URL is the best witness: it speaks for this very request. The busy
-    check only knows about the resource, and may not show the change yet, so an
-    "idle" from it does not outweigh a URL that merely could not be asked.
+    check only knows about the resource.
 
     Raises:
         StillRunning: The waiting time is used up, and Azure was working when it
@@ -710,66 +764,36 @@ def _look_until_settled(
     """
     if watch is None:
         return _UNKNOWN, None
-    ask = watch.poll if url is not None else None
-    url_said_running = busy_said_running = False
-    without_answer = 0  # looks in a row
+    check = _BusyCheck(watch)
+    url_said_running = False
+    looks = 0  # in a row, at which nothing said "running"
     while True:
-        status = ask(url) if ask is not None and url is not None else None
+        status = watch.poll(url) if url is not None and watch.poll is not None else None
+        progress = status.progress if status is not None else None
         detail = status.detail if status is not None else None
-        if status is not None and status.progress in _FINAL:
-            return _FINAL[status.progress], detail
-        unread = status is not None and status.progress is Progress.UNKNOWN
-        if status is not None and status.progress is Progress.RUNNING:
+        if progress in _FINAL:
+            return _FINAL[progress], detail
+        no_answer = _UNREAD if progress is Progress.UNKNOWN else _UNKNOWN
+        if progress is Progress.RUNNING:
             url_said_running = True
-            without_answer = 0
+            looks = 0
+            check.failures = 0
         else:
-            busy, detail = _ask_busy(watch, detail, failure_is_no_answer=unread)
-            if busy is True:
-                busy_said_running = True
-                without_answer = 0
-            else:
-                without_answer += 1
-                verdict = (_SETTLED if busy is False
-                           else _UNREAD if unread else _UNKNOWN)
-                if unread:
-                    was_running = url_said_running or (busy is None and busy_said_running)
-                    believed = (not was_running
-                                and without_answer >= _LOOKS_WITHOUT_ANSWER)
-                elif busy is None and busy_said_running:
-                    believed = False
-                elif status is None:
-                    believed = True
-                else:  # gone
-                    believed = busy is False or without_answer >= _LOOKS_WITHOUT_ANSWER
-                if believed:
-                    return verdict, detail
+            busy, trouble = check.ask(url_is_silent=progress is Progress.UNKNOWN)
+            detail = "; ".join(filter(None, (detail, trouble))) or None
+            looks = 0 if busy is True else looks + 1
+            if looks and _silence_is_believed(
+                    progress, looks=looks, idle=busy is False,
+                    url_said_running=url_said_running,
+                    busy_said_running=check.said_running):
+                return (_SETTLED if busy is False else no_answer), detail
         # Wait one interval and look again, until the time allowed runs out.
         if not watch.pause():
-            if url_said_running or busy_said_running:
-                raise StillRunning(_why_paused(detail, now_silent=without_answer > 0))
+            if url_said_running or check.said_running:
+                raise StillRunning(_why_paused(detail, now_silent=looks > 0))
             # Never heard that it is working, and no time to ask again. Say so
             # now: with a short limit every run would end here, "paused" for ever.
-            return (_UNREAD if unread else _UNKNOWN), detail
-
-
-def _ask_busy(
-    watch: OperationWatch, detail: str | None, *, failure_is_no_answer: bool
-) -> tuple[bool | None, str | None]:
-    """The busy check's answer, and `detail` with why it failed, if it did.
-
-    When it stands in for a URL that could not be asked, a failure means "cannot
-    tell": both ask Azure, so both fail when Azure is out of reach. Any other
-    time its failure is an error: it may be the only witness left.
-    """
-    try:
-        return watch.busy(), detail
-    except (LeaseLostError, TypeError):  # TypeError: not a bool, the author's mistake
-        raise
-    except Exception as exc:
-        if not failure_is_no_answer:
-            raise
-        failed = f"the busy check failed: {_describe(exc)}"
-        return None, f"{detail}; {failed}" if detail else failed
+            return no_answer, detail
 
 
 def _why_paused(detail: str | None, *, now_silent: bool) -> str:

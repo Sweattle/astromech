@@ -141,7 +141,8 @@ stage started with a plain REST call (no SDK poller):
 | `PollsOperation` | `operation_status(ctx, url) -> OperationStatus` | GET a URL the stage saved with `ctx.save_operation` and say how the operation is getting on. `operations.arm_operation_status(status_code, body)` reads Azure's answer. |
 | `BusyCheck` | `busy(ctx) -> bool \| None` | `True` while the resource is mid-change, `False` once settled, `None` if it cannot tell. Read-only. The fallback when no URL was saved or it cannot be read. A non-bool answer raises `TypeError`. |
 
-`stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none).
+`stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none). An answer
+other than `True`, `False` or `None` raises `operations.BadBusyAnswer`, a `TypeError`.
 
 A gated stage's handler can have `approval_needed(ctx) -> bool` (`AsksIfNeeded`).
 `False` passes the stage over: nobody is asked and `act` isn't called. Anything else,

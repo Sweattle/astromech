@@ -172,6 +172,26 @@ function Assert-AstroLeaseNotLost {
     }
 }
 
+# The longest one look at the lease may hold up a running script.
+$script:AstroWatchSeconds = 5
+
+function Watch-AstroLease {
+    # Assert-AstroLeaseNotLost for a loop that must not be held up: it also keeps
+    # a script's time limit and shows its output. A slow store counts as one that
+    # cannot be read. While the heartbeat is renewing the lease, only the clock is
+    # looked at.
+    param($Context, $Keeper)
+    if (-not [System.Threading.Monitor]::TryEnter($Keeper.SyncRoot)) {
+        if ($Keeper.Lease.ExpiresAt -gt (Get-AstroNow $Context)) { return }
+        throw (New-AstroException 'LeaseLost' "lease '$($Keeper.Lease.Key)': lease expired before it could be renewed")
+    }
+    try {
+        $hurried = $Context.Clone()
+        $hurried.RequestDeadline = [datetime]::UtcNow.AddSeconds($script:AstroWatchSeconds)
+        Assert-AstroLeaseNotLost $hurried $Keeper
+    } finally { [System.Threading.Monitor]::Exit($Keeper.SyncRoot) }
+}
+
 function Start-AstroHeartbeat {
     # Renew the lease in the background while a stage runs.
     #

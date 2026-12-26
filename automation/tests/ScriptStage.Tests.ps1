@@ -175,6 +175,46 @@ if (Test-Path $env:ASTROMECH_PARAMETER_STATE_FILE) { "noise"; (Get-Content $env:
         (Invoke-ScriptRun $ctx $rb).outcome | Should -Be 'indeterminate'
     }
 
+    It 'also stops a program whose own parent has already gone' {
+        # The script starts a program that starts another and ends at once. Only
+        # the last one is left, with nothing to link it to the script. It says it
+        # is alive by holding a port open.
+        $port = Join-Path $TestDrive 'port'
+        $last = New-TestScript 'last.ps1' "`$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); `$l.Start(); [IO.File]::WriteAllText('$port.new', `$l.LocalEndpoint.Port); Move-Item '$port.new' '$port'; Start-Sleep 120"
+        $middle = New-TestScript 'middle.ps1' "[void][Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Process -Id `$PID).Path; Arguments = '-NoProfile -File `"$last`"'; UseShellExecute = `$false })"
+        $s = New-TestScript 'first.ps1' "& (Get-Process -Id `$PID).Path -NoProfile -File '$middle'; while (-not (Test-Path '$port')) { Start-Sleep -Milliseconds 50 }; New-Item '$port.ready' | Out-Null; Start-Sleep 300"
+        $book = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(New-AstroScriptStage -Id 'go' -Shell pwsh -Script $s -Irreversible)
+        # Lose the lease once the program is up: that stops the script at once.
+        Mock Watch-AstroLease -ModuleName Astromech.Automation { if (Test-Path "$port.ready") { throw 'time to stop' } }
+        $result = Invoke-ScriptRun (New-ScriptContext) $book
+        $result.message | Should -BeLike '*time to stop*'
+        $call = [Net.Sockets.TcpClient]::new()
+        try { { $call.Connect('127.0.0.1', [int](Get-Content $port)) } | Should -Throw } finally { $call.Dispose() }
+    }
+    It 'also stops what a launcher started (a virtual environment''s python.exe)' -Skip:(-not ($IsWindows -and $script:Has.python)) {
+        # That python.exe is a small launcher: it starts the real Python at once,
+        # so there is hardly a moment to begin following it. The job runs in a
+        # PowerShell of its own, as a real one does: in this one the code has run
+        # before, which makes it quicker.
+        $venv = Join-Path $TestDrive 'venv'
+        & python -m venv --without-pip $venv
+        $port = Join-Path $TestDrive 'venv-port'
+        $child = New-TestScript 'child.py' "import os, socket, sys, time`ns = socket.create_server(('127.0.0.1', 0))`nf = open(sys.argv[1] + '.new', 'w'); f.write(str(s.getsockname()[1])); f.close()`nos.replace(sys.argv[1] + '.new', sys.argv[1])`ntime.sleep(120)`n"
+        $s = New-TestScript 'parent.py' "import subprocess, sys`nsubprocess.run([sys.executable, r'$child', r'$port'])`n"
+        $job = New-TestScript 'job.ps1' @"
+            `$env:ASTROMECH_SHELL_PYTHON = '$(Join-Path $venv 'Scripts' 'python.exe')'
+            `$module = Import-Module '$((Get-Module Astromech.Automation).Path)' -PassThru
+            # Lose the lease once the program is up: that stops the script at once.
+            & `$module { function script:Watch-AstroLease { if (Test-Path '$port') { throw 'time to stop' } } }
+            `$ctx = New-AstroContext -InMemory -AllowMutableAudit
+            Initialize-AstroStorage -Context `$ctx
+            `$book = New-AstroRunbook -Name 'scripts' -Path '' -Stages @(New-AstroScriptStage -Id 'go' -Shell python -Script '$s' -Irreversible)
+            (Invoke-AstroRunbook -Context `$ctx -Runbook `$book -RunId 'run1' -ResourceId 'demo' -NoHeartbeat -PassThru).message
+"@
+        & (Get-Process -Id $PID).Path -NoProfile -File $job | Out-String | Should -BeLike '*time to stop*'
+        $call = [Net.Sockets.TcpClient]::new()
+        try { { $call.Connect('127.0.0.1', [int](Get-Content $port)) } | Should -Throw } finally { $call.Dispose() }
+    }
     It 'does not kill a running script because the lease could not be read' {
         # The script ends only once two reads in a row have failed.
         $started = Join-Path $TestDrive 'lease-started'; $seen = Join-Path $TestDrive 'lease-seen'

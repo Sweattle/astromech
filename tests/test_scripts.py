@@ -27,7 +27,7 @@ from astromech import processtree
 from astromech.approvals import Approval
 from astromech.locking import FencedLock, Lease
 from astromech.models import Reversibility, Stage
-from astromech.processtree import ProcessTree
+from astromech.processtree import ProcessTree, StopSignals
 from astromech.runner import (
     RunOutcome,
     Runbook,
@@ -646,6 +646,101 @@ def test_nothing_starts_before_the_program_is_in_its_job(
     _assert_stopped(port)
 
 
+def test_a_script_is_stopped_when_a_helper_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _parent(tmp_path)
+
+    def no_thread(ctx: StageContext) -> None:
+        _wait_until(port.exists)
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr("astromech.scripts._LeaseWatch", no_thread)
+    rb = _book(Stage("go"), ScriptStage("parent.py", shell="python", base=tmp_path))
+    result = _run(Env(), rb)
+    assert result.outcome is RunOutcome.INDETERMINATE
+    assert "can't start new thread" in (result.message or "")
+    _assert_stopped(port)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job objects are a Windows thing")
+def test_killing_a_job_waits_until_it_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted = [2, 1, 0]
+    monkeypatch.setattr(processtree._Others, "_count", lambda self: counted.pop(0))
+    tree = ProcessTree([sys.executable, "-c", ""], cwd=None, env=os.environ)
+    tree.kill()
+    assert counted == []
+
+
+def test_nothing_is_left_when_a_kill_is_over(tmp_path: Path) -> None:
+    port = _parent(tmp_path)
+    tree = ProcessTree([sys.executable, str(tmp_path / "parent.py")], cwd=None,
+                       env=os.environ)
+    others = tree._others
+    # mypy sees only one of the two systems' versions.
+    count = getattr(others, "_count", None) or (lambda: len(getattr(others, "_members")()))
+    try:
+        _wait_until(port.exists)
+        assert count() >= 2
+    finally:
+        tree.kill()
+    assert count() == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+class TestStopSignals:
+    def test_a_signal_is_held_until_it_is_asked_about(self) -> None:
+        with StopSignals() as signals:
+            signal.raise_signal(signal.SIGTERM)
+            with pytest.raises(SystemExit) as told:
+                signals.check()
+            assert told.value.code == 128 + signal.SIGTERM
+            # On the way out now: nothing more disturbs that.
+            signal.raise_signal(signal.SIGTERM)
+            signals.check()
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+    def test_one_nobody_asked_about_is_raised_at_the_end(self) -> None:
+        reached = False
+        with pytest.raises(KeyboardInterrupt):
+            with StopSignals():
+                signal.raise_signal(signal.SIGINT)
+                reached = True
+        assert reached
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+    def test_an_ignored_signal_stays_ignored(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        hangup = getattr(signal, "SIGHUP")
+        before = signal.signal(hangup, signal.SIG_IGN)  # as nohup does
+        try:
+            with StopSignals() as signals:
+                signal.raise_signal(hangup)
+                signals.check()
+            assert signal.getsignal(hangup) is signal.SIG_IGN
+        finally:
+            signal.signal(hangup, before)
+
+    def test_one_that_comes_during_a_kill_does_not_cut_it_short(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        port = _parent(tmp_path)
+        _time_is_up_once(monkeypatch, port.exists)
+        kill = processtree._Others.kill
+
+        def interrupted(others: processtree._Others) -> None:
+            signal.raise_signal(signal.SIGTERM)
+            kill(others)
+
+        monkeypatch.setattr(processtree._Others, "kill", interrupted)
+        rb = _book(Stage("go"), ScriptStage("parent.py", shell="python",
+                                            timeout=_LONG, base=tmp_path))
+        with pytest.raises(SystemExit):
+            _run(Env(), rb)
+        _assert_stopped(port)
+
+
 def _start_astromech(folder: Path) -> subprocess.Popen[bytes]:
     """`parent.py` as a stage, in an Astromech of its own, once it is at work."""
     _write(folder, "main.py", "import sys\n"
@@ -663,7 +758,10 @@ def _start_astromech(folder: Path) -> subprocess.Popen[bytes]:
     root = Path(__file__).parent.parent
     main = subprocess.Popen(
         [sys.executable, str(folder / "main.py")],
-        env={**os.environ, "PYTHONPATH": f"{root / 'src'}{os.pathsep}{root}"})
+        env={**os.environ, "PYTHONPATH": f"{root / 'src'}{os.pathsep}{root}"},
+        # A group of its own, with pytest outside it: the system throws Ctrl+Z
+        # away for a group that nobody could wake again.
+        process_group=0)
     try:
         _wait_until((folder / "port").exists)
     except BaseException:

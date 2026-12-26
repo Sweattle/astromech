@@ -147,6 +147,63 @@ Describe 'Lease (one job at a time on a resource)' {
     }
 }
 
+Describe 'Watching the lease while a script runs' {
+    BeforeEach {
+        $ctx = New-TestContext
+        $keeper = InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx } {
+            New-AstroKeeper (Lock-AstroResource $ctx '/res' ([timespan]::FromMinutes(5))) ([timespan]::FromMinutes(5))
+        }
+    }
+    It 'calls a lease that runs out during a failing read lost, not unchecked' {
+        Mock Test-AstroLockHeld -ModuleName Astromech.Automation { $ctx.FakeClock.Utc = $ctx.FakeClock.Utc.AddMinutes(6); throw 'HTTP 503' }
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; keeper = $keeper } {
+            { Assert-AstroLeaseNotLost $ctx $keeper } | Should -Throw '*expired*'
+        }
+    }
+    It 'asks for a quick answer, and leaves the context as it was' {
+        $asked = @{}
+        Mock Test-AstroLockHeld -ModuleName Astromech.Automation { $asked.seconds = ($Context.RequestDeadline - [datetime]::UtcNow).TotalSeconds; $true }
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; keeper = $keeper } { Watch-AstroLease $ctx $keeper }
+        $asked.seconds | Should -BeGreaterThan 0
+        $asked.seconds | Should -BeLessOrEqual 5
+        $ctx.ContainsKey('RequestDeadline') | Should -BeFalse
+    }
+    It 'gives up on a request that takes longer than the context allows' {
+        # A server that takes the call and never answers.
+        $server = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $server.Start()
+        try {
+            $slow = New-AstroContext -UseDevelopmentStorage
+            $slow.TableEndpoint = "http://127.0.0.1:$($server.LocalEndpoint.Port)/devstoreaccount1"
+            $slow.RequestDeadline = [datetime]::UtcNow.AddSeconds(1)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            InModuleScope Astromech.Automation -Parameters @{ slow = $slow } { { Read-AstroLock $slow '/res' } | Should -Throw }
+            $clock.Elapsed.TotalSeconds | Should -BeLessThan 60      # the client's own limit is 100
+        } finally { $server.Stop() }
+    }
+    It 'looks only at the clock while the heartbeat is renewing the lease' {
+        $gate = [hashtable]::Synchronized(@{ Held = $false; LetGo = $false })
+        $other = [powershell]::Create()
+        [void]$other.AddScript({
+            param($keeper, $gate)
+            [System.Threading.Monitor]::Enter($keeper.SyncRoot)
+            try { $gate.Held = $true; while (-not $gate.LetGo) { Start-Sleep -Milliseconds 20 } }
+            finally { [System.Threading.Monitor]::Exit($keeper.SyncRoot) }
+        }).AddArgument($keeper).AddArgument($gate)
+        $running = $other.BeginInvoke()
+        try {
+            while (-not $gate.Held) { Start-Sleep -Milliseconds 20 }
+            Mock Test-AstroLockHeld -ModuleName Astromech.Automation { throw 'it was asked' }
+            InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; keeper = $keeper } {
+                { Watch-AstroLease $ctx $keeper } | Should -Not -Throw
+                $ctx.FakeClock.Utc = $ctx.FakeClock.Utc.AddMinutes(6)
+                { Watch-AstroLease $ctx $keeper } | Should -Throw '*expired*'
+            }
+            Should -Invoke Test-AstroLockHeld -ModuleName Astromech.Automation -Times 0
+        } finally { $gate.LetGo = $true; [void]$other.EndInvoke($running); $other.Dispose() }
+    }
+}
+
 Describe 'Ledger (resume without repeating)' {
     BeforeEach {
         $ctx = New-TestContext
@@ -577,6 +634,94 @@ Describe 'A rerun goes back to waiting for Azure (the restart gap)' {
         $w.acts | Should -Be 1
     }
 
+    It 'does not take a Busy block that quietly failed for "idle" (<policy>)' -ForEach @(@{ policy = 'irreversible' }, @{ policy = 'reversible' }) {
+        # A cmdlet reports a throttled read without stopping. The block goes on,
+        # compares nothing with 'Updating' and says $false.
+        $w = New-Failover -Answers '503', '503', '503'
+        $ctx = New-FailoverContext $w
+        $book = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Reversibility $policy -Observe { $w.region }.GetNewClosure() -Desired 'westus' `
+                -Busy { $state = Write-Error 'HTTP 429 throttled'; $state -eq 'Updating' } -Act {
+                    $w.acts++; Save-AstroOperation -Url $w.url
+                    if ($w.acts -eq 1) { throw 'the job was stopped during the wait' }
+                }.GetNewClosure()
+        )
+        [void](Invoke-TestRun $ctx $book 2>$null)
+        (Invoke-TestRun $ctx $book 2>$null).outcome | Should -Be 'indeterminate'
+        $w.acts | Should -Be 1
+        $w.answers.Add('Succeeded')
+        (Invoke-TestRun $ctx $book 2>$null).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+    }
+
+    It 'rides out a Busy block that fails in passing, with no URL to ask' {
+        $w = New-Failover -Die $null
+        $w.says = [System.Collections.Generic.Queue[object]]::new([object[]]@($true, 'fail', 'fail', $true, 'fail', $false))
+        $ctx = New-FailoverContext $w
+        $book = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Reversibility 'irreversible' -Observe { $w.region }.GetNewClosure() -Desired 'westus' `
+                -Busy {
+                    $answer = $w.says.Dequeue()
+                    if ($answer -eq 'fail' -and $answer -isnot [bool]) { throw 'HTTP 429' }
+                    if (-not $answer) { $w.region = 'westus' }
+                    return $answer
+                }.GetNewClosure() -Act { $w.acts++ }.GetNewClosure()
+        )
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'
+        $w.acts | Should -Be 1
+        $w.says.Count | Should -Be 0
+    }
+
+    It 'reports a wrong answer from Busy even while Azure is silent' {
+        $w = New-Failover -Die $null -Answers 'InProgress', '503', 'Succeeded'
+        $ctx = New-FailoverContext $w
+        $book = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Reversibility 'irreversible' -Observe { $w.region }.GetNewClosure() -Desired 'westus' `
+                -Busy { 'False' } -Act { Save-AstroOperation -Url $w.url }.GetNewClosure()
+        )
+        $result = Invoke-TestRun $ctx $book
+        $result.outcome | Should -Be 'indeterminate'
+        $result.message | Should -BeLike '*must return $true or $false*'
+    }
+
+    It 'goes on waiting when Busy said "running" and then nobody answers' {
+        $w = New-Failover -Die $null -Answers (@('503') * 6 + @('Succeeded'))
+        $w.looks = 0
+        $ctx = New-FailoverContext $w
+        $book = New-AstroRunbook -Name 'failover' -Path '' -Stages @(
+            New-AstroStage -Id 'failover' -Reversibility 'irreversible' -Observe { $w.region }.GetNewClosure() -Desired 'westus' `
+                -Busy { $w.looks++; if ($w.looks -eq 1) { return $true }; throw 'HTTP 429' }.GetNewClosure() `
+                -Act { Save-AstroOperation -Url $w.url }.GetNewClosure()
+        )
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'
+        $w.polls | Should -Be 7
+    }
+
+    It 'completes a change that landed although its URL never answered' {
+        $w = New-Failover -Die $null -Answers '503', '503', '503'
+        $ctx = New-FailoverContext $w
+        $real = InModuleScope Astromech.Automation { Get-Command Test-AstroPauseFits }
+        Mock Test-AstroPauseFits -ModuleName Astromech.Automation { $w.region = 'westus'; & $real @PesterBoundParameters }
+        (Invoke-TestRun $ctx $w.book).outcome | Should -Be 'succeeded'
+        $w.polls | Should -Be 3
+    }
+
+    It 'believes silence after the same number of looks as the Python CLI' {
+        # url, idle, url said running, busy said running -> looks (0: never).
+        # The same table is in tests/test_operations.py.
+        InModuleScope Astromech.Automation {
+            foreach ($row in @(
+                @('unknown', $false, $false, $false, 3), @('unknown', $true, $false, $false, 3), @('unknown', $true, $false, $true, 3),
+                @('unknown', $false, $false, $true, 0), @('unknown', $true, $true, $false, 0), @('unknown', $false, $true, $false, 0),
+                @('gone', $true, $true, $true, 1), @('gone', $false, $true, $false, 3), @('gone', $false, $false, $true, 0),
+                @('', $true, $false, $true, 1), @('', $false, $false, $false, 1), @('', $false, $false, $true, 0)
+            )) {
+                $first = 1..50 | Where-Object { Test-AstroSilenceBelieved $row[0] $_ -Idle:$row[1] -UrlSaidRunning:$row[2] -BusySaidRunning:$row[3] } | Select-Object -First 1
+                [int]$first | Should -Be $row[4] -Because "$row"
+            }
+        }
+    }
+
     It 'does not end a wait because the Busy block fails with the URL' {
         $w = New-Failover -Die $null -Answers 'InProgress', '503', 'Succeeded'
         $ctx = New-FailoverContext $w
@@ -996,6 +1141,87 @@ Describe 'Errors Act reports without stopping' {
             $said = & $pwsh -NoProfile -Command '[Console]::Error.WriteLine("quota exceeded"); exit 3' 2>&1
             if ($LASTEXITCODE) { Write-Error -ErrorRecord @($said)[0] }
         }.GetNewClosure()).outcome | Should -Be 'indeterminate'
+    }
+    It 'does not take an Observe that quietly failed for an answer' {
+        $w = @{ region = 'eastus'; acts = 0; looks = 0 }
+        $ctx = New-TestContext
+        $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
+            New-AstroStage -Id 'change' -Reversibility 'irreversible' -Desired 'westus' -Observe {
+                $w.looks++
+                if ($w.acts -eq 1 -and -not $w.failed) { $w.failed = $true; Write-Error 'HTTP 429 throttled'; return }
+                $w.region
+            }.GetNewClosure() -Act { $w.acts++; $w.region = 'westus' }.GetNewClosure()
+        )
+        $first = Invoke-TestRun $ctx $book 2>$null
+        $first.outcome | Should -Be 'indeterminate'
+        $first.message | Should -BeLike '*Observe reported an error but carried on*429*'
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'     # the next job looks again
+        $w.acts | Should -Be 1
+    }
+    It 'reads what a block printed as PowerShell would: <name>' -ForEach @(
+        @{ name = 'a custom object'; block = { [pscustomobject]@{ state = 'on' } }; text = '@{state=on}' }
+        @{ name = 'part of an object'; block = { [pscustomobject]@{ a = 1; b = 2 } | Select-Object b }; text = '@{b=2}' }
+        @{ name = 'an array in one piece'; block = { , @(1, 2) }; text = '1 2' }
+        @{ name = 'several values'; block = { 1; 2 }; text = "1`n2" }
+        @{ name = 'nothing at all'; block = { }; text = '' }
+        @{ name = 'null'; block = { $null }; text = '' }
+        @{ name = 'a number'; block = { 1.5 }; text = '1.5' }
+        @{ name = 'a hashtable'; block = { @{ a = 1 } }; text = 'System.Collections.Hashtable' }
+    ) {
+        InModuleScope Astromech.Automation -Parameters @{ block = $block; text = $text } {
+            Invoke-AstroBlock 'it' $block $null | Should -BeExactly $text
+        }
+    }
+    It 'does not take two different objects for the same state' {
+        $w = @{ acts = 0 }
+        $ctx = New-TestContext
+        $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
+            New-AstroStage -Id 'change' -Reversibility 'irreversible' -Desired { [pscustomobject]@{ state = 'on' } } `
+                -Observe { [pscustomobject]@{ state = 'off' } } -Act { $w.acts++ }.GetNewClosure())
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'failed'      # Act changed nothing
+        $w.acts | Should -Be 1                                          # but it was run
+    }
+    It 'keeps an array that a block printed in one piece' {
+        $w = @{ state = @('old', 'x') }
+        $ctx = New-TestContext
+        $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
+            New-AstroStage -Id 'change' -Reversibility 'irreversible' -Desired 'a b' `
+                -Observe { , $w.state }.GetNewClosure() -Act { $w.state = @('a', 'b') }.GetNewClosure())
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'
+    }
+    It 'does not stop on a program''s stderr, whatever the runbook''s preferences' {
+        $pwsh = (Get-Process -Id $PID).Path
+        $act = { & $pwsh -NoProfile -Command '[Console]::Error.WriteLine("just a note")' }.GetNewClosure()
+        $before = $global:WarningPreference
+        try { $global:WarningPreference = 'Stop'; (Invoke-ActRun $act).outcome | Should -Be 'succeeded' }
+        finally { $global:WarningPreference = $before }
+    }
+    It 'does not call it "nothing started" when a check cannot start after Act' {
+        $w = @{ acts = 0 }
+        $ctx = New-TestContext
+        $book = New-AstroRunbook -Name 'act' -Path '' -Stages @(
+            New-AstroStage -Id 'change' -Reversibility 'irreversible' -Desired 'new' -Observe {
+                if ($w.acts) { Stop-AstroStage -NotStarted 'bash was not found' }; 'old'
+            }.GetNewClosure() -Act { $w.acts++ }.GetNewClosure())
+        $result = Invoke-TestRun $ctx $book
+        $result.outcome | Should -Be 'indeterminate'
+        $result.message | Should -BeLike '*bash was not found*'
+        $result.message | Should -Not -BeLike '*before anything started*'
+    }
+    It 'says where an error came from' {
+        $shown = & { Invoke-ActRun { Get-Item 'no-such-drive:/x' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+        "$shown" | Should -BeLike "*no-such-drive*Astromech.Automation.Tests.ps1:*Get-Item 'no-such-drive:/x'*"
+        $shown.FullyQualifiedErrorId | Should -BeLike 'DriveNotFound*'
+        # And one that the block wrote itself, not a cmdlet it called.
+        $shown = & { Invoke-ActRun { Write-Error 'refused' } } 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+        "$shown" | Should -BeLike '*refused*Astromech.Automation.Tests.ps1: line *'
+    }
+    It 'shows a program''s stderr as a warning, not as an error' {
+        $pwsh = (Get-Process -Id $PID).Path
+        $act = { & $pwsh -NoProfile -Command '[Console]::Error.WriteLine("just a note")' }.GetNewClosure()
+        $all = & { Invoke-ActRun $act } *>&1
+        @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and "$_" -eq 'just a note' }).Count | Should -Be 1
+        @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 0
     }
     It 'keeps what Act printed when Act also reported an error' {
         # -PassThru turns the job log off, so the audit trail is what is looked at.
