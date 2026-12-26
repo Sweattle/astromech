@@ -25,21 +25,33 @@
   </header>
 
   <div id="controls" class="plate">
-    <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
-    <div id="where"><span id="state" role="status">Connecting</span><small id="run-id"></small></div>
-    <button id="new" type="button" class="plain" hidden>New run</button>
-    <div id="pace">
-      <p id="pace-name"></p>
-      <div id="pace-bars" aria-hidden="true"></div>
-      <div id="pace-under" aria-hidden="true"><span></span><span></span></div>
-      <p id="pace-say"></p>
+    <div id="job">
+      <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
+      <div id="where"><span id="state" role="status">Connecting</span><small id="run-id"></small></div>
+      <button id="new" type="button" class="plain" hidden>New run</button>
     </div>
-    <div id="port">
-      <div id="windows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-      <button id="start" type="submit" form="form" class="dial" disabled>Run</button>
-      <button id="carry-on" type="button" class="dial" hidden>Carry on</button>
-      <button id="pause" type="button" class="dial white" hidden>Pause</button>
-      <button id="keep-going" type="button" class="dial white pressed" hidden>Pausing</button>
+    <section id="usage" aria-labelledby="usage-name" hidden>
+      <h2 id="usage-name">Who used the tokens</h2>
+      <div id="usage-bars" aria-hidden="true"></div>
+      <div id="usage-who"></div>
+      <p id="usage-says"></p>
+    </section>
+    <section id="droids" aria-labelledby="droids-name" hidden>
+      <h2 id="droids-name">Droid hold</h2>
+      <div id="picks" role="radiogroup" aria-labelledby="droids-name"></div>
+      <img id="badge" alt="">
+      <p id="droid-says"></p>
+      <div id="limits"></div>
+    </section>
+    <div id="dock">
+      <div id="port">
+        <div id="windows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <button id="start" type="submit" form="form" class="dial" disabled>Run</button>
+        <button id="carry-on" type="button" class="dial" hidden>Carry on</button>
+        <button id="pause" type="button" class="dial white" hidden>Pause</button>
+        <button id="keep-going" type="button" class="dial white pressed" hidden>Pausing</button>
+      </div>
+      <div id="hazard" aria-hidden="true"></div>
     </div>
   </div>
 
@@ -57,15 +69,28 @@
         <code id="command"></code>
       </section>
       <form id="form">
-        <div id="form-top"><h2 id="parameters">Parameters</h2><button id="groups" type="button" class="plain" hidden></button><div id="environments" role="group" aria-label="Environment" hidden></div></div>
+        <h2 id="parameters">Parameters</h2>
+        <div id="active" hidden>
+          <span id="active-says"></span><output id="active-groups" class="readout"></output>
+          <button id="groups" type="button" aria-label="Variable group library" title="Your variable groups: look at them, change them or add one"><i></i>Library</button>
+        </div>
+        <div id="environments" role="group" aria-label="Environment" hidden></div>
         <p id="no-list" class="quiet" hidden>This runbook doesn't say what its parameters are. To add one,
           open the panel with <code>--parameter name=value</code>.</p>
         <div id="fields"></div>
         <p id="no-boxes" hidden></p>
-        <h2 id="shown-name" hidden></h2>
-        <pre id="shown" tabindex="0" aria-labelledby="shown-name" hidden></pre>
-        <label id="show-hidden" class="tick" hidden><input id="hidden-on" type="checkbox"> Show hidden</label>
-        <dl id="hidden" class="off" tabindex="0" aria-label="Hidden parameters" hidden></dl>
+        <section id="request" aria-labelledby="shown-name" hidden>
+          <h2 id="shown-name"></h2>
+          <div id="request-box"></div>
+        </section>
+        <div id="screen" hidden>
+          <pre id="shown" tabindex="0" aria-labelledby="shown-name" hidden></pre>
+          <dl id="hidden" tabindex="0" aria-label="Hidden parameters" hidden></dl>
+        </div>
+        <div id="foot">
+          <label id="show-hidden" class="tick" hidden><input id="hidden-on" type="checkbox"> Show hidden</label>
+          <i id="vents" aria-hidden="true"></i>
+        </div>
       </form>
     </div>
   </main>
@@ -98,29 +123,31 @@
             <span id="page-logo"></span>
             <span id="page-words" role="status"></span>
             <img id="page-picture" alt="" hidden>
+            <i id="sweep"></i>
           </span>
         </a>
         <span id="page-name"></span>
       </div>
+      <div id="logic"><canvas width="400" height="60" aria-hidden="true"></canvas><button id="comlink" type="button" aria-label="Beep when a run needs you" aria-pressed="true" title="Beeps when a run needs you. Press to mute."><i></i></button></div>
     </section>
   </div>
 </div>
 
-<dialog id="picker" aria-labelledby="picker-title">
+<dialog id="picker" class="metal" aria-labelledby="picker-title">
   <header><h2 id="picker-title"></h2><button id="close-picker" type="button" class="plain">Close</button></header>
   <p id="picker-folder"></p>
   <input id="narrow" type="text" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false">
-  <div id="things"></div>
+  <div id="things" class="list"></div>
   <p id="picker-count" role="status"></p>
 </dialog>
 
-<dialog id="library" aria-labelledby="library-title" closedby="none">
+<dialog id="library" class="metal" aria-labelledby="library-title" closedby="none">
   <header><h2 id="library-title">Variable groups</h2><button id="close-library" type="button" class="plain">Close</button></header>
   <p id="library-says" role="status"></p>
   <div id="library-body">
     <section id="list-pane" aria-label="Groups">
       <input id="group-search" type="text" placeholder="Search" aria-label="Search groups" autocomplete="off" spellcheck="false">
-      <div id="group-list"></div>
+      <div id="group-list" class="list"></div>
       <p id="group-count" role="status"></p>
       <button id="new-group" type="button" class="plain">New group</button>
     </section>
@@ -165,8 +192,8 @@
   </div>
 </dialog>
 
-<dialog id="log-side" aria-labelledby="log-title">
-  <header><h2 id="log-title">Scomp Trace</h2><button id="close-log" type="button" class="plain">Back to the panel</button></header>
+<dialog id="log-side" class="metal" aria-labelledby="log-title">
+  <header><h2 id="log-title">Scomp Trace</h2><button id="close-log" type="button" class="plain">Close</button></header>
   <div id="streams" role="group" aria-label="Whose lines to show" hidden></div>
   <div id="log" tabindex="0" role="region" aria-labelledby="log-title"></div>
 </dialog>

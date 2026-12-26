@@ -1240,6 +1240,34 @@ def test_plan_lists_the_declared_parameters(with_run: bool) -> None:
     ]
 
 
+def test_models_picks_one_of_the_choices() -> None:
+    env = Env()
+    code, text = _on(env, "choosing", "--models", "codex")
+    assert code == EXIT_USAGE
+    assert "models must be ClaudeCode or Codex, not 'codex'" in text
+    assert env.runs.get("deploy", "7") is None
+    code, text = _on(env, "choosing", "--models", "Codex", "--parameter", "models=ClaudeCode")
+    assert code == EXIT_USAGE, text
+    assert _on(env, "choosing", "--models", "Codex")[0] == 2
+    run = env.runs.get("deploy", "7")
+    assert run is not None and dict(run.parameters) == {"models": "Codex"}
+
+
+def test_models_is_refused_by_a_runbook_that_does_not_have_it() -> None:
+    env = Env()
+    assert _on(env, "declared", *_GIVEN, "--models", "Codex")[0] == EXIT_USAGE
+    assert env.runs.get("deploy", "7") is None
+
+
+def test_plan_lists_the_choices() -> None:
+    env = Env()
+    text = env.cli("plan", "--runbook", _BOOK + "choosing")[1]
+    assert ('  models (optional, default "ClaudeCode"): Which AI.\n'
+            "    ClaudeCode: The first.\n    Codex: The other.\n") in text
+    text = env.cli("plan", "--runbook", _BOOK + "choosing", "--json")[1]
+    assert json.loads(text)["parameters"][0]["choices"] == ["ClaudeCode", "Codex"]
+
+
 @pytest.mark.parametrize("with_run", [False, True])
 def test_plan_says_none_when_a_runbook_declares_no_parameters(with_run: bool) -> None:
     env = Env()

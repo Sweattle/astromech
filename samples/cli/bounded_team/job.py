@@ -11,6 +11,7 @@ from typing import Any, NoReturn, TypeVar
 from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext, StageOutput
 
+from . import usage
 from .agent import AgentStopped, BadAnswer, ask
 from .candidate import bring_back, changed_files, ignored_files, tree_id
 from .lock import load_locked
@@ -50,6 +51,11 @@ class Job:
     def save(self) -> None:
         self._ctx.ensure_lease()  # still our run? Then it is safe to write.
         self.record.save(self.path)
+        usage.set_limit(self.log, self.limit_used())
+
+    def limit_used(self) -> float | None:
+        """How much of what it may use is gone, from 0 to 1, if it has a limit."""
+        return None
 
     def say(self, message: str, level: Level = Level.INFO,
             by: Speaker = Speaker.ASTROMECH) -> None:
@@ -86,7 +92,7 @@ class Job:
             try:
                 return check(ask(role, prompt + note, answer_format,
                                  folder=self.work, log=self.log,
-                                 attempt=attempt, spent=self._spent,
+                                 attempt=attempt, spent=self._spent, used=self._used,
                                  claude=claude))
             except AgentStopped as error:
                 self.stop(str(error))
@@ -101,6 +107,10 @@ class Job:
 
     def _spent(self, dollars: float) -> None:
         self.record.dollars += dollars
+        self.save()
+
+    def _used(self, tokens: int) -> None:
+        self.record.tokens += tokens
         self.save()
 
     def for_agents(self) -> str:

@@ -25,7 +25,8 @@ from typing import Any
 
 from astromech.runner import StageContext, StageOutput
 
-from .agent import BadAnswer
+from . import usage
+from .agent import CODEX, BadAnswer
 from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     begin_work, difference, ignored_files, put_back, tree_id, tree_of,
@@ -35,7 +36,7 @@ from .record import Attempt, Record, Verdict, load_record
 from .roles import GOES, ROUNDS, STRIKES
 from .runlog import Level, Speaker
 from .setupcheck import (
-    claude_problems, get_ready, head_commit, on_server,
+    ai_problems, get_ready, head_commit, on_server,
 )
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
@@ -81,7 +82,8 @@ class Build(Job):
     def stuck(self) -> str | None:
         """Why this round can't go on, or None if it can."""
         limits = self.contract["limits"]
-        return self.record.stuck(limits["strikes"], limits["dollars"])
+        return self.record.stuck(limits["strikes"], limits.get("dollars"),
+                                 limits.get("tokens"))
 
     def attempt(self, number: int) -> Attempt | None:
         """The attempt that the stages with this number belong to, if there was one."""
@@ -117,6 +119,12 @@ class Build(Job):
     def round(self) -> int:
         return 1 if self.record.round_two is None else 2
 
+    def limit_used(self) -> float | None:
+        limits, record = self.contract["limits"], self.record
+        if "tokens" in limits:
+            return (record.tokens - record.round_two_from_tokens) / float(limits["tokens"])
+        return (record.dollars - record.round_two_from) / float(limits["dollars"])
+
     def same_code(self, attempt: Attempt) -> None:
         """Stop unless the code is exactly what this attempt handed in."""
         different = self.leftovers(attempt.tree)
@@ -140,7 +148,7 @@ class Start(JobStage):
         commit, publish = build.contract["commit"], build.contract["publish"]
         branch = publish["into"]
         problems = [*get_ready(build.work, build.state, publish["repo"], branch, build.log),
-                    *claude_problems(self._claude)]
+                    *ai_problems(build.contract.get("models", ""), self._claude)]
         if head_commit(build.work) != commit or on_server(build.work, branch) != commit:
             problems.append(f"{branch} has moved since the contract was written: plan it again")
         limits = build.contract["limits"]
@@ -157,6 +165,7 @@ class Start(JobStage):
             build.stop(f"the work copy has {len(hidden)} files that Git ignores, such as "
                        f"{hidden[0]}. Changes to them would not be seen: move them out")
 
+        usage.begin(build.log, build.contract_path.name.removesuffix(".locked.json"))
         build.save()
         begin_work(build.work, commit)
 
@@ -309,6 +318,7 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
+        codex = build.contract.get("models") == CODEX
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",
@@ -320,9 +330,11 @@ class SecondRound(JobStage):
                 for v in attempt.verdicts
                 if not (v.passed and v.by == Speaker.ASTROMECH.value)))
               for number, attempt in enumerate(record.attempts, start=1)),
-            "", f"Spent so far: ${record.dollars:.2f} at list price.",
-            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes, and up to "
-            f"${limits['more_dollars']:g} more. There is no Round 3.",
+            "", (f"Used so far: {record.tokens:,} tokens." if codex else
+                 f"Spent so far: ${record.dollars:.2f} at list price."),
+            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes"
+            + ("" if codex else f", and up to ${limits['more_dollars']:g} more")
+            + ". There is no Round 3.",
             "If you don't, it stays stopped and nothing is published. The request may need "
             "to be clearer."])
 
@@ -331,6 +343,7 @@ class SecondRound(JobStage):
         if build.record.round_two is None:
             build.record.round_two = len(build.record.attempts)
             build.record.round_two_from = build.record.dollars
+            build.record.round_two_from_tokens = build.record.tokens
             build.save()
 
 

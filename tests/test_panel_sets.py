@@ -469,7 +469,9 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
     _wait(board, "succeeded")
     board.choose(_page(board), 0)
     board.driver.new(second)
+    assert board.now()["boards"][1]["state"] == "succeeded"
     board.start(_page(board), {"account": "", "file": ""}, "")
+    assert board.now()["boards"][1]["state"] != "succeeded"  # not done for this job yet
     _wait(board, "succeeded")
     assert board.now()["run_id"] != waiting["run_id"] and board.about()["set"]["at"] == 1
     _wait(board, "waiting")
@@ -520,7 +522,6 @@ def test_the_page_shows_while_a_later_stage_waits_and_an_unneeded_stage_stays_da
     assert not waiting["link"]["your_turn"]  # the merge is still the run's to do
     assert [stage["idle"] for stage in waiting["stages"]] == [False, True, False]
     assert [stage["idle"] for stage in waiting["boards"][0]["stages"]] == [False, True, False]
-    assert waiting["stages"][1]["seconds"] is None  # a quick nothing isn't a usual time
 
 
 def open_panel_with_two(open_panel: Open, folder: Path) -> Board:

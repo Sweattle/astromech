@@ -26,14 +26,9 @@ def _shown(group: Sequence[Mapping[str, Any]], now: str | None,
            asking: str | None) -> Mapping[str, Any]:
     # Once the next round has begun, every light starts again with it.
     group_now = [one for one in group if one.get("light_says") == now] or group
-    stage = (next((one for one in group if one["id"] == asking), None)
-             or next((one for one in reversed(group_now) if _begun(one)), None)
-             or next((one for one in group_now if not one.get("idle")), group_now[0]))
-    if not stage.get("past") and not stage.get("gated"):
-        # A later try has often never been needed before.
-        past: list[float] = next((one["past"] for one in group if one.get("past")), [])
-        return {**stage, "past": past}
-    return stage
+    return (next((one for one in group if one["id"] == asking), None)
+            or next((one for one in reversed(group_now) if _begun(one)), None)
+            or next((one for one in group_now if not one.get("idle")), group_now[0]))
 
 
 def _begun(stage: Mapping[str, Any]) -> bool:

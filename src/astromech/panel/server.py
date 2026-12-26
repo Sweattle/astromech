@@ -59,7 +59,7 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image"):
+                                  "/picture", "/image", "/limits"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -76,6 +76,9 @@ class _Handler(LocalPageHandler):
                     self._say(400, "id must be a whole number")
                     return
                 self._answer(lambda: board.image(int(given)))
+            elif address.path == "/limits":
+                ai = asked.get("of", [""])[0]
+                self._answer(lambda: board.limits.of(ai))
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))

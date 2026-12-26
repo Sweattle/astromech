@@ -406,12 +406,21 @@ with `light_says` on it; neither is part of what makes two stages equal. `irreve
 
 ### `Parameter` (frozen dataclass)
 
-`Parameter(name: str, description: str, required: bool = False, default: str | None = None)`
+`Parameter(name: str, description: str, required: bool = False, default: str | None = None, choices: tuple[Choice, ...] = ())`
 
 One parameter a runbook declares (see [declared parameters](#declared-parameters)). Names, values
 and defaults are all text. `default=None` means there is no default; `""` is a
 default. A required parameter with a default may be left off. An empty name, or a
 description or default that is not text, raises `ValueError`.
+
+With `choices`, a new run is refused any other value. Each needs a value of its own, and a
+default must be one of them, or it raises `ValueError`.
+
+### `Choice` (frozen dataclass)
+
+`Choice(value: str, name: str = "", description: str = "")`
+
+One value a parameter can have. `value` is what a run gets; the panel shows the other two.
 
 ### `OperationState` (Enum)
 

@@ -22,11 +22,13 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
+from ..models import Choice
 from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
+from .limits import READERS
 from .lights import lights
-from .times import LOOK_BACK, past_times, read_times
+from .times import read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
 _COMMAND_SECONDS = 120  # plan and approve; a run has no limit
@@ -59,6 +61,8 @@ class Field:
     required: bool = False
     default: str | None = None
     value: str = ""  # what the box starts with
+    choices: tuple[Choice, ...] = ()
+    remember: bool = False  # start with what the newest run had
 
 
 @dataclass(frozen=True)
@@ -105,7 +109,6 @@ class Driver:
         self._log = self._log_for(run_id) if run_id else None
         self._process: subprocess.Popen[bytes] | None = None
         self._problem: str | None = None  # why the last run never started
-        self._past: tuple[str | None, dict[str, list[float]]] | None = None
 
     # -- the buttons ---------------------------------------------------- #
 
@@ -175,14 +178,33 @@ class Driver:
     # -- what the page shows -------------------------------------------- #
 
     def about(self) -> dict[str, Any]:
-        """What never changes while the panel is open."""
+        """What only changes when a run is started."""
         return {
             "runbook": self._runbook_id,
-            "fields": [asdict(field) for field in self._fields],
+            "fields": [asdict(self._as_last_time(field)) for field in self._fields],
             "lists_parameters": self._lists_parameters,
             "resource": self._resource,
             "user": self._user,
         }
+
+    def droids(self) -> dict[str, Any] | None:
+        """The choice of AI, if every one is an AI the panel has a droid for."""
+        field = next((field for field in self._fields if field.name == "models"), None)
+        if field is None or not field.choices or not {
+                choice.value for choice in field.choices} <= set(READERS):
+            return None
+        now = self._now()["parameters"] or {}
+        shown = self._as_last_time(field)
+        return {"choices": [asdict(choice) for choice in field.choices],
+                "value": now.get(field.name, shown.value)}
+
+    def _as_last_time(self, field: Field) -> Field:
+        if not field.remember:
+            return field
+        newest = self.newest_run()
+        value = newest["run"]["parameters"].get(field.name) if newest else None
+        known = value in [choice.value for choice in field.choices]
+        return replace(field, value=value) if value is not None and known else field
 
     def now(self) -> dict[str, Any]:
         """Where the run is, which buttons make sense, and how long it has taken."""
@@ -191,21 +213,18 @@ class Driver:
         begun = now["parameters"] is not None  # until then it has no records
         trail = self._read_trail(run_id) if begun else []
         times = read_times(trail, going=going)
-        past = self._past_times(run_id)
-        # Moments, not a count that changes on every look.
-        moment = {name: at.timestamp() * 1000 if at else None
-                  for name, at in (("since", times.since), ("stage_since", times.stage_since))}
+        # A moment, not a count that changes on every look.
+        since = times.since.timestamp() * 1000 if times.since else None
         done = [(one.record.stage.value, one.record.after_state or "") for one in trail
                 if one.record.stage and one.record.action == "stage-completed"]
         idle, sent_back = ({stage for stage, after in done if after.endswith(ending)}
                            for ending in (NOTHING_TO_DO, SENT_BACK))
         left, by_last = web_address(trail, self._stages[-1]["id"]) if trail else (None, False)
         your_turn = now["state"] == "succeeded" and by_last
-        return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, **moment,
+        return {**now, "left": left, "your_turn": your_turn, "worked": times.worked, "since": since,
                 "stages": lights([
-                    {**stage, "seconds": times.stages.get(stage["id"]),
-                     "idle": stage["id"] in idle, "sent_back": stage["id"] in sent_back,
-                     "past": past.get(stage["id"], [])} for stage in now["stages"]],
+                    {**stage, "idle": stage["id"] in idle, "sent_back": stage["id"] in sent_back}
+                    for stage in now["stages"]],
                     asking=None if now["state"] == "running" else now["stage"])}
 
     def newest_run(self) -> Mapping[str, Any] | None:
@@ -234,15 +253,27 @@ class Driver:
         return left_by_run("fingerprint", run_id, True,
                            lambda: self._read_trail(run_id) if run_id else [])
 
-    def _past_times(self, run_id: str | None) -> dict[str, list[float]]:
-        """How long the stages took in runs before this one. They don't change
-        while it goes, so they are worked out once."""
-        known = self._past
-        if known is None or known[0] != run_id:
-            others = [run for run in self._recent_runs(LOOK_BACK + 1) if run != run_id]
-            known = self._past = run_id, past_times(
-                [read_times(self._read_trail(run), going=False) for run in others[:LOOK_BACK]])
-        return known[1]
+    def usage(self) -> dict[str, Any] | None:
+        """What the run's agents have used, or the newest run's while there is none here.
+        A runbook that has agents says so in a file beside its log."""
+        run_id = self._run_id
+        last = run_id is None
+        if run_id is None:
+            run_id = next(iter(self._recent_runs(1)), None)
+        name = f"{run_id}.usage.json"
+        if self._log_folder is None or run_id is None or Path(name).name != name:
+            return None
+        try:
+            file = self._log_folder / name
+            said, written = json.loads(file.read_text(encoding="utf-8")), file.stat().st_mtime
+            agents = [{"name": str(agent), "tokens": int(tokens)}
+                      for agent, tokens in said["agents"].items()]
+            read, cached, limit = int(said["read"]), int(said["cached"]), said["limit"]
+            return {"agents": agents, "last": last, "written": written,
+                    "cached": round(100 * cached / read) if read else 0,
+                    "limit": None if limit is None else int(limit)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
 
     def _now(self) -> dict[str, Any]:
         with self._lock:

@@ -920,7 +920,10 @@ def _parse_parameters(args: argparse.Namespace, *, strict: bool) -> dict[str, st
         ):
             raise UsageError("--parameters-file must hold a JSON object of string values")
         parameters.update(raw)
-    for item in args.parameter or ():
+    given = list(args.parameter or ())
+    if args.models:
+        given.append(f"models={args.models}")
+    for item in given:
         key, sep, value = item.partition("=")
         if not sep or not key:
             raise UsageError(f"--parameter must look like key=value, got {item!r}")
@@ -967,7 +970,8 @@ def cmd_plan(
     if runbook.declares_parameters:
         payload["parameters"] = [
             {"name": d.name, "description": d.description,
-             "required": bool(d.required), "default": d.default}
+             "required": bool(d.required), "default": d.default,
+             **({"choices": [choice.value for choice in d.choices]} if d.choices else {})}
             for d in runbook.parameters
         ]
         out.line("Parameters:" if runbook.parameters else "Parameters: none")
@@ -976,6 +980,8 @@ def cmd_plan(
             if d.default is not None:
                 notes += f', default "{d.default}"'
             out.line(f"  {d.name} ({notes}): {d.description}")
+            for choice in d.choices:
+                out.line(f"    {choice.value}: {choice.description}")
     if run is not None and svc is not None:
         pin = _pin(svc, run, runbook)
         payload["runbook_version"] = pin.payload
@@ -1567,7 +1573,9 @@ def _open_book(
         if problem := unknown_parameters(book, [d.name for d in runbook.parameters]):
             raise SetError(f"{book.name}: {problem}") if in_set else UsageError(problem)
         fields = [Field(d.name, d.description, bool(d.required), d.default,
-                        book.parameters.get(d.name, d.default or "")) for d in runbook.parameters]
+                        book.parameters.get(d.name, d.default or ""), d.choices,
+                        remember=bool(d.choices) and d.name not in book.parameters)
+                  for d in runbook.parameters]
     else:
         fields = [Field(name, value=book.parameters.get(name, ""))
                   for name in {**book.parameters, **book.browse}]
@@ -2076,6 +2084,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    models = ("which AI does the work, such as ClaudeCode or Codex, for a runbook with a "
+              "parameter called models; the same as --parameter models=NAME")
     sub.add_parser("plan", parents=[common, of_set, filling],
                    help="list the stages; with --run-id, where that run is")
 
@@ -2086,6 +2096,7 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                           "[ASTROMECH_RESOURCE]")
     run.add_argument("--parameter", action="append", metavar="KEY=VALUE",
                      help="a run parameter; repeat for more")
+    run.add_argument("--models", metavar="NAME", help=models)
     run.add_argument("--parameters-file", help="JSON object of string parameters")
     run.add_argument("--started-by",
                      default=env("BUILD_REQUESTEDFOR") or env("USERNAME")
@@ -2158,6 +2169,7 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                          "[ASTROMECH_RESOURCE]")
     ui.add_argument("--parameter", action="append", metavar="KEY=VALUE",
                     help="fill in a box; repeat for more. Nothing starts by itself")
+    ui.add_argument("--models", metavar="NAME", help=models)
     ui.add_argument("--parameters-file", help="JSON object of string parameters to fill in")
     ui.add_argument("--log-folder", type=Path, metavar="FOLDER",
                     help="where the runbook writes a log of its own, named "

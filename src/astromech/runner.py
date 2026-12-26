@@ -500,6 +500,11 @@ def check_parameters(
             problems.append(f"missing required parameter(s): {', '.join(missing)}")
         if unknown:
             problems.append(f"unknown parameter(s): {', '.join(unknown)}")
+        problems += [
+            f"{d.name} must be {' or '.join(choice.value for choice in d.choices)}, "
+            f"not {saved[d.name]!r}" for d in runbook.parameters
+            if d.choices and d.name in saved
+            and saved[d.name] not in [choice.value for choice in d.choices]]
         if problems:
             raise ParameterError(f"run {run_id} was not started: {'; '.join(problems)}")
         return saved

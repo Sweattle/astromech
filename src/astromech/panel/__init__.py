@@ -1,6 +1,7 @@
 """The panel: run runbooks from the browser (`astromech ui`).
 
 - `driver.py`  starts, watches and approves a run, by running `astromech` itself
+- `limits.py`  asks Claude Code and Codex how much of your limits is used
 - `times.py`   works out how long it took, from the audit trail
 - `sets.py`, `groups.py`  only pass on `astromech.sets` and `astromech.groups`,
   which the command line uses too

@@ -59,6 +59,7 @@ class RunRecord:
     contract: str  # the contract's fingerprint
     retries_used: int = 0  # over the whole job, not for each question
     dollars: float = 0  # what the calls cost at list price, as far as they said
+    tokens: int = 0  # what Codex used instead, as it doesn't say what it costs
 
     def save(self, path: Path) -> None:
         write_whole(path, (json.dumps(asdict(self), indent=2) + "\n").encode("utf-8"))
@@ -73,6 +74,7 @@ class Record(RunRecord):
     # what had been spent.
     round_two: int | None = None
     round_two_from: float = 0
+    round_two_from_tokens: int = 0
 
     @property
     def enforced(self) -> Verdict | None:
@@ -107,7 +109,8 @@ class Record(RunRecord):
                 looked.add(verdict.by)
         return found
 
-    def stuck(self, strikes: int, dollars: float) -> str | None:
+    def stuck(self, strikes: int, dollars: float | None,
+              tokens: int | None = None) -> str | None:
         """Why this round can't go on, or None if it can."""
         if not self.attempts or not self.attempts[-1].rejection:
             return None
@@ -117,7 +120,10 @@ class Record(RunRecord):
                    else "each fix brings a new problem")
             return f"{len(struck)} strikes: {why}"
         spent = self.dollars - self.round_two_from
-        return f"it has spent ${spent:.2f} at list price" if spent >= dollars else None
+        if dollars is not None and spent >= dollars:
+            return f"it has spent ${spent:.2f} at list price"
+        used = self.tokens - self.round_two_from_tokens
+        return f"it has used {used:,} tokens" if tokens is not None and used >= tokens else None
 
     def still_wrong(self) -> list[Verdict]:
         """What must be put right: each judge's latest verdict, if it was a rejection."""
@@ -153,10 +159,12 @@ def load_release(path: Path) -> ReleaseRecord:
 
 def load_record(path: Path) -> Record:
     data = json.loads(path.read_bytes())
-    return Record(data["contract"], data["retries_used"], data.get("dollars", 0), [
+    return Record(data["contract"], data["retries_used"], data.get("dollars", 0),
+                  data.get("tokens", 0), [
         Attempt(attempt["tree"], [
             Verdict(v["by"], v["passed"], v["tree"], tuple(v["findings"]), tuple(v["notes"]),
                     v.get("again", False), tuple(v.get("met", ())))
             for v in attempt["verdicts"]], attempt.get("number", number))
         for number, attempt in enumerate(data["attempts"], start=1)],
-        data.get("round_two"), data.get("round_two_from", 0))
+        data.get("round_two"), data.get("round_two_from", 0),
+        data.get("round_two_from_tokens", 0))

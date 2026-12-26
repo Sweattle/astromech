@@ -468,6 +468,9 @@ def test_a_failed_call_is_counted(run: BuildRun) -> None:
     assert "You've hit your limit" in run.printed
     [line] = token_lines(run, "Coder")
     assert counted(200) in line
+    [file] = run.state.glob("*.usage.json")
+    shown = json.loads(file.read_text(encoding="utf-8"))
+    assert (shown["agents"], shown["cached"]) == ({"Code": 201 + 202 + 204}, 203)
 
 
 def test_a_call_asked_again_is_counted_both_times(run: BuildRun) -> None:

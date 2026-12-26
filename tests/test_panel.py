@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,16 +19,17 @@ import pytest
 import astromech
 from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
+from astromech.models import Choice
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.driver import Commands
-from astromech.panel.times import Times, past_times, read_times
-from astromech.runner import _LATE
+from astromech.panel.limits import Limits, from_claude, from_codex
+from astromech.panel.times import Times, read_times
 
 # Its stages leave files behind, because every run is a program of its own.
 RUNBOOK = '''
 import time
 from pathlib import Path
-from astromech.models import Parameter, Reversibility, Stage
+from astromech.models import Choice, Parameter, Reversibility, Stage
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import Runbook
 
@@ -51,6 +53,9 @@ runbook = Runbook("demo", STAGES, parameters=[
     Parameter("size", "How big.", default="small")])
 silent = Runbook("silent", STAGES)
 reads = Runbook("reads", [(Stage("change", gated=True), Read("changed"))])
+picks = Runbook("picks", [(Stage("look"), Step("looked"))], parameters=[
+    Parameter("models", "Which AI does the work", default="One", choices=(
+        Choice("One", "The first", "It is quick"), Choice("Two")))])
 free = Runbook("free", [(Stage("look"), Step("looked")), (Stage("change"), Step("changed"))])
 '''
 
@@ -377,7 +382,7 @@ def test_waiting_for_a_yes_is_not_counted_as_work() -> None:
         (3600, "approval-recorded", "b"), (3601, "run-started"),
         (3602, "stage-intent-recorded", "b"), (3603, "stage-completed", "b"),
         (3604, "run-succeeded")), going=False)
-    assert times == Times(worked=8, stages={"a": 4, "b": 2})
+    assert times == Times(worked=8)
 
 
 def test_a_stretch_that_was_cut_off_ends_at_its_last_record() -> None:
@@ -385,44 +390,102 @@ def test_a_stretch_that_was_cut_off_ends_at_its_last_record() -> None:
     assert read_times(_trail(*cut_off), going=False).worked == 3
     again = _trail(*cut_off, (900, "run-started"), (904, "stage-completed", "b"))
     times = read_times(again, going=True)
-    assert (times.worked, times.stages) == (3, {"a": 2, "b": 4})
-    assert times.since is not None and times.stage_since is not None
-    assert (times.stage_since - times.since).total_seconds() == 4
-
-
-def test_times_that_would_mislead_are_left_out() -> None:
-    rows = _trail(
-        (0, "run-started"), (9, "stage-still-running", "a"), (9, "run-paused", "a"),
-        (60, "run-started"), (61, "stage-completed", "a"), (62, "stage-completed", "b"))
-    late = {**rows[-1].payload, "after_state": _LATE}
-    rows[-1] = StoredAuditRecord(late, "", "")
-    rows.append(StoredAuditRecord({"unreadable": True}, "", ""))
-    assert read_times(rows, going=False).stages == {}
-
-
-def test_a_stage_is_compared_with_the_last_three_runs_that_finished_it() -> None:
-    newest_first = [Times(stages={"a": 1}), Times(), Times(stages={"a": 2, "b": 7}),
-                    Times(stages={"a": 3}), Times(stages={"a": 4})]
-    assert past_times(newest_first) == {"a": [3, 2, 1], "b": [7]}
+    assert times.worked == 3
+    assert times.since == datetime(2026, 1, 1, 0, 15, tzinfo=timezone.utc)
 
 
 def test_the_page_gets_times_from_real_runs(open_panel: Open, tmp_path: Path) -> None:
     driver = open_panel()
     ready = driver.now()
-    assert (ready["worked"], ready["since"], ready["stages"][0]["past"]) == (0, None, [])
+    assert (ready["worked"], ready["since"]) == (0, None)
     (tmp_path / "slow").touch()
     driver.start({"who": "me"}, "demo")
     until = time.monotonic() + 60
     while (going := driver.now())["since"] is None:
         assert time.monotonic() < until
         time.sleep(0.05)
-    assert going["state"] == "running" and going["stage_since"] >= going["since"]
+    assert going["state"] == "running"
     waiting = _wait(driver, "waiting")
     assert waiting["since"] is None and waiting["worked"] >= 2
-    assert waiting["stages"][0]["seconds"] >= 2 and waiting["stages"][1]["seconds"] is None
-    assert waiting["stages"][0]["past"] == []  # not compared with itself
-    driver.new(waiting["run_id"])
-    assert driver.now()["stages"][0]["past"] == [waiting["stages"][0]["seconds"]]
+
+
+# Tokens, and the Droid hold
+
+def test_the_page_gets_the_tokens_a_run_wrote_down(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel(f"--log-folder={tmp_path}", name="free")
+    assert driver.usage() is None
+    driver.start({}, "demo")
+    run_id = _wait(driver, "succeeded")["run_id"]
+    assert driver.usage() is None  # it has no agents
+    file = tmp_path / f"{run_id}.usage.json"
+    file.write_text(json.dumps({"agents": {"Plan": 30, "Code": 10}, "read": 200,
+                                "cached": 150, "limit": 3}), encoding="utf-8")
+    shown: dict[str, Any] = {
+        "agents": [{"name": "Plan", "tokens": 30}, {"name": "Code", "tokens": 10}],
+        "cached": 75, "limit": 3}
+    shown["written"] = file.stat().st_mtime
+    assert driver.usage() == {**shown, "last": False}
+    driver.new(run_id)
+    assert driver.usage() == {**shown, "last": True}
+    # Before a run, a set shows its last job up to where that ended.
+    board = Board.__new__(Board)
+    later = {**shown, "last": True, "written": shown["written"] + 1}
+    board._drivers = [driver, SimpleNamespace(usage=lambda: later)]  # type: ignore[list-item]
+    assert board._usage(0, running=False) == later
+    assert board._usage(0, running=True) == {**shown, "last": True}
+    for broken in ("{", "[]", '{"agents": 1}', '{"agents": {"Plan": "x"}}'):
+        file.write_text(broken, encoding="utf-8")
+        assert driver.usage() is None
+
+
+def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) -> None:
+    assert open_panel(name="picks").droids() is None  # plain buttons do
+    driver = _with_status(tmp_path, outcome="succeeded")
+    assert driver.droids() is None
+    driver._fields = (Field("models", value="Codex", choices=(
+        Choice("ClaudeCode", "AN-C2"), Choice("Codex", "C0-DX"))),)
+    droids = driver.droids()
+    assert droids is not None and droids["value"] == "Codex"
+    assert [choice["name"] for choice in droids["choices"]] == ["AN-C2", "C0-DX"]
+
+
+def test_claude_codes_limits_are_read_from_its_words() -> None:
+    said = ("Current session: 37% used · resets Dec 25, 4:20pm (America/Los_Angeles)\n"
+            "Current week (all models): 80% used · resets Jan 2, 12am (America/Los_Angeles)")
+    assert from_claude(said, datetime(2026, 12, 25, 13)) == [
+        {"name": "5 hours", "used": 37,
+         "resets": datetime(2026, 12, 25, 16, 20).timestamp() * 1000},
+        {"name": "Week", "used": 80, "resets": datetime(2027, 1, 2).timestamp() * 1000}]
+    assert from_claude("Current session: 0% used", datetime.now()) == [
+        {"name": "5 hours", "used": 0, "resets": None}]
+    assert from_claude("You have used some of it", datetime.now()) == []
+
+
+def test_codexs_limits_are_read_from_its_answer() -> None:
+    assert from_codex({
+        "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1000},
+        "secondary": {"usedPercent": 13, "windowDurationMins": 10080, "resetsAt": None},
+    }) == [{"name": "5 hours", "used": 12, "resets": 1_000_000},
+           {"name": "Week", "used": 13, "resets": None}]
+    assert from_codex({"primary": None}) == []
+
+
+def test_limits_are_asked_for_once_and_never_guessed() -> None:
+    asked: list[str] = []
+
+    def works() -> list[dict[str, Any]]:
+        asked.append("works")
+        return [{"name": "Week", "used": 5, "resets": None}]
+
+    def breaks() -> list[dict[str, Any]]:
+        asked.append("breaks")
+        raise KeyError("result")
+
+    limits = Limits({"ClaudeCode": works, "Codex": breaks})
+    for _ in range(2):
+        assert limits.of("ClaudeCode")["limits"][0]["used"] == 5
+        assert limits.of("Codex") == limits.of("Else") == {"limits": []}
+    assert asked == ["works", "breaks"]
 
 
 # The command
@@ -452,6 +515,24 @@ def test_a_runbook_that_lists_no_parameters_shows_the_ones_given(open_panel: Ope
     about = open_panel("--parameter=who=me", name="silent").about()
     assert not about["lists_parameters"]
     assert [(field["name"], field["value"]) for field in about["fields"]] == [("who", "me")]
+
+
+def test_a_choice_is_shown_as_it_is_and_starts_with_the_last_one_used(
+    open_panel: Open, tmp_path: Path,
+) -> None:
+    common = ("--resource=demo", f"--sqlite-path={tmp_path / 's.db'}")
+    driver = open_panel(*common, name="picks")
+    [models] = driver.about()["fields"]
+    assert models["value"] == "One"
+    assert models["choices"][0] == {
+        "value": "One", "name": "The first", "description": "It is quick"}
+    driver.start({"models": "Two"}, "demo")
+    _wait(driver, "succeeded")
+    assert driver.about()["fields"][0]["value"] == "Two"
+    assert open_panel(*common, name="picks").about()["fields"][0]["value"] == "Two"
+    # What was asked for comes first.
+    asked = open_panel(*common, "--models=One", name="picks")
+    assert asked.about()["fields"][0]["value"] == "One"
 
 
 def test_a_port_in_use_is_a_bad_request(server: PanelServer) -> None:

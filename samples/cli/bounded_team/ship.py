@@ -24,6 +24,7 @@ from pathlib import Path
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
+from . import usage
 from .azuredevops import AzureDevOps, read_address
 from .candidate import difference, make_commit, push, tree_of
 from .contract import write_whole
@@ -37,7 +38,7 @@ from .manager import (
 from .record import Record, ReleaseRecord, load_record, load_release
 from .runlog import Level, Speaker
 from .setupcheck import (
-    claude_problems, folder_problems, head_commit, on_server, path_parameter, repo_problems,
+    ai_problems, folder_problems, head_commit, on_server, path_parameter, repo_problems,
 )
 
 _MANAGER = Speaker.RELEASE_MANAGER
@@ -109,7 +110,7 @@ class Start(JobStage):
         release = Release(ctx)
         problems = [*folder_problems(release.work, release.state),
                     *repo_problems(release.work, release.repo),
-                    *claude_problems(self._claude)]
+                    *ai_problems(release.contract.get("models", ""), self._claude)]
         for name, path in (("contract", release.contract_path), ("build", release.build_path)):
             if path.is_relative_to(release.work):
                 problems.append(f"the {name} parameter is inside the work copy, where the "
@@ -126,6 +127,7 @@ class Start(JobStage):
         if problems:
             release.stop("; ".join(problems))
         release.begin()
+        usage.begin(release.log, release.build_path.name.removesuffix(".build.json"))
         release.save()
 
 

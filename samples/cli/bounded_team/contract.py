@@ -20,9 +20,9 @@ from typing import Any
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import AgentStopped, BadAnswer, Role, ask
+from .agent import CLAUDE_CODE, CODEX, AgentStopped, BadAnswer, Role, ask
 from .answers import list_in, tidy
-from .roles import PLANNER, RETRIES, terms
+from .roles import RETRIES, crew, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
     git_ignores, git_problems, head_commit, open_log, path_parameter, read_job, text_parameter,
@@ -54,6 +54,15 @@ _CONTROLS_CHECKS = {
     "makefile", "mypy.ini", "package.json", "pyproject.toml", "pytest.ini", "setup.cfg",
     "setup.py", "sitecustomize.py", "tox.ini",
 }
+
+# What the owner should know before saying yes to Codex.
+_CODEX_NOTES = (
+    "- They work by running commands in Codex's sandbox. Only the Coder can change files, "
+    "only in the work copy, and none of them can go online",
+    "- They are told not to run the project's code, but the sandbox doesn't stop them. "
+    "The log shows any command that does more than read",
+    "- Codex doesn't say which model answered, or what it cost",
+)
 
 # Characters that can make a Markdown viewer hide or strike out text.
 _MARKDOWN = re.compile(r"[\\`<\[&%~$^]")
@@ -100,6 +109,7 @@ class WriteContract:
     def act(self, ctx: StageContext) -> None:
         work = path_parameter(ctx.parameters, "work")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
+        planner = crew(models := ctx.parameters.get("models") or CLAUDE_CODE).planner
         log = open_log(ctx)
         job = read_job(ctx.parameters)
         # The setup check may have passed days ago, so look again.
@@ -107,7 +117,7 @@ class WriteContract:
         commit = head_commit(work)
 
         try:
-            plan = self._ask_planner(job, work, log)
+            plan = self._ask_planner(planner, job, work, log)
         except AgentStopped as error:
             _stop_if([str(error)], log)
             raise  # not reached: _stop_if always stops when given a problem
@@ -119,8 +129,8 @@ class WriteContract:
             _stop_if([f"the Planner needs an answer: {question}"
                       for question in plan["questions"]], log)
 
-        contract = {"job": job, "commit": commit, "planner": _describe(PLANNER),
-                    **plan, **terms(ctx.run_id, repo, branch)}
+        contract = {"job": job, "commit": commit, "planner": _describe(planner),
+                    **plan, **terms(ctx.run_id, repo, branch, models)}
         data = (json.dumps(contract, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         fingerprint = hashlib.sha256(data).hexdigest()
 
@@ -134,7 +144,8 @@ class WriteContract:
         ctx.record_output(StageOutput(
             digests=(fingerprint,), text=f"contract {fingerprint[:12]} for {commit[:7]}"))
 
-    def _ask_planner(self, job: str, work: Path, log: RunLog) -> dict[str, Any]:
+    def _ask_planner(self, planner: Role, job: str, work: Path,
+                     log: RunLog) -> dict[str, Any]:
         """Ask until the answer can be used, or there are no retries left."""
         prompt = _PROMPT.format(job=job)
         problem = ""
@@ -143,7 +154,7 @@ class WriteContract:
             note = (f"\nAn earlier answer could not be used: {problem}\n"
                     if problem else "")
             try:
-                return check_plan(ask(PLANNER, prompt + note, ANSWER_FORMAT,
+                return check_plan(ask(planner, prompt + note, ANSWER_FORMAT,
                                       folder=work, log=log, claude=self._claude), work)
             except BadAnswer as error:
                 problem = str(error)
@@ -222,6 +233,10 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
     def bullets(items: Sequence[str]) -> list[str]:
         return [f"- {literal(item)}" for item in items] or ["- None"]
 
+    def a_call(member: Mapping[str, Any]) -> str:
+        return f" and ${member['dollars']:g}"
+
+    codex = contract.get("models") == CODEX
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]
@@ -235,18 +250,23 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               *bullets(contract["suggestions"]),
               "", "## The team", "",
               *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
-                f"{member['minutes']:g} minutes and ${member['dollars']:g} a call. "
+                f"{member['minutes']:g} minutes{'' if codex else a_call(member)} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
+              *(_CODEX_NOTES if codex else []),
               "", "## Limits", "",
               "- A problem a reviewer finds goes straight back to the Coder. Each reviewer's "
               "first look is free. After that, every look that finds a problem is a strike",
               f"- Build stops to ask you at {contract['limits']['strikes']} strikes, or once "
-              f"it has spent ${contract['limits']['dollars']:g} at list price",
+              + (f"it has used {contract['limits']['tokens']:,} tokens" if codex else
+                 f"it has spent ${contract['limits']['dollars']:g} at list price"),
               f"- Unusable answers asked for again: {contract['limits']['retries']}",
-              f"- At the very most, without asking you: {contract['limits']['most_minutes'] / 60:.1f} hours "
-              f"and ${contract['limits']['most_dollars']:g} at list price",
-              "- If you then say yes to Round 2: the same again, up to "
-              f"${contract['limits']['more_dollars']:g} more. There is no Round 3",
+              "- At the very most, without asking you: "
+              f"{contract['limits']['most_minutes'] / 60:.1f} hours"
+              + ("" if codex else
+                 f" and ${contract['limits']['most_dollars']:g} at list price"),
+              "- If you then say yes to Round 2: the same again"
+              + ("" if codex else f", up to ${contract['limits']['more_dollars']:g} more")
+              + ". There is no Round 3",
               "", "## Pull request", "",
               f"- In {literal(contract['publish']['repo'])}, from branch "
               f"{contract['publish']['branch']} into {literal(contract['publish']['into'])}",

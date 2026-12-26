@@ -8,32 +8,72 @@ copy. Changing this file never changes a contract that already exists.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from .agent import Role
+from astromech.models import Choice, Parameter
+from astromech.operations import PreIssuanceFailure
+
+from .agent import CLAUDE_CODE, CODEX, Role
 from .runlog import Speaker
+
+
+@dataclass(frozen=True)
+class Crew:
+    """One AI's models for every role."""
+
+    planner: Role
+    coder: Role
+    enforcer: Role
+    code_reviewer: Role
+    release_manager: Role
+
+    @property
+    def team(self) -> tuple[Role, ...]:
+        """Who works once the contract is approved."""
+        return self.coder, self.enforcer, self.code_reviewer, self.release_manager
+
 
 _OPUS = "claude-opus-5-6"
 _SONNET = "claude-sonnet-5-6"
 _READ = ("Read", "Grep", "Glob")
+_ASTRA = "gpt-6.3-astra"
+_SOL = "gpt-6.2-sol"
+_LOOK = ("Commands",)  # Codex has no others: its sandbox holds it instead
 
-PLANNER = Role(Speaker.PLANNER, _OPUS, "high", _READ, minutes=15, dollars=3)
-# A different model from its reviewers, so they are less likely to share a blind spot.
-CODER = Role(Speaker.CODER, _SONNET, "medium", (*_READ, "Edit", "Write"),
-             minutes=30, dollars=5)
-ENFORCER = Role(Speaker.ENFORCER, _OPUS, "high", _READ, minutes=15, dollars=3)
-CODE_REVIEWER = Role(Speaker.CODE_REVIEWER, _OPUS, "high", _READ, minutes=15, dollars=3)
-RELEASE_MANAGER = Role(Speaker.RELEASE_MANAGER, _OPUS, "high", _READ,
-                       minutes=15, dollars=3)
-
-# Who works once the contract is approved.
-TEAM = (CODER, ENFORCER, CODE_REVIEWER, RELEASE_MANAGER)
+# The Coder has a different model from its reviewers, so they are less likely to share
+# a blind spot.
+CREWS = {
+    CLAUDE_CODE: Crew(
+        Role(Speaker.PLANNER, _OPUS, "high", _READ, minutes=15, dollars=3),
+        Role(Speaker.CODER, _SONNET, "medium", (*_READ, "Edit", "Write"),
+             minutes=30, dollars=5),
+        Role(Speaker.ENFORCER, _OPUS, "high", _READ, minutes=15, dollars=3),
+        Role(Speaker.CODE_REVIEWER, _OPUS, "high", _READ, minutes=15, dollars=3),
+        Role(Speaker.RELEASE_MANAGER, _OPUS, "high", _READ, minutes=15, dollars=3)),
+    CODEX: Crew(
+        Role(Speaker.PLANNER, _ASTRA, "high", _LOOK, 15, 0, CODEX),
+        Role(Speaker.CODER, _SOL, "medium", (*_LOOK, "Edit"), 30, 0, CODEX),
+        Role(Speaker.ENFORCER, _ASTRA, "high", _LOOK, 15, 0, CODEX),
+        Role(Speaker.CODE_REVIEWER, _ASTRA, "high", _LOOK, 15, 0, CODEX),
+        Role(Speaker.RELEASE_MANAGER, _ASTRA, "high", _LOOK, 15, 0, CODEX)),
+}
+# Plan asks for one of them, and writes it in the contract for the other runbooks.
+MODELS = Parameter(
+    "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
+        Choice(CLAUDE_CODE, "AN-C2",
+               "Claude Code. Sonnet 5.6 writes the code, and Opus 5.6 does the rest."),
+        Choice(CODEX, "C0-DX",
+               "Codex. GPT-6.2 Sol writes the code, and GPT-6.3 Astra does the rest."),
+    ))
 
 # A reviewer's first look is free. After that, every look that isn't clean is a strike,
 # for an old problem or a new one. All the judges share one count, so Build always ends.
 STRIKES = 3
 # It also asks once a round has spent this much, at list price. What has begun is finished.
 DOLLARS = 15
+# Codex counts tokens, not dollars. What it had read before in the same call is left out.
+TOKENS = 1_500_000
 # The second round needs the owner's yes. There isn't a third.
 ROUNDS = 2
 # The most goes at the code a round can take: one for each strike, and one for each free
@@ -46,20 +86,29 @@ TRIES = (_JUDGES + 1, _JUDGES)
 RETRIES = 2
 
 
-def terms(run_id: str, repo: str, branch: str) -> dict[str, Any]:
+def crew(models: str) -> Crew:
+    if models not in CREWS:
+        raise PreIssuanceFailure(
+            f"start a new run with --models {' or '.join(CREWS)}, not {models or 'nothing'}")
+    return CREWS[models]
+
+
+def terms(run_id: str, repo: str, branch: str, models: str = CLAUDE_CODE) -> dict[str, Any]:
     """The part of a contract the Planner has no say in: the team and its limits,
     and the project's repo and branch."""
-    minutes, dollars, more_dollars = _most_it_could_use()
+    team = crew(models)
+    minutes, dollars, more_dollars = _most_it_could_use(team)
+    cost = ({"tokens": TOKENS} if models == CODEX else
+            {"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars})
     return {
+        "models": models,
         "team": [
             {"role": role.speaker.value, "model": role.model, "effort": role.effort,
              "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
-            for role in TEAM
+            for role in team.team
         ],
-        "limits": {"strikes": STRIKES, "rounds": ROUNDS, "dollars": DOLLARS,
-                   "retries": RETRIES,
-                   "most_minutes": minutes, "most_dollars": dollars,
-                   "more_dollars": more_dollars},
+        "limits": {"strikes": STRIKES, "rounds": ROUNDS, "retries": RETRIES,
+                   "most_minutes": minutes, **cost},
         "publish": {"repo": repo, "branch": f"bounded-team/{run_id}", "into": branch},
     }
 
@@ -68,10 +117,10 @@ def approved_role(contract: Mapping[str, Any], speaker: Speaker) -> Role:
     """This team member, with the model and limits the owner approved."""
     member = next(m for m in contract["team"] if m["role"] == speaker.value)
     return Role(speaker, member["model"], member["effort"], tuple(member["tools"]),
-                member["minutes"], member["dollars"])
+                member["minutes"], member["dollars"], contract.get("models", CLAUDE_CODE))
 
 
-def _most_it_could_use() -> tuple[float, float, float]:
+def _most_it_could_use(crew: Crew) -> tuple[float, float, float]:
     """The longest (in minutes) and dearest (in dollars) the team could be without
     asking, and the dollars that a yes to Round 2 could add.
 
@@ -82,10 +131,12 @@ def _most_it_could_use() -> tuple[float, float, float]:
         # The last go may begin just before the dollars run out.
         return min(goes * one_go, DOLLARS + one_go)
 
-    builders = [role for role in TEAM if role.speaker is not Speaker.RELEASE_MANAGER]
+    builders = [crew.coder, crew.enforcer, crew.code_reviewer]
     one_go = sum(role.dollars for role in builders)
     minutes = (GOES[0] * sum(role.minutes for role in builders)
-               + RETRIES * max(role.minutes for role in TEAM) + 2 * RELEASE_MANAGER.minutes)
+               + RETRIES * max(role.minutes for role in crew.team)
+               + 2 * crew.release_manager.minutes)
     dollars = (dearest(GOES[0])
-               + RETRIES * max(role.dollars for role in TEAM) + 2 * RELEASE_MANAGER.dollars)
+               + RETRIES * max(role.dollars for role in crew.team)
+               + 2 * crew.release_manager.dollars)
     return minutes, dollars, dearest(GOES[1])

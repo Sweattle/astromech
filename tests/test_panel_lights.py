@@ -16,7 +16,7 @@ def _stages(**changes: dict[str, Any]) -> list[dict[str, Any]]:
             rows.append({"id": "gate", "gated": True, "light": "code-1", "light_says": says})
         rows += [{"id": f"{name}-{one}", "light": f"{name}-{one.strip('rb')}",
                   "light_says": says} for one in tries for name in ("code", "review")]
-    return [{"state": "not-started", "past": [], **row,
+    return [{"state": "not-started", **row,
              **changes.get(row["id"].replace("-", "_"), {})} for row in rows]
 
 
@@ -58,13 +58,6 @@ def test_the_question_is_on_the_first_light_and_the_rest_stay_as_they_were() -> 
 def test_every_light_starts_again_with_the_next_round() -> None:
     assert _shown(None, **ROUND_1, gate=DONE, code_r1=GOING) == [
         "start", "code-r1", "review-r1", "code-r2", "review-r2"]
-
-
-def test_a_later_try_uses_the_usual_time_of_the_first() -> None:
-    code = lights(_stages(code_1={**DONE, "past": [2.0]}, code_1b=GOING))[1]
-    assert (code["id"], code["past"]) == ("code-1b", [2.0])
-    # An approval isn't the same work, so it has no usual time.
-    assert lights(_stages(code_1={**DONE, "past": [2.0]}), "gate")[1]["past"] == []
 
 
 def test_a_light_does_not_make_it_another_stage() -> None:
