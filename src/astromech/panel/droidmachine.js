@@ -240,7 +240,7 @@ const DroidMachine = (() => {
         pen.textAlign = "center";
         pen.textBaseline = "middle";
         pen.font = '500 80px Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif';
-        pen.fillText(label, wide / 2, tall * 0.53, wide - 10);
+        pen.fillText(label, wide / 2, tall * 0.53, wide - 50);
       });
     }
 
@@ -386,7 +386,7 @@ const DroidMachine = (() => {
 
     function homePlate(at, seen, unit) {
       const plate = plateAt(at);
-      seen.near.forEach((button, i) => keycap(plate, button, -130, i * 121 - 78, 78, seen.shown));
+      seen.near.forEach((button, i) => keycap(plate, button, -126, i * 121 - 78, 78, seen.shown));
       medallion(plate, seen, unit);
     }
 
