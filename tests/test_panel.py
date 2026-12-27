@@ -22,7 +22,7 @@ from astromech.cli import EXIT_USAGE, main
 from astromech.models import Choice
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.driver import Commands
-from astromech.panel.limits import Limits, from_claude, from_codex
+from astromech.panel.limits import READERS, Limits, from_claude, from_codex, from_gemini
 from astromech.panel.times import Times, read_times
 
 pytestmark = pytest.mark.io
@@ -507,10 +507,46 @@ def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) 
     driver = _with_status(tmp_path, outcome="succeeded")
     assert driver.droids() is None
     driver._fields = (Field("models", value="Codex", choices=(
-        Choice("ClaudeCode", "AN-C2"), Choice("Codex", "C0-DX"))),)
+        Choice("ClaudeCode", "AN-C2"), Choice("Codex", "C0-DX"), Choice("Grok", "GR-0K"),
+        Choice("Gemini", "GM-N1"))),)
     droids = driver.droids()
     assert droids is not None and droids["value"] == "Codex"
-    assert [choice["name"] for choice in droids["choices"]] == ["AN-C2", "C0-DX"]
+    assert [choice["name"] for choice in droids["choices"]] == [
+        "AN-C2", "C0-DX", "GR-0K", "GM-N1"]
+    driver._fields = (Field("models", choices=(Choice("Codex"), Choice("Else"))),)
+    assert driver.droids() is None
+
+
+def test_every_ai_the_panel_knows_has_an_emblem_and_an_image() -> None:
+    panel = Path(astromech.__file__).parent / "panel"
+    page = (panel / "page.js").read_text(encoding="utf-8")
+    emblems = re.search(r"^const EMBLEMS = \{.*?^\};", page, re.M | re.S)
+    assert emblems is not None
+    assert set(re.findall(r"^  (\w+): \[", emblems[0], re.M)) == set(READERS)
+    for name in READERS:
+        assert (panel / "parts" / f"droid-{name}.webp").is_file()
+
+
+def test_groks_limits_are_not_known() -> None:
+    assert Limits().of("Grok") == {"limits": []}
+
+
+def test_geminis_limits_are_read_from_what_is_left() -> None:
+    weekly = {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.979,
+              "reset_time": "2027-01-02T20:29:32Z"}
+    others = {"name": "Claude and GPT models", "buckets": [
+        {"window": "weekly", "remaining_fraction": 0.5}]}
+
+    def limits(*buckets: dict[str, Any]) -> list[dict[str, Any]]:
+        return from_gemini({"groups": [{"name": "Gemini Models", "buckets": buckets}, others]})
+
+    week = {"name": "Week", "used": 2,
+            "resets": datetime(2027, 1, 2, 20, 29, 32, tzinfo=timezone.utc).timestamp() * 1000}
+    assert limits(weekly, {"window": "5h", "remaining_fraction": 1}) == [
+        {"name": "5 hours", "used": 0, "resets": None}, week]
+    assert limits(weekly, {"window": "5h"}) == [
+        {"name": "5 hours", "used": None, "resets": None}, week]
+    assert limits(weekly) == [week]
 
 
 def test_claude_codes_limits_are_read_from_its_words() -> None:

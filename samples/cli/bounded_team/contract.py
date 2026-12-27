@@ -20,7 +20,7 @@ from typing import Any
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import CLAUDE_CODE, CODEX, AgentStopped, BadAnswer, Role, ask
+from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, AgentStopped, BadAnswer, Role, ask
 from .answers import list_in, tidy
 from .roles import RETRIES, crew, terms
 from .runlog import Level, RunLog, Speaker
@@ -55,14 +55,33 @@ _CONTROLS_CHECKS = {
     "setup.py", "sitecustomize.py", "tox.ini",
 }
 
-# What the owner should know before saying yes to Codex.
-_CODEX_NOTES = (
-    "- They work by running commands in Codex's sandbox. Only the Coder can change files, "
-    "only in the work copy, and none of them can go online",
-    "- They are told not to run the project's code, but the sandbox doesn't stop them. "
-    "The log shows any command that does more than read",
-    "- Codex doesn't say which model answered, or what it cost",
-)
+# What the owner should know before saying yes to that AI.
+_NOTES = {
+    CODEX: (
+        "- They work by running commands in Codex's sandbox. Only the Coder can change files, "
+        "only in the work copy, and none of them can go online",
+        "- They are told not to run the project's code, but the sandbox doesn't stop them. "
+        "The log shows any command that does more than read",
+        "- Codex doesn't say which model answered, or what it cost",
+    ),
+    GROK: (
+        "- They have only the tools listed, so they can't run commands or go online. Only the "
+        "Coder can change files, and Grok is told to refuse any outside the work copy",
+        "- It is Grok itself that holds them to this. On Windows there is no operating-system "
+        "sandbox behind it",
+        "- All of them can read files outside the work copy: any that you can read yourself",
+        "- Grok doesn't say what it cost",
+    ),
+    GEMINI: (
+        "- They have only the tools listed, so they can't run commands, go online or search "
+        "the code: they get a list of its files and open those they need",
+        "- Only the Coder can change files, and Gemini's tool, agy, is told to refuse any "
+        "outside the work copy. Build stops if agy reports such a change all the same",
+        "- It is agy itself that holds them to this. There is no operating-system sandbox "
+        "behind it",
+        "- agy only repeats which model was asked for, and doesn't say what it cost",
+    ),
+}
 
 # Characters that can make a Markdown viewer hide or strike out text.
 _MARKDOWN = re.compile(r"[\\`<\[&%~$^]")
@@ -239,7 +258,7 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
     def a_call(member: Mapping[str, Any]) -> str:
         return f" and ${member['dollars']:g}"
 
-    codex = contract.get("models") == CODEX
+    in_tokens = "tokens" in contract["limits"]
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]
@@ -253,22 +272,22 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               *bullets(contract["suggestions"]),
               "", "## The team", "",
               *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
-                f"{member['minutes']:g} minutes{'' if codex else a_call(member)} a call. "
+                f"{member['minutes']:g} minutes{'' if in_tokens else a_call(member)} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
-              *(_CODEX_NOTES if codex else []),
+              *_NOTES.get(contract.get("models", CLAUDE_CODE), ()),
               "", "## Limits", "",
               "- A problem a reviewer finds goes straight back to the Coder. Each reviewer's "
               "first look is free. After that, every look that finds a problem is a strike",
               f"- Build stops to ask you at {contract['limits']['strikes']} strikes, or once "
-              + (f"it has used {contract['limits']['tokens']:,} tokens" if codex else
+              + (f"it has used {contract['limits']['tokens']:,} tokens" if in_tokens else
                  f"it has spent ${contract['limits']['dollars']:g} at list price"),
               f"- Unusable answers asked for again: {contract['limits']['retries']}",
               "- At the very most, without asking you: "
               f"{contract['limits']['most_minutes'] / 60:.1f} hours"
-              + ("" if codex else
+              + ("" if in_tokens else
                  f" and ${contract['limits']['most_dollars']:g} at list price"),
               "- If you then say yes to Round 2: the same again"
-              + ("" if codex else f", up to ${contract['limits']['more_dollars']:g} more")
+              + ("" if in_tokens else f", up to ${contract['limits']['more_dollars']:g} more")
               + ". There is no Round 3",
               "", "## Pull request", "",
               f"- In {literal(contract['publish']['repo'])}, from branch "

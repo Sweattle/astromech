@@ -424,6 +424,8 @@ const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" 
 const EMBLEMS = {  // what it is called on its light, the picture's size, and the picture
   ClaudeCode: ["Claude", "0 0 22 14", "M4 0h14v2h1v4h3v2h-3v3h-1v3h-2v-3h-1v3h-2v-3H9v3H7v-3H6v3H4v-3H3V8H0V6h3V2h1zM6 3v3h2V3zm8 0v3h2V3z"],
   Codex: ["Codex", "0 0 26 16", "M3 .4l9.6 7L3 14.4V10.300l4-2.900-4-2.900zM13 12h10v3H13z"],
+  Grok: ["Grok", "0 0 22 14", "M6 0h10l6 10v4H0v-4zM8 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM14 5v3h3V5z"],
+  Gemini: ["Gemini", "-4 0 28 20", "M10 0c1 6 4 9 10 10-6 1-9 4-10 10C9 14 6 11 0 10 6 9 9 6 10 0z"],
 };
 const LIMITS_EVERY_MS = 300000;
 let droid = null;      // the picked AI

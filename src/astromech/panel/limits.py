@@ -1,8 +1,8 @@
-"""How much of your Claude Code and Codex limits is used, from the tools themselves.
+"""How much of your limits with each AI is used, from the tools themselves.
 
-Neither question uses any tokens, and neither reads how you signed in. Codex answers
+No question uses any tokens, and none reads how you signed in. Codex and Gemini answer
 in JSON. Claude Code answers in words, so if those words change there is no answer:
-the panel says so and never guesses.
+the panel says so and never guesses. Grok isn't asked yet, so it has no answer either.
 """
 
 from __future__ import annotations
@@ -191,6 +191,45 @@ def _moment(said: str, now: datetime) -> float | None:
     return None
 
 
+def _read_grok() -> list[Limit]:
+    """Nothing yet: `grok usage --json` gives a plan's limit, but nobody has tried it here."""
+    return []
+
+
+def find_gemini() -> tuple[str, ...] | None:
+    """The agy command, or None. Its Windows installer doesn't always put it on the path."""
+    found = (shutil.which("agy") or shutil.which(
+        "agy", path=str(Path(os.environ.get("LOCALAPPDATA", ""), "agy", "bin"))))
+    return (found,) if found else None
+
+
+def _read_gemini() -> list[Limit]:
+    agy = find_gemini()
+    return ask_gemini(agy) if agy else []
+
+
+def ask_gemini(agy: Sequence[str]) -> list[Limit]:
+    done = subprocess.run(
+        [*agy, "usage", "--json"], env=_environment("AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE"),
+        cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
+    return from_gemini(json.loads(done.stdout)["command"]["data"])
+
+
+def from_gemini(said: Mapping[str, Any]) -> list[Limit]:
+    """agy says how much is left. Claude's models have limits of their own there."""
+    [group] = [group for group in said["groups"] if group["name"] == "Gemini Models"]
+    buckets = {bucket["window"]: bucket for bucket in group["buckets"]}
+    limits = []
+    for window, name in (("5h", "5 hours"), ("weekly", "Week")):
+        if bucket := buckets.get(window):
+            left, resets = bucket.get("remaining_fraction"), bucket.get("reset_time")
+            limits.append(_unread(name) if left is None else {
+                "name": name, "used": round((1 - left) * 100),
+                "resets": datetime.fromisoformat(resets).timestamp() * 1000 if resets else None})
+    return limits
+
+
 def _environment(*without: str) -> dict[str, str]:
     """Without settings that change who is signed in, as the desktop apps set."""
     return {name: value for name, value in os.environ.items()
@@ -205,4 +244,5 @@ def _no_window() -> dict[str, Any]:
 
 # The AIs the panel has a droid for, by the value a runbook's `models` parameter has.
 READERS: dict[str, Callable[[], list[Limit]]] = {
-    "ClaudeCode": _read_claude, "Codex": _read_codex}
+    "ClaudeCode": _read_claude, "Codex": _read_codex, "Grok": _read_grok,
+    "Gemini": _read_gemini}

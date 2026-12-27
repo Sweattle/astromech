@@ -1,7 +1,8 @@
 """Asks one AI agent for one answer, in a fixed format.
 
 Every call is a fresh process that remembers nothing from any other. It is Claude
-Code or, for a role that says so, Codex: see codex.py for what that does differently.
+Code or, for a role that says so, Codex, Grok or Gemini: see codex.py, grok.py and
+gemini.py for what those do differently.
 What the agent does goes into the live log as it happens.
 
 Two things can go wrong, and they are kept apart:
@@ -15,10 +16,13 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from io import TextIOWrapper
 from pathlib import Path
@@ -43,7 +47,9 @@ _COUNTS = (
 # The AIs that can do the work, as a runbook's `models` parameter and the contract say it.
 CLAUDE_CODE = "ClaudeCode"
 CODEX = "Codex"
-_NAMES = {CLAUDE_CODE: "Claude Code", CODEX: "Codex"}
+GROK = "Grok"
+GEMINI = "Gemini"
+_NAMES = {CLAUDE_CODE: "Claude Code", CODEX: "Codex", GROK: "Grok", GEMINI: "Gemini"}
 
 
 class BadAnswer(Exception):
@@ -63,7 +69,7 @@ class Role:
     effort: str
     tools: tuple[str, ...]  # the only tools it is given
     minutes: float  # how long one call may take
-    dollars: float  # the most one call may spend, at list price. Codex has no such limit
+    dollars: float  # the most one call may spend, at list price. 0 if the AI only counts tokens
     models: str = CLAUDE_CODE
     progress: bool = True
 
@@ -87,12 +93,16 @@ def ask(
 
     However the call ends, the log gets the tokens it used and, in Build, which
     attempt it was. `spent` is told what it cost, if Claude Code says, and `used` how
-    many tokens Codex used, without what it had read before.
+    many tokens any other AI used, without what it had read before.
     """
     if role.progress:
         prompt = f"{prompt}\n\n{EXPLAIN if 'Edit' in role.tools else KEEP_POSTED}"
     if role.models == CODEX:
         return _ask_codex(role, prompt, answer_format, folder, log, attempt, used)
+    if role.models in (GROK, GEMINI):
+        return _ask_counted(role, prompt, answer_format, folder, log, attempt, used)
+    if role.models != CLAUDE_CODE:
+        raise AgentStopped(f"there is no AI called {role.models}")
     command = [
         *claude, "-p",
         "--model", role.model, "--effort", role.effort,
@@ -160,6 +170,24 @@ def _ask_codex(
     if answer is None:
         raise BadAnswer(problem)
     return answer
+
+
+def _ask_counted(
+    role: Role, prompt: str, answer_format: Mapping[str, Any], folder: Path, log: RunLog,
+    attempt: int | None, used: Callable[[int], None],
+) -> dict[str, Any]:
+    from . import gemini, grok  # they use this module
+
+    ask_it = gemini.ask if role.models == GEMINI else grok.ask
+    results: list[dict[str, Any]] = []
+    try:
+        return ask_it(role, prompt, answer_format, folder=folder, log=log, results=results)
+    finally:  # a call that failed has used tokens too
+        result = results[-1] if results else {}
+        _log_tokens(log, role, attempt, result)
+        usage = result.get("usage")
+        if isinstance(usage, dict) and (new := _count(usage, _NEW)):
+            used(new)
 
 
 # What counts as new: everything but what came from the cache.
@@ -242,13 +270,14 @@ def run_agent(
             process = subprocess.Popen(
                 command, cwd=folder, env=environment,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-                text=True, encoding="utf-8", errors="replace")
+                text=True, encoding="utf-8", errors="replace",
+                start_new_session=True)  # so `_end` can find all of it. Ignored on Windows
         except OSError as error:
             raise AgentStopped(f"could not start the {name}: {error}") from error
 
         def stop() -> None:
             out_of_time.set()
-            process.kill()
+            _end(process)
 
         timer = threading.Timer(role.minutes * 60, stop)
         timer.start()
@@ -262,12 +291,14 @@ def run_agent(
             except OSError:
                 pass  # it has already ended; the reason is worked out below
             for line in process.stdout:
+                if out_of_time.is_set():
+                    break  # too late to count
                 add(line)
             process.wait()
         finally:
             timer.cancel()
             if process.poll() is None:
-                process.kill()
+                _end(process)
                 process.wait()
 
         if out_of_time.is_set():
@@ -275,6 +306,19 @@ def run_agent(
         errors.seek(0)
         said = errors.read().decode("utf-8", "replace").strip().splitlines()
     return said[-1] if said else ""
+
+
+def _end(process: subprocess.Popen[str]) -> None:
+    """End the agent and everything it started. Ending only the first process can leave
+    the others working, and changing files. (Astromech's own ProcessTree can't be given a
+    prompt.)"""
+    with suppress(OSError):
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    process.kill()  # in case that didn't work
 
 
 def _read(line: str) -> dict[str, Any]:
@@ -295,6 +339,11 @@ def _check_model(event: Mapping[str, Any], role: Role) -> bool:
     if model not in (role.model, _NOT_A_MODEL):
         raise AgentStopped(f"asked for {role.model} but {model} answered")
     return bool(model == role.model)
+
+
+def as_typed(command: Sequence[str]) -> str:
+    """The program, as a person would type it."""
+    return f'"{command[0]}"' if " " in command[0] else command[0]
 
 
 def clean_environment() -> dict[str, str]:

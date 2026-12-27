@@ -28,7 +28,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.panel.limits import codex_models
 from astromech.panel.limits import find_codex as find
 
-from .agent import AgentStopped, BadAnswer, Role, clean_environment, run_agent
+from .agent import AgentStopped, BadAnswer, Role, as_typed, clean_environment, run_agent
 from .agentlog import checking
 from .candidate import difference, tree_id
 from .runlog import Level, RunLog, Speaker
@@ -67,9 +67,8 @@ def problems() -> list[str]:
     codex = find()
     if codex is None:
         return ["Codex isn't installed: install it and sign in, or pick another AI"]
-    typed = f'"{codex[0]}"' if " " in codex[0] else codex[0]
     if not _worked([*codex, "login", "status"]):
-        return [f"Codex is signed out: run `{typed} login`"]
+        return [f"Codex is signed out: run `{as_typed(codex)} login`"]
     if os.name == "nt" and not _worked(
             [*codex, "sandbox", *_sandbox(), "-c", "sandbox_mode=read-only", "--",
              "git", "--version"]):

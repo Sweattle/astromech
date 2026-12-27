@@ -266,6 +266,8 @@ from astromech.models import Choice, Parameter
 Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
     Choice("ClaudeCode", "AN-C2", "Claude Code"),
     Choice("Codex", "C0-DX", "Codex"),
+    Choice("Grok", "GR-0K", "Grok"),
+    Choice("Gemini", "GM-N1", "Gemini"),
 ))
 ```
 
@@ -701,17 +703,18 @@ round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
-**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
-is Codex. Pick before you choose **Run**. The bars are your own limits with that
-AI, for the last 5 hours and for the week, and each light is 5%. If the AI's tool gives
-only one of them, there is one bar: not every account has both. The panel asks the
-tool every few minutes, which uses no tokens. A limit the panel can't read says
-"Not available", and so do both if the tool gives neither.
+**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
+Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). Pick before you
+choose **Run**. The bars are your own limits with that AI, for the last 5 hours and for
+the week, and each light is 5%. If the AI's tool gives only one of them, there is one
+bar: not every account has both. The
+panel asks the tool every few minutes, which uses no tokens. A limit the panel can't read
+says "Not available", and so do both if the tool gives neither. It doesn't ask Grok yet.
 
 A runbook of your own gets these too:
 
 - **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
-  are `ClaudeCode`, `Codex` or both.
+  are any of `ClaudeCode`, `Codex`, `Grok` and `Gemini`.
 - **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
   `{"agents": {"Plan": 12033}, "read": 68263, "cached": 56624, "limit": 3}`.
   `agents` has each one's new tokens, `cached` is how many of the `read` tokens came
@@ -899,6 +902,50 @@ you want to change:
   misspelled one stops the run when that role starts work.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
+
+- **Grok's and Gemini's** models can't be set yet.
+
+#### Grok
+
+The bounded team can work with Grok, xAI's command line tool. Install it, sign in with
+`grok login`, and pick **GR-0K** in the panel or pass `--models Grok` to Plan. An API key in
+`XAI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that Grok is installed and signed in, and that you
+  have the models the team uses. Grok 4.6 codes, and Grok 4.7 does the rest.
+- **What holds the agents** is Grok itself. Each one gets a short list of tools, with no
+  commands and no web, and only the Coder can change files, in the work copy. On Windows
+  there is no operating-system sandbox behind that. All of them can read any file you can,
+  so don't use Grok where that matters.
+- **Your own setup is left out:** rules, plugins and servers from Claude Code and Cursor.
+  Rules and hooks you keep in Grok's own folder, `~/.grok`, still count, and an MCP server
+  you set up there stops the run until you turn it off.
+- **The limit is in tokens,** as with Codex, because Grok doesn't say what it cost.
+
+#### Gemini
+
+The bounded team can work with Gemini, through `agy`, Google's Antigravity command line tool.
+Install it, sign in with `agy login`, and pick **GM-N1** in the panel or pass
+`--models Gemini` to Plan. An API key in `GEMINI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that `agy` is installed and signed in, and that you
+  have the models the team uses. Gemini Hydrogen codes, and Gemini Helium does the rest.
+  Google's free plan has both.
+- **What holds the agents** is `agy` itself. Each one gets a short list of tools, with no
+  commands and no web. Only the Coder can change files, and only in the work copy, but not
+  in `.git` or `.agents` there. There is no operating-system sandbox behind that. If `agy`
+  reports a change anywhere else all the same, the run stops and names the file.
+- **They can't search the code.** `agy` no longer has a tool for that, so each agent gets a
+  list of the project's files, up to 3,000, and opens those it needs. That suits a small
+  project better than a big one.
+- **Asking for a file outside the work copy** ends that call. The agent is asked again, and
+  that counts as one of the run's unusable answers.
+- **Your own setup is left out:** rules, hooks, skills, servers and settings in `~/.gemini`.
+  This uses an option that `agy` has but doesn't document for this, so an update could
+  change it. `agy` does load hooks from the project's own `.agents` folder, and those can
+  run commands, so check them first.
+- **The limit is in tokens,** as with Codex, because `agy` doesn't say what it cost. A small
+  plan can run out of its own allowance first: watch the bars in the panel.
 
 ### Variable groups
 

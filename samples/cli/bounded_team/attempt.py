@@ -26,7 +26,7 @@ from typing import Any
 from astromech.runner import StageContext, StageOutput
 
 from . import usage
-from .agent import CODEX, BadAnswer
+from .agent import BadAnswer
 from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     begin_work, difference, ignored_files, put_back, tree_id, tree_of,
@@ -322,7 +322,7 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
-        codex = build.contract.get("models") == CODEX
+        in_tokens = "tokens" in limits
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",
@@ -334,10 +334,10 @@ class SecondRound(JobStage):
                 for v in attempt.verdicts
                 if not (v.passed and v.by == Speaker.ASTROMECH.value)))
               for number, attempt in enumerate(record.attempts, start=1)),
-            "", (f"Used so far: {record.tokens:,} tokens." if codex else
+            "", (f"Used so far: {record.tokens:,} tokens." if in_tokens else
                  f"Spent so far: ${record.dollars:.2f} at list price."),
             "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes"
-            + ("" if codex else f", and up to ${limits['more_dollars']:g} more")
+            + ("" if in_tokens else f", and up to ${limits['more_dollars']:g} more")
             + ". There is no Round 3.",
             "If you don't, it stays stopped and nothing is published. The request may need "
             "to be clearer."])

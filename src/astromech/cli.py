@@ -2129,8 +2129,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    models = ("which AI does the work, such as ClaudeCode or Codex, for a runbook with a "
-              "parameter called models; the same as --parameter models=NAME")
+    models = ("which AI does the work, such as ClaudeCode, Codex, Grok or Gemini, for a "
+              "runbook with a parameter called models; the same as --parameter models=NAME")
     sub.add_parser("plan", parents=[common, of_set, filling],
                    help="list the stages; with --run-id, where that run is")
 

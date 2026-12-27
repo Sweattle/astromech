@@ -15,7 +15,7 @@ from typing import Any
 from astromech.models import Choice, Parameter
 from astromech.operations import PreIssuanceFailure
 
-from .agent import CLAUDE_CODE, CODEX, Role
+from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role
 from .runlog import Speaker
 
 
@@ -42,6 +42,11 @@ _READ = ("Read", "Grep", "Glob")
 _SOL = "gpt-6.2-sol"
 _OLDER_SOL = "gpt-6.1-sol"
 _LOOK = ("Commands",)  # Codex has no others: its sandbox holds it instead
+_GROK = "grok-4.7"
+_OLDER_GROK = "grok-4.6"
+# Every plan has these two. Their names end with the effort.
+_HELIUM = "gemini-helium-high"
+_HYDROGEN = "gemini-4-hydrogen-medium"
 
 # The Coder has a different model from its reviewers, so they are less likely to share
 # a blind spot.
@@ -61,6 +66,20 @@ CREWS = {
         Role(Speaker.CODE_REVIEWER, _SOL, "high", _LOOK, 15, 0, CODEX),
         Role(Speaker.RELEASE_MANAGER, _SOL, "high", _LOOK, 15, 0, CODEX),
         Role(Speaker.IMPLEMENTATION_LENS, _SOL, "high", _LOOK, 15, 0, CODEX)),
+    GROK: Crew(
+        Role(Speaker.PLANNER, _GROK, "high", _READ, 15, 0, GROK),
+        Role(Speaker.CODER, _OLDER_GROK, "medium", (*_READ, "Edit", "Write"), 30, 0, GROK),
+        Role(Speaker.ENFORCER, _GROK, "high", _READ, 15, 0, GROK),
+        Role(Speaker.CODE_REVIEWER, _GROK, "high", _READ, 15, 0, GROK),
+        Role(Speaker.RELEASE_MANAGER, _GROK, "high", _READ, 15, 0, GROK),
+        Role(Speaker.IMPLEMENTATION_LENS, _GROK, "high", _READ, 15, 0, GROK)),
+    GEMINI: Crew(
+        Role(Speaker.PLANNER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
+        Role(Speaker.CODER, _HYDROGEN, "medium", ("Read", "Edit", "Write"), 30, 0, GEMINI),
+        Role(Speaker.ENFORCER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
+        Role(Speaker.CODE_REVIEWER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
+        Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
+        Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
 }
 # Plan asks for one of them, and writes it in the contract for the other runbooks.
 MODELS = Parameter(
@@ -69,10 +88,13 @@ MODELS = Parameter(
                "Claude Code. Sonnet 5.6 codes, Opus 5.6 does the rest, unless you set them."),
         Choice(CODEX, "C0-DX",
                "Codex. GPT-6.1 Sol codes, GPT-6.2 Sol does the rest, unless you set them."),
+        Choice(GROK, "GR-0K", "Grok. Grok 4.6 codes, Grok 4.7 does the rest."),
+        Choice(GEMINI, "GM-N1", "Gemini. Gemini Hydrogen codes, Gemini Helium does the rest."),
     ))
 
 # Each role's model can be set, for each AI on its own, so that changing AI never hands
-# one a model that only the other has. The name's end, who it is, and its place in a Crew.
+# one a model that only the other has. Grok's and Gemini's can't be set yet.
+# The name's end, who it is, and its place in a Crew.
 _CAN_SET = (
     ("planner", "the Planner", "planner"),
     ("coder", "the Coder", "coder"),
@@ -83,9 +105,10 @@ _CAN_SET = (
 )
 _PREFIX = {CLAUDE_CODE: "claude", CODEX: "codex"}
 ROLE_MODELS = tuple(
-    Parameter(f"{_PREFIX[models]}-{ending}",
-              f"The model for {who}, with {models}. Left empty: {getattr(usual, place).model}")
-    for models, usual in CREWS.items() for ending, who, place in _CAN_SET)
+    Parameter(f"{prefix}-{ending}",
+              f"The model for {who}, with {models}. Left empty: "
+              f"{getattr(CREWS[models], place).model}")
+    for models, prefix in _PREFIX.items() for ending, who, place in _CAN_SET)
 # It goes on a command line, which on Windows can pass through a .cmd file.
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")
 
@@ -94,7 +117,7 @@ _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")
 STRIKES = 3
 # It also asks once a round has spent this much, at list price. What has begun is finished.
 DOLLARS = 15
-# Codex counts tokens, not dollars. What it had read before in the same call is left out.
+# The other AIs count tokens, not dollars. What it had read before in the same call is left out.
 TOKENS = 1_500_000
 # The second round needs the owner's yes. There isn't a third.
 ROUNDS = 2
@@ -114,6 +137,8 @@ def crew(models: str, parameters: Mapping[str, str] | None = None) -> Crew:
         raise PreIssuanceFailure(
             f"start a new run with --models {' or '.join(CREWS)}, not {models or 'nothing'}")
     team = CREWS[models]
+    if models not in _PREFIX:
+        return team
     for ending, _, place in _CAN_SET:
         name = f"{_PREFIX[models]}-{ending}"
         if model := (parameters or {}).get(name, "").strip():
@@ -132,8 +157,9 @@ def terms(run_id: str, repo: str, branch: str, models: str = CLAUDE_CODE,
     and the project's repo and branch."""
     team = crew(models, parameters)
     minutes, dollars, more_dollars = _most_it_could_use(team)
-    cost = ({"tokens": TOKENS} if models == CODEX else
-            {"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars})
+    # A crew that can't be held to dollars has none.
+    cost = ({"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars}
+            if dollars else {"tokens": TOKENS})
     return {
         "models": models,
         "team": [

@@ -18,10 +18,10 @@ from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from . import codex
-from .agent import CLAUDE_CODE, CODEX, clean_environment
+from . import codex, gemini, grok
+from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, clean_environment
 from .candidate import set_aside
-from .roles import crew
+from .roles import CREWS, crew
 from .runlog import Level, RunLog, Speaker
 
 # The parameters that all three runbooks have.
@@ -110,8 +110,17 @@ class CheckSetup:
 
 
 def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
-    """What stops the AI that does the work, whichever that is."""
-    return codex.problems() if models == CODEX else claude_problems(claude)
+    """What stops the AI that does the work, whichever that is. If none is named, it is
+    Claude Code."""
+    if models == CODEX:
+        return codex.problems()
+    if models == GROK:
+        return grok.problems()
+    if models == GEMINI:
+        return gemini.problems()
+    if models in ("", CLAUDE_CODE):
+        return claude_problems(claude)
+    return [f"there is no AI called {models}: pick {' or '.join(CREWS)}"]
 
 
 def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
@@ -124,7 +133,11 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
     using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
     if parameters.get("lens-temper", "").strip():
         using.append(("Lens Temper", team.lens_reviewer.model))
-    if models == CODEX and (unknown := codex.unknown_models([model for _, model in using])):
+    wanted = [model for _, model in using]
+    unknown = (codex.unknown_models(wanted) if models == CODEX else
+               grok.unknown_models(wanted) if models == GROK else
+               gemini.unknown_models(wanted) if models == GEMINI else [])
+    if unknown:
         return unknown
     log.write(Speaker.ASTROMECH,
               "Models: " + ", ".join(f"{who} {model}" for who, model in using))

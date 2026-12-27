@@ -9,9 +9,10 @@
 It gets the latest code, has the Planner write the contract, then stops for you to
 read it: <run id>.contract.md in the state folder. The repo and the branch go in
 the contract, so Build and Release never ask for them. In a runbook set, keep them in a
-variable group. `--models Codex` has Codex do the work instead of Claude Code. Each role's
-model can be set too, such as `--parameter codex-coder=<model>`. All of that goes in the
-contract, so all three runbooks use the same AI and models.
+variable group. `--models Codex`, `--models Grok` or `--models Gemini` has that AI do
+the work instead of Claude Code. With Claude Code and Codex each role's model can be set
+too, such as `--parameter codex-coder=<model>`. All of that goes in the contract, so all
+three runbooks use the same AI and models.
 
 Approve it, run the same command again, and the contract is locked:
 

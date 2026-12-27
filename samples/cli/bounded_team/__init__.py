@@ -18,6 +18,9 @@
     record.py      what a run has done so far
     roles.py       the team, its limits, and what it may publish
     agent.py       asks one AI agent for one answer
+    codex.py       the same, with Codex
+    grok.py        the same, with Grok
+    gemini.py      the same, with Gemini
     answers.py     handles words an AI wrote
     runlog.py      the live log
     agentlog.py    puts what an agent does into the live log
