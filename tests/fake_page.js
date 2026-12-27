@@ -1,5 +1,5 @@
 // Just enough of a browser to run the panel's own scripts in Node: no layout, no 3D and no
-// real clock. It says motion is reduced, so whatever moves gets there at once.
+// real clock. It says motion is reduced by default so whatever moves gets there at once.
 "use strict";
 
 const fs = require("node:fs");
@@ -105,8 +105,9 @@ function pen() {
 
 // Opens the panel's page. `answers` has what the server says to each path, as a function of
 // the request: what it gives is the JSON, or { status, body }, and what it throws is no answer.
-function openPage({ hash = "#the-key", kept = {}, answers }) {
-  const ids = new Map(), listeners = [];
+function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true }) {
+  const ids = new Map(), listeners = [], intervals = new Map();
+  let timer = 0, elapsed = 0;
   const page = {
     asked: [], replaced: [], reloads: 0, timers: new Map(), answers,
     kept: new Map(Object.entries(kept)),
@@ -117,10 +118,12 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
     },
     // Lets every answer that has come be read.
     async settle() { for (let i = 0; i < 20; i++) await new Promise(setImmediate); },
-    // A second goes by.
+    // A second goes by, giving each due interval one turn.
     async second() {
+      elapsed += 1000;
       const due = [...page.timers].filter(([, { ms }]) => ms <= 1000);
       for (const [id, { run }] of due) if (page.timers.delete(id)) run();
+      for (const [id, { ms, run }] of [...intervals]) if (ms <= 1000 && intervals.has(id)) run();
       await page.settle();
     },
   };
@@ -134,17 +137,18 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
       return [...ids.values()].find((one) => one.open) ?? null;
     },
   }, "cookie", refuse("a cookie"));
-  let timer = 0;
   const world = {
-    console, performance, document: page.document, devicePixelRatio: 1, innerWidth: 1000, innerHeight: 800,
+    console, performance: { now: () => elapsed }, document: page.document, devicePixelRatio: 1, innerWidth: 1000, innerHeight: 800,
     location: { hash, pathname: "/", search: "", reload() { page.reloads++; } },
     history: { replaceState(_, __, address) { page.replaced.push(address); world.location.hash = ""; } },
     sessionStorage: { getItem: (name) => page.kept.get(name) ?? null, setItem: (name, value) => page.kept.set(name, value), removeItem: (name) => page.kept.delete(name) },
-    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    matchMedia: (query) => ({ matches: query !== "(prefers-reduced-motion: reduce)" || reducedMotion, addEventListener() {} }),
     addEventListener: (...one) => listeners.push(one), removeEventListener() {},
     setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearTimeout: (id) => page.timers.delete(id),
-    setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0, cancelAnimationFrame() {},
+    setInterval(run, ms, ...given) { intervals.set(++timer, { ms, run: () => run(...given) }); return timer; },
+    clearInterval: (id) => intervals.delete(id),
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} unobserve() {} }, DOMMatrix: class {},
     Image: class { async decode() { throw new Error("there are no pictures"); } },
     AudioContext: class { async resume() {} },
