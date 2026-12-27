@@ -17,8 +17,13 @@
     candidate.py   the code as it is now, and its fingerprint
     record.py      what a run has done so far
     roles.py       the team, its limits, and what it may publish
-    agent.py       asks one AI agent for one answer
+    vendors.py     the AIs that can do the work, and what each offers
+    agent.py       asks one AI agent for one answer, with Claude Code
+    codex.py       the same, with Codex
+    grok.py        the same, with Grok
+    gemini.py      the same, with Gemini
     answers.py     handles words an AI wrote
     runlog.py      the live log
     agentlog.py    puts what an agent does into the live log
+    worklog.py     the same, for an AI that doesn't say what it changed
 """

@@ -46,6 +46,12 @@ def ignored_files(work: Path) -> list[str]:
     return _names(_git(work, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"))
 
 
+def all_files(work: Path) -> list[str]:
+    """Every file in the copy now, but those Git ignores."""
+    names = _names(_git(work, "ls-files", "-z", "--cached", "--others", "--exclude-standard"))
+    return sorted(name for name in names if (work / name).is_file())
+
+
 def difference(work: Path, old: str, new: str) -> str:
     """The change, as the lines taken out and put in."""
     return _git(work, "diff", "--no-color", "--no-ext-diff", "--no-textconv",

@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from types import MappingProxyType
-from typing import Iterator, Mapping
+from typing import Callable, Iterator, Mapping
 
 _STAGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -90,13 +90,33 @@ def reversibility_of(stage: Stage) -> Reversibility:
 
 
 @dataclass(frozen=True)
+class Details:
+    """More about a choice, for the panel to show when it is pointed at. Each row is
+    one line, with up to three columns."""
+
+    title: str = ""
+    maker: str = ""
+    rows: tuple[tuple[str, ...], ...] = ()
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class Choice:
     """One of the values a parameter can have. `value` is what a run gets and what is
-    typed on the command line. The panel shows `name` and `description` instead."""
+    typed on the command line. The panel shows `name` and `description` instead, and
+    the Droid hold shows `details` too.
+
+    `check` says what stops this choice from being used on this computer and what to do
+    about it, or "" if nothing does. The panel calls it now and then, on a thread, and
+    holds Run while there is something. If it can't tell it should raise, which holds
+    nothing. It should be quick and free."""
 
     value: str
     name: str = ""
     description: str = ""
+    details: Details = Details()
+    # Only for the panel, so a choice with one is still the same choice.
+    check: Callable[[], str] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

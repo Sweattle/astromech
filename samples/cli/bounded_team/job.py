@@ -12,13 +12,14 @@ from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext, StageOutput
 
 from . import usage
-from .agent import AgentStopped, BadAnswer, ask
+from .agent import AgentStopped, BadAnswer
 from .candidate import bring_back, changed_files, ignored_files, tree_id
 from .lock import load_locked
 from .record import RunRecord
 from .roles import approved_role
 from .runlog import Level, Speaker
 from .setupcheck import open_log, path_parameter
+from .vendors import ask
 
 T = TypeVar("T")
 

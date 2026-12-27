@@ -266,6 +266,8 @@ from astromech.models import Choice, Parameter
 Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
     Choice("ClaudeCode", "AN-C2", "Claude Code"),
     Choice("Codex", "C0-DX", "Codex"),
+    Choice("Grok", "GR-0K", "Grok"),
+    Choice("Gemini", "GM-N1", "Gemini"),
 ))
 ```
 
@@ -678,7 +680,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. Press the comlink to mute it, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -695,23 +697,47 @@ count.
 
 **Who used the tokens** shows for a runbook with AI agents, such as the build team.
 Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
-Each bar is one agent's share of the tokens this job has used, leaving out what came
-from the cache. The colour is the same on every bar: green, then yellow once the
+Each bar is one agent's share of the new tokens this job has used: what it wrote, and what
+it read that wasn't in the cache. The bars add up to about 100%, and say nothing about the cache.
+**Of all input from cache** is a different number: of everything all the agents read, how much
+came from the cache. The colour is the same on every bar: green, then yellow once the
 round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
-**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
-is Codex. Pick before you choose **Run**. The bars are your own limits with that
-AI, for the last 5 hours and for the week, and each light is 5%. If the AI's tool gives
-only one of them, there is one bar: not every account has both. The panel asks the
-tool every few minutes, which uses no tokens. A limit the panel can't read says
-"Not available", and so do both if the tool gives neither.
+**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
+Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). Pick before you
+choose **Run**. The two keys swap between the droids you used last, and the **Droid Bay**
+latch brings out the rest. With the keyboard, use Tab and the arrow keys, Space or Enter to
+pick, and Escape to put the bay away. During a run the latch says **Locked**.
+
+Point at a key, or reach it with the keyboard, and a hologram shows which model that droid
+uses for each role. These are its usual models, not ones you have set. Escape turns it off.
+
+If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
+say so and what to do, and **Run** stays off while that droid is picked. Sign in, come back to
+the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
+gives no answer, because you are offline, say, the panel says nothing and Plan finds out.
+
+**Splice** (5P-LC) is in the bay too, but it isn't available yet. You can look at it, and
+**Run** stays off until you pick another droid. It has no limits, so its bars say
+"Not available".
+
+The bars are your own limits with the AI you picked, for the last 5 hours and for
+the week, and each light is 5%. If the AI's tool gives only one of them, there is one
+bar: not every account has both. Grok has one limit, for the week or the month, depending
+on your plan. The panel asks the tool every few minutes, which uses no tokens. A limit the
+panel can't read says "Not available", and so do both if the tool gives neither.
 
 A runbook of your own gets these too:
 
 - **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
-  are `ClaudeCode`, `Codex` or both.
+  are any of `ClaudeCode`, `Codex`, `Grok` and `Gemini`.
+- **The hologram** shows each choice's `details`, a
+  [`Details`](api-reference.md#details-frozen-dataclass). Without any, it shows the
+  name and the description.
+- **What isn't ready** comes from each choice's `check`, a function that returns what is wrong
+  and what to do, or `""`. If it can't tell, it should raise. Without one, nothing is checked.
 - **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
   `{"agents": {"Plan": 12033}, "read": 68263, "cached": 56624, "limit": 3}`.
   `agents` has each one's new tokens, `cached` is how many of the `read` tokens came
@@ -720,7 +746,12 @@ A runbook of your own gets these too:
 - **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
   which it uses without being asked. `--store azure` is refused.
 - **The address it prints holds a key.** Anyone with it who can use this computer
-  can start and approve runs, so keep it to yourself. It changes every time.
+  can start and approve runs, so keep it to yourself. It changes every time you start
+  the panel. The page keeps the key in its own tab and takes it out of the address
+  bar, so you can refresh. A duplicate of the tab gets the key too, and your browser's
+  history may still hold the link you first opened. A new tab, or a tab from before a
+  restart, says it isn't connected: open the full link from the window where you started
+  Astromech, or start it again.
 - **Approve records your user name.** As with `astromech approve`, that is a pause,
   not proof of who you are.
 - **If a run needs a look** (its outcome is unknown) and the stage can be undone,
@@ -740,7 +771,7 @@ A runbook of your own gets these too:
 | `--run-id` | Open a run that has already started |
 | `--set`, `--sets` | Open a [runbook set](#runbook-sets), or say which folder to pick one from |
 | `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
-| `--port` | The port to use. Default: any free one |
+| `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
 
 ### Runbook sets
@@ -894,11 +925,58 @@ you want to change:
 
 - **Before any AI is used,** the log says which model each role has. The contract you
   approve lists them too, and Build and Release use those.
+- **Before its first AI call,** Build checks that AI and those models again, and so does a
+  Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
+  run it again.
 - **Codex:** a model you don't have stops the run at the start, with the ones you do have.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
+
+- **Grok's and Gemini's** models can't be set yet.
+
+#### Grok
+
+The bounded team can work with Grok, xAI's command line tool. Install it, sign in with
+`grok login`, and pick **GR-0K** in the panel or pass `--models Grok` to Plan. An API key in
+`XAI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that Grok is installed and signed in, and that you
+  have the models the team uses. Grok 4.6 codes, and Grok 4.7 does the rest.
+- **What holds the agents** is Grok itself. Each one gets a short list of tools, with no
+  commands and no web, and only the Coder can change files, in the work copy. On Windows
+  there is no operating-system sandbox behind that. All of them can read any file you can,
+  so don't use Grok where that matters.
+- **Your own setup is left out:** rules, plugins and servers from Claude Code and Cursor.
+  Rules and hooks you keep in Grok's own folder, `~/.grok`, still count, and an MCP server
+  you set up there stops the run until you turn it off.
+- **The limit is in tokens,** as with Codex, because Grok doesn't say what it cost.
+
+#### Gemini
+
+The bounded team can work with Gemini, through `agy`, Google's Antigravity command line tool.
+Install it, sign in with `agy login`, and pick **GM-N1** in the panel or pass
+`--models Gemini` to Plan. An API key in `GEMINI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that `agy` is installed and signed in, and that you
+  have the models the team uses. Gemini Hydrogen codes, and Gemini Helium does the rest.
+  Google's free plan has both.
+- **What holds the agents** is `agy` itself. Each one gets a short list of tools, with no
+  commands and no web. Only the Coder can change files, and only in the work copy, but not
+  in `.git` or `.agents` there. There is no operating-system sandbox behind that. If `agy`
+  reports a change anywhere else all the same, the run stops and names the file.
+- **They can't search the code.** `agy` no longer has a tool for that, so each agent gets a
+  list of the project's files, up to 3,000, and opens those it needs. That suits a small
+  project better than a big one.
+- **Asking for a file outside the work copy** ends that call. The agent is asked again, and
+  that counts as one of the run's unusable answers.
+- **Your own setup is left out:** rules, hooks, skills, servers and settings in `~/.gemini`.
+  This uses an option that `agy` has but doesn't document for this, so an update could
+  change it. `agy` does load hooks from the project's own `.agents` folder, and those can
+  run commands, so check them first.
+- **The limit is in tokens,** as with Codex, because `agy` doesn't say what it cost. A small
+  plan can run out of its own allowance first: watch the bars in the panel.
 
 ### Variable groups
 

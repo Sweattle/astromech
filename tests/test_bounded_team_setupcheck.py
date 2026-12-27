@@ -193,8 +193,8 @@ def test_running_from_inside_the_work_copy_is_refused(
 
 @pytest.mark.parametrize(("claude", "message"), [
     (SIGNED_OUT, "Claude is signed out"),
-    (_claude_that_prints("something odd"), "gave no answer"),
-    (("no-such-command-here",), "gave no answer"),
+    (_claude_that_prints("something odd"), "could not check whether Claude is signed in"),
+    (("no-such-command-here",), "Claude Code isn't installed"),
 ])
 def test_claude_must_be_installed_and_signed_in(
     work: Path, tmp_path: Path, claude: tuple[str, ...], message: str,

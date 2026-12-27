@@ -1,5 +1,5 @@
-"""Asks one AI agent for one answer with Codex, OpenAI's tool. `agent.py` picks between
-this and Claude Code, by the contract.
+"""Asks one AI agent for one answer with Codex, OpenAI's tool. `vendors.py` picks
+between this and the others, by the contract.
 
 Codex is not the same as Claude Code, so some things are done another way:
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 import tomllib
@@ -24,14 +23,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from astromech.operations import PreIssuanceFailure
 from astromech.panel.limits import codex_models
 from astromech.panel.limits import find_codex as find
 
-from .agent import AgentStopped, BadAnswer, Role, clean_environment, run_agent
-from .agentlog import checking
-from .candidate import difference, tree_id
+from .agent import (
+    AgentStopped, BadAnswer, NoAnswer, NotStarted, Role, as_typed, ask_tool, clean_environment,
+    problems_in, run_agent, tells_if_not_started,
+)
 from .runlog import Level, RunLog, Speaker
+from .worklog import WorkLog
 
 # Given to it above everything else. No quotes, percent signs or line breaks: on Windows
 # it can go through a .cmd file, which would read them its own way.
@@ -62,14 +62,30 @@ _SHELL = re.compile(r"""^"?[^"]*?(?:pwsh|powershell|bash|zsh|sh)(?:\.exe)?"?\s+"
                     r"(?:-NoProfile\s+)?(?:-Command|-lc|-c)\s+", re.IGNORECASE)
 
 
-def problems() -> list[str]:
-    """What stops Codex from working here, each with what to do about it."""
+@tells_if_not_started
+def not_ready() -> str:
+    """What stops Codex from working here and what to do about it, or nothing.
+
+    Raises:
+        NoAnswer: It didn't say.
+    """
     codex = find()
     if codex is None:
-        return ["Codex isn't installed: install it and sign in, or pick another AI"]
-    typed = f'"{codex[0]}"' if " " in codex[0] else codex[0]
-    if not _worked([*codex, "login", "status"]):
-        return [f"Codex is signed out: run `{typed} login`"]
+        return "Codex isn't installed: install it and sign in, or pick another AI"
+    done = ask_tool([*codex, "login", "status"], _environment())
+    # Its words come first: a .cmd file that starts it can lose its exit code.
+    if done and re.search("^Not logged in", done.stdout + done.stderr, re.MULTILINE):
+        return f"Codex is signed out: run `{as_typed(codex)} login`"
+    if done and done.returncode == 0:
+        return ""
+    raise NoAnswer("Codex", f"{as_typed(codex)} login status")
+
+
+def problems() -> list[str]:
+    """What stops a run. This tries the sandbox too, which is too slow to do often."""
+    if found := problems_in(not_ready):
+        return found
+    codex = find() or ()
     if os.name == "nt" and not _worked(
             [*codex, "sandbox", *_sandbox(), "-c", "sandbox_mode=read-only", "--",
              "git", "--version"]):
@@ -90,18 +106,17 @@ def unknown_models(wanted: Sequence[str]) -> list[str]:
 
 
 def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Path,
-        log: RunLog) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
-    """Run the agent in `folder`. Returns its answer, the tokens it used and, if there
-    is no answer, why. Either way the caller logs the tokens first.
+        log: RunLog, results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Run the agent in `folder` and return its answer.
 
-    Raises:
-        AgentStopped: It could not finish, so there may be no count.
+    The tokens it used are added to `results`, so the caller has them even if the answer
+    is a bad one. There may be no count if it could not finish.
     """
     codex = find()
     if codex is None:
         raise AgentStopped(f"could not start the {role.speaker.value}: Codex isn't installed")
     edits = "Edit" in role.tools
-    watch = _Watch(log, role.speaker, folder, edits)
+    watch = _Events(log, role.speaker, folder, edits)
     began = time.monotonic()
     with tempfile.TemporaryDirectory() as temporary:
         wanted = Path(temporary, "answer-format.json")
@@ -126,24 +141,33 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")
     log.write(Speaker.ASTROMECH, f"The {role.speaker.value} finished in "
                                  f"{time.monotonic() - began:.0f}s")
+    results.append({"usage": _usage(watch.usage)})
     try:
         answer = json.loads(watch.last)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        return None, watch.usage, "there was no answer in the format asked for"
-    return answer, watch.usage, ""
+        raise BadAnswer("there was no answer in the format asked for")
+    return answer
 
 
-class _Watch:
+def _usage(said: Mapping[str, Any]) -> dict[str, Any]:
+    """Its counts, under the names Claude Code has for them. Its input count holds what it
+    had read before too."""
+    everything, before = said.get("input_tokens"), said.get("cached_input_tokens")
+    kept = said.get("cache_write_input_tokens")
+    counted = {"cache_read_input_tokens": before, "cache_creation_input_tokens": kept,
+               "output_tokens": said.get("output_tokens")}
+    if type(everything) is int and type(before) is int:
+        counted["input_tokens"] = everything - before - (kept if type(kept) is int else 0)
+    return counted
+
+
+class _Events:
     """Follows one agent's output, and puts what matters in the run's log."""
 
     def __init__(self, log: RunLog, speaker: Speaker, folder: Path, edits: bool) -> None:
-        self._log = log
-        self._speaker = speaker
-        self._folder = folder
-        self._tree = tree_id(folder) if edits else None  # the code as last logged
-        self._said = ""
+        self._work = WorkLog(log, speaker, folder, edits)
         self.last = ""  # the last thing it said, which is its answer
         self.usage: dict[str, Any] = {}
         self.finished = False
@@ -164,54 +188,21 @@ class _Watch:
                 self.error = str(event["message"])
         except (ValueError, TypeError, KeyError, AttributeError):
             if line.strip():  # the log is only for watching, so this never stops a run
-                self._write(f"Could not read a line of output from the {self._speaker.value}",
-                            Level.WARNING, Speaker.ASTROMECH)
+                self._work.unreadable()
 
     def _add_item(self, item: Mapping[str, Any]) -> None:
         kind = item["type"]
         if kind == "agent_message":
-            self._said = self.last = item["text"].strip()
-            for what in checking(self._said):
-                self._write(f"CHECKING: {what}")
+            self.last = item["text"].strip()
+            self._work.says(self.last)
         elif kind == "command_execution":
             typed = _typed(item["command"])
             if not only_looks(typed):
                 failed = "" if item.get("exit_code") == 0 else " (it failed)"
-                self._write(f"RAN: {typed}{failed}", Level.WARNING)
-                self._show_changes()
+                self._work.write(f"RAN: {typed}{failed}", Level.WARNING)
+                self._work.show_changes()
         elif kind == "file_change":
-            self._show_changes()
-
-    def _show_changes(self) -> None:
-        """What is different in the work copy since the last look."""
-        if self._tree is None:
-            return
-        try:
-            now = tree_id(self._folder)
-            change = difference(self._folder, self._tree, now) if now != self._tree else ""
-        except PreIssuanceFailure:
-            return  # only for watching: the run looks at the code itself afterwards
-        self._tree = now
-        if change and self._said:
-            self._write(f"SAYS: {self._said}")
-        for part in re.split(r"^diff --git .*\n", change, flags=re.MULTILINE)[1:]:
-            self._write(_one_file(part))
-
-    def _write(self, message: str, level: Level = Level.INFO,
-               by: Speaker | None = None) -> None:
-        self._log.write(by or self._speaker, message, level)
-
-
-def _one_file(change: str) -> str:
-    """One file's part of a Git difference, as the log shows it."""
-    head, _, body = change.partition("\n@@")
-    names = dict(re.findall(r"^(---|\+\+\+) (.*?)\t?$", head, flags=re.MULTILINE))
-    old, new = names.get("---", "/dev/null"), names.get("+++", "/dev/null")
-    what = "WRITE" if old == "/dev/null" else "DELETE" if new == "/dev/null" else "EDIT"
-    name = (old if what == "DELETE" else new).strip('"')[2:]
-    lines = [f"  {line[0]} {line[1:]}" for line in body.splitlines()[1:]
-             if line[:1] in ("+", "-")]
-    return "\n".join([f"{what}: {name}", *lines])
+            self._work.show_changes()
 
 
 def _typed(command: str) -> str:
@@ -261,7 +252,7 @@ def _environment() -> dict[str, str]:
 
 def _worked(command: Sequence[str]) -> bool:
     try:
-        return subprocess.run(command, env=_environment(), stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=60, check=False).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        done = ask_tool(command, _environment())
+    except NotStarted:
         return False
+    return done is not None and done.returncode == 0

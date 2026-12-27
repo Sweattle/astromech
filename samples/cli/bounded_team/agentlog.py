@@ -1,8 +1,8 @@
 """Puts what an agent does into the live log, as it does it.
 
 `claude -p --output-format stream-json --verbose` prints one line of JSON for
-each thing an agent does. Give each line to `AgentLog.add` as it arrives, and
-the log shows:
+each thing an agent does, and Grok can print the same. Give each line to
+`AgentLog.add` as it arrives, and the log shows:
 
     SAYS: I am going to change the starting value, because...
     EDIT: biggest.py
@@ -44,8 +44,8 @@ KEEP_POSTED = (
 )
 _CHECKING = re.compile(r"^[ *_]*CHECKING:[ *_]*(\S.*?)[ *_.\r]*$", re.MULTILINE)
 
-# The actions worth showing: the ones that change a file.
-_CHANGES = ("Edit", "Write")
+# The actions worth showing: the ones that change a file. Grok has its own names for them.
+_CHANGES = {"Edit": "EDIT", "Write": "WRITE", "search_replace": "EDIT", "write": "WRITE"}
 
 
 class AgentLog:
@@ -81,7 +81,7 @@ class AgentLog:
                         self._write(f"CHECKING: {what}")
                 elif block["type"] == "tool_use":
                     if block["name"] in _CHANGES:
-                        self._add_change(block["name"], block["input"])
+                        self._add_change(_CHANGES[block["name"]], block["input"])
                     self._said = ""
         elif kind == "user":
             # What came back from an action. Only a failure is worth a line.
@@ -92,11 +92,11 @@ class AgentLog:
             reason = event.get("result") or event.get("errors") or event.get("subtype")
             self._write(f"STOPPED: {reason}", Level.ERROR)
 
-    def _add_change(self, tool: str, details: dict[str, Any]) -> None:
+    def _add_change(self, what: str, details: dict[str, Any]) -> None:
         if self._said:
             self._write(f"SAYS: {self._said}")
-        self._write(f"{tool.upper()}: {self._short_name(details['file_path'])}")
-        if tool == "Edit":
+        self._write(f"{what}: {self._short_name(details['file_path'])}")
+        if what == "EDIT":
             self._write(_changes(details["old_string"], details["new_string"]))
         else:
             self._write(_changes("", details["content"]))

@@ -25,8 +25,14 @@ from tests.test_bounded_team_contract import GOOD, Bench
 _PRETEND_CODEX = """
 import json, pathlib, sys
 folder = pathlib.Path(sys.argv[1])
+if "login" in sys.argv:
+    if (folder / "no-answer").exists():
+        sys.exit("Error loading configuration")
+    if (folder / "signed-out").exists():
+        print("Not logged in", file=sys.stderr)
+        sys.exit(0 if (folder / "loses-exit-code").exists() else 1)
 if "exec" not in sys.argv:
-    sys.exit((folder / "signed-out").exists() and "login" in sys.argv)
+    sys.exit()
 number = len(list(folder.glob("prompt-*")))
 (folder / f"prompt-{number}").write_bytes(sys.stdin.buffer.read())
 (folder / f"arguments-{number}").write_text(json.dumps(sys.argv[2:]), encoding="utf-8")
@@ -69,7 +75,10 @@ class PretendCodex:
                 "cache_write_input_tokens": 0, "output_tokens": 100}}, changes=changes)
 
     def sign_out(self) -> None:
-        (self._folder / "signed-out").touch()
+        self.note("signed-out")
+
+    def note(self, name: str) -> None:
+        (self._folder / name).touch()
 
     @property
     def calls(self) -> list[list[str]]:
@@ -187,12 +196,21 @@ def test_codex_must_be_installed_and_signed_in(
     assert ai_problems(CODEX, ("no such claude",)) == []  # Claude isn't needed for it
     pretend.sign_out()
     assert "Codex is signed out" in ai_problems(CODEX, ())[0]
+    pretend.note("loses-exit-code")
+    assert "Codex is signed out" in ai_problems(CODEX, ())[0]
+    pretend.note("no-answer")
+    assert "could not check whether Codex is signed in" in ai_problems(CODEX, ())[0]
     monkeypatch.setattr(codex, "find", lambda: None)
     assert "isn't installed" in ai_problems(CODEX, ())[0]
 
 
 def test_there_is_a_crew_for_every_choice() -> None:
     assert [choice.value for choice in MODELS.choices] == list(CREWS)
+    for choice in MODELS.choices:  # the panel's hologram says what each role really has
+        team = CREWS[choice.value]
+        roles = (team.planner, *team.team, team.lens_reviewer)
+        assert [row[2] for row in choice.details.rows] == [f"{role.effort} effort" for role in roles]
+        assert "Only the Coder can change files." in choice.details.note
     for name, one in CREWS.items():
         assert {role.models for role in (one.planner, *one.team)} == {name}
         assert one.coder.model != one.code_reviewer.model

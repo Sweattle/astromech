@@ -19,5 +19,10 @@ fi
 unset $(git rev-parse --local-env-vars)
 
 workers=
-"$python" -c "import xdist" 2>/dev/null && workers="-n 4"
+if "$python" -c "import xdist" 2>/dev/null; then
+    workers="-n 4"
+else
+    echo "The tests will be slow: pytest-xdist is missing. To install it, run:"
+    echo "  \"$python\" -m pip install --require-hashes -r requirements-dev.txt"
+fi
 "$python" -m mypy && "$python" -m pytest -q -m "not io" $workers

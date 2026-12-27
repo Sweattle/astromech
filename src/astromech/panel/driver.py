@@ -182,7 +182,7 @@ class Driver:
         """What only changes when a run is started."""
         return {
             "runbook": self._runbook_id,
-            "fields": [asdict(self._as_last_time(field)) for field in self._fields],
+            "fields": [_field_for_page(self._as_last_time(field)) for field in self._fields],
             "lists_parameters": self._lists_parameters,
             "resource": self._resource,
             "user": self._user,
@@ -190,14 +190,28 @@ class Driver:
 
     def droids(self) -> dict[str, Any] | None:
         """The choice of AI, if every one is an AI the panel has a droid for."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        now = self._now()["parameters"] or {}
+        shown = self._as_last_time(field)
+        return {"choices": _field_for_page(field)["choices"],
+                "value": now.get(field.name, shown.value)}
+
+    def checks(self) -> dict[str, Callable[[], str]] | None:
+        """How to find out if each droid can be used, for those that say. None if it has
+        no droids."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.check for choice in field.choices if choice.check}
+
+    def _droid_field(self) -> Field | None:
         field = next((field for field in self._fields if field.name == "models"), None)
         if field is None or not field.choices or not {
                 choice.value for choice in field.choices} <= set(READERS):
             return None
-        now = self._now()["parameters"] or {}
-        shown = self._as_last_time(field)
-        return {"choices": [asdict(choice) for choice in field.choices],
-                "value": now.get(field.name, shown.value)}
+        return field
 
     def _as_last_time(self, field: Field) -> Field:
         if not field.remember:
@@ -473,6 +487,15 @@ class Driver:
         both = f"{self._runbook_id}|{run_id}"
         readable = re.sub(r"[^A-Za-z0-9.-]+", "_", f"{self._runbook_id}-{run_id}")[:80]
         return self._folder / f"{readable}-{hashlib.sha256(both.encode()).hexdigest()[:8]}.log"
+
+
+def _field_for_page(field: Field) -> dict[str, Any]:
+    """The field as the page gets it. A choice's check is code, so it stays here."""
+    shown = asdict(replace(field, choices=tuple(
+        replace(choice, check=None) for choice in field.choices)))
+    for choice in shown["choices"]:
+        del choice["check"]
+    return shown
 
 
 def _from_the_run(line: LogLine) -> LogLine:

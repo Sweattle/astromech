@@ -17,21 +17,25 @@ session (a daemon that calls `setsid`), and one that runs as another user
 (`sudo`). The second kind is still seen, and a warning names it.
 
 Only `stop` and `kill` end the others. When the program exits by itself,
-whatever it left running (a build server, say) is left alone.
+whatever it left running (a build server, say) is left alone, unless the caller
+then calls `kill`, which still finds them. `ask_program` does.
 """
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import FrameType, TracebackType
+from typing import IO, Any
 
 _log = logging.getLogger(__name__)
 
@@ -39,16 +43,21 @@ _log = logging.getLogger(__name__)
 _KILL_SECONDS = 10.0
 # How long a program that is asked to stop gets to tidy up.
 _TIDY_SECONDS = 5.0
+# How often a wait stops to see whether it should go on.
+_LOOK_SECONDS = 0.2
 
 
 class ProcessTree:
     """A running program and everything it starts. See the module docstring.
 
-    Its output is piped (`process.stdout`, `process.stderr`) and it has no input.
+    Unless the caller says otherwise, its output is piped (`process.stdout`,
+    `process.stderr`) and it has no input. `hidden` gives it no window on Windows.
     """
 
     def __init__(self, argv: Sequence[str], *, cwd: Path | None,
-                 env: Mapping[str, str]) -> None:
+                 env: Mapping[str, str], stdin: int = subprocess.DEVNULL,
+                 stdout: int | IO[Any] = subprocess.PIPE,
+                 stderr: int | IO[Any] = subprocess.PIPE, hidden: bool = False) -> None:
         """Start `argv`.
 
         Raises:
@@ -57,13 +66,13 @@ class ProcessTree:
         self.process = subprocess.Popen(
             argv,
             shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
             cwd=cwd,
             env=env,
             start_new_session=True,  # ignored on Windows
-            creationflags=_CREATION_FLAGS,
+            creationflags=_CREATION_FLAGS | (_NO_WINDOW if hidden else 0),
         )
         self._others = _Others(self.process)
 
@@ -93,6 +102,7 @@ if sys.platform == "win32":
 
     # Started asleep, so that it is in the job before it can start anything.
     _CREATION_FLAGS = 0x00000004  # CREATE_SUSPENDED
+    _NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
     _PROCESS_TERMINATE = 0x0001
     _PROCESS_SET_QUOTA = 0x0100
@@ -198,6 +208,7 @@ if sys.platform == "win32":
 
 else:
     _CREATION_FLAGS = 0
+    _NO_WINDOW = 0
 
     class _Others:
         """What the program starts: the members of its session."""
@@ -328,4 +339,49 @@ class StopSignals:
         self.check()
 
 
-__all__ = ["ProcessTree", "StopSignals"]
+_asked: set[ProcessTree] = set()  # the programs that haven't answered yet
+
+
+def ask_program(argv: Sequence[str], *, env: Mapping[str, str], seconds: float,
+                cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a program that prints one answer and ends, then end whatever it left running.
+
+    `subprocess.run` with a timeout ends only the first process. On Windows it then
+    waits, perhaps for ever, for the others to let go of the output. Here the output
+    goes to files, so nobody has to let go of anything.
+
+    Raises:
+        OSError, ValueError: It could not be started.
+        subprocess.TimeoutExpired: It took too long, and was ended.
+    """
+    with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said,
+          tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errors,
+          StopSignals() as signals):
+        tree = ProcessTree(argv, cwd=cwd, env=env, stdout=said, stderr=errors, hidden=True)
+        try:
+            _asked.add(tree)
+            give_up = time.monotonic() + seconds
+            while True:
+                signals.check()
+                try:
+                    code = tree.process.wait(timeout=_LOOK_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > give_up:
+                        raise subprocess.TimeoutExpired(argv, seconds) from None
+        finally:
+            tree.kill()
+            _asked.discard(tree)
+        said.seek(0)
+        errors.seek(0)
+        return subprocess.CompletedProcess(argv, code, said.read(), errors.read())
+
+
+@atexit.register
+def _stop_asking() -> None:
+    """Python can end while a thread still waits for an answer. Don't leave it behind."""
+    for tree in list(_asked):
+        tree.kill()
+
+
+__all__ = ["ProcessTree", "StopSignals", "ask_program"]

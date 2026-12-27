@@ -20,23 +20,24 @@ passed. Stages that turn out not to be needed have nothing to do.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, NoReturn
 
 from astromech.runner import StageContext, StageOutput
 
 from . import usage
-from .agent import CODEX, BadAnswer
+from .agent import BadAnswer
 from .answers import NOT_ORDERS, quote, tidy
 from .candidate import (
     begin_work, difference, ignored_files, put_back, tree_id, tree_of,
 )
-from .job import NOT_NEEDED, Job, JobStage
+from .job import NOT_NEEDED, Job, JobStage, T
 from .record import Attempt, Record, Verdict, load_record
 from .roles import GOES, ROUNDS, STRIKES
 from .runlog import Level, Speaker
 from .setupcheck import (
-    ai_problems, get_ready, head_commit, on_server,
+    ai_problems, get_ready, head_commit, on_server, unknown_models,
 )
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
@@ -46,6 +47,10 @@ from .verdict import (
 # For a stage that sent the code back: the panel says so on its light.
 _SENT_BACK = StageOutput(sent_back=True)
 _NOTHING = "The Coder changed nothing"
+
+# The Build runs, by their records, whose AI this process has found ready. Carrying on with
+# one that stopped is a new process, so that looks again.
+_ready: set[Path] = set()
 
 _CODER_FORMAT: dict[str, Any] = {
     "type": "object",
@@ -78,6 +83,26 @@ class Build(Job):
         self.record = (load_record(self.path) if self.path.exists()
                        else Record(self.fingerprint))
         self.same_contract()
+
+    def ai_problems(self, claude: Sequence[str]) -> list[str]:
+        """What stops the contract's AI, or its models. Asking uses no tokens."""
+        models = self.contract.get("models", "")
+        return ai_problems(models, claude) or unknown_models(
+            models, [member["model"] for member in self.contract["team"]])
+
+    def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
+            check: Callable[[dict[str, Any]], T], claude: Sequence[str],
+            attempt: int | None = None) -> T:
+        # `start` looks first. This is for a run that carries on after it.
+        if self.path not in _ready:
+            if problems := self.ai_problems(claude):
+                self.stop("; ".join(problems))
+            _ready.add(self.path)
+        return super().ask(speaker, prompt, answer_format, check, claude, attempt)
+
+    def stop(self, problem: str) -> NoReturn:
+        _ready.discard(self.path)
+        super().stop(problem)
 
     def stuck(self) -> str | None:
         """Why this round can't go on, or None if it can."""
@@ -148,7 +173,7 @@ class Start(JobStage):
         commit, publish = build.contract["commit"], build.contract["publish"]
         branch = publish["into"]
         problems = [*get_ready(build.work, build.state, publish["repo"], branch, build.log),
-                    *ai_problems(build.contract.get("models", ""), self._claude)]
+                    *build.ai_problems(self._claude)]
         server = on_server(build.work, branch)
         if not server:
             problems.append(f"could not find {branch} on the server: check the network")
@@ -163,6 +188,7 @@ class Start(JobStage):
                             "agents could change it")
         if problems:
             build.stop("; ".join(problems))
+        _ready.add(build.path)
         hidden = ignored_files(build.work)
         if hidden:
             build.stop(f"the work copy has {len(hidden)} files that Git ignores, such as "
@@ -322,7 +348,7 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
-        codex = build.contract.get("models") == CODEX
+        in_tokens = "tokens" in limits
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",
@@ -334,10 +360,10 @@ class SecondRound(JobStage):
                 for v in attempt.verdicts
                 if not (v.passed and v.by == Speaker.ASTROMECH.value)))
               for number, attempt in enumerate(record.attempts, start=1)),
-            "", (f"Used so far: {record.tokens:,} tokens." if codex else
+            "", (f"Used so far: {record.tokens:,} tokens." if in_tokens else
                  f"Spent so far: ${record.dollars:.2f} at list price."),
             "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes"
-            + ("" if codex else f", and up to ${limits['more_dollars']:g} more")
+            + ("" if in_tokens else f", and up to ${limits['more_dollars']:g} more")
             + ". There is no Round 3.",
             "If you don't, it stays stopped and nothing is published. The request may need "
             "to be clearer."])

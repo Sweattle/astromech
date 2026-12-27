@@ -3,7 +3,7 @@
 "use strict";
 
 const EVERY_MS = 1000;
-const KEY = location.hash.slice(1);
+const KEPT_AS = "astromech-key";
 const STATES = {
   empty: "Nothing loaded",
   ready: "Ready", running: "Running", waiting: "Needs your OK", succeeded: "Done",
@@ -44,14 +44,58 @@ let stageShown = null;    // the port turns when this changes
 let twist = 0;
 let pictureOf = null;     // the address the small monitor has a picture of
 
+// The key comes in the link, after the #. It is kept in this tab, and a duplicate of the tab
+// gets a copy. Local storage and cookies would outlive the tab, and every port shares a cookie.
+function takeKey() {
+  const given = location.hash.slice(1);
+  try {
+    if (!given) return sessionStorage.getItem(KEPT_AS) ?? "";
+    sessionStorage.setItem(KEPT_AS, given);
+  } catch {
+    return given;  // it can't be kept, so it stays in the address for a refresh
+  }
+  history.replaceState(null, "", location.pathname + location.search);
+  return given;
+}
+
+let key = takeKey();
+
+// A new link opened in this tab changes only the part after the #, which loads nothing.
+addEventListener("hashchange", () => {
+  const before = key;
+  key = takeKey();
+  if (key !== before) location.reload();
+});
+
+function dropKey() {
+  key = "";
+  try { sessionStorage.removeItem(KEPT_AS); } catch { /* it was never kept */ }
+}
+
+function notConnected() {
+  const error = new Error("This tab isn't connected. The panel can start work, so it needs the key in its link. "
+    + "Go to the window where Astromech was started and open the full link it printed, "
+    + "or start it again: astromech ui opens the browser by itself.");
+  error.answered = true;
+  error.refused = true;
+  return error;
+}
+
 async function ask(path, body) {
-  const options = { headers: { "X-Astromech-Key": KEY } };
+  if (!key) throw notConnected();
+  const sent = key;
+  const options = { headers: { "X-Astromech-Key": sent } };
   if (body) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const answer = await fetch(path, options);
+  // The key changes each time the panel starts. A newer one may have come meanwhile.
+  if (answer.status === 403) {
+    if (key === sent) dropKey();
+    throw notConnected();
+  }
   const said = await answer.json();
   if (!answer.ok) {
     const error = new Error(said.message);
@@ -97,7 +141,7 @@ function addBox(name, help, value, required, note = "") {
 }
 
 // Buttons that only one of is on. What comes back is used the way a box is.
-function radios(all, choices, picked, changed = () => {}) {
+function radios(all, choices, picked) {
   let value;
   const box = {
     get value() { return value; },
@@ -109,7 +153,6 @@ function radios(all, choices, picked, changed = () => {}) {
         button.setAttribute("aria-checked", String(number === at));
         button.tabIndex = number === Math.max(at, 0) ? 0 : -1;
       });
-      changed(choices[at]);
     },
     set disabled(locked) { for (const button of all) button.disabled = locked; },
   };
@@ -223,7 +266,7 @@ function build() {
   $("droids").hidden = !about.droids;
   droid = null;
   if (about.droids) {
-    const hold = addDroids(models ? { ...about.droids, value: models.value } : about.droids);
+    addDroids(models ? { ...about.droids, value: models.value } : about.droids);
     if (models) boxes.set("models", hold);
     else hold.disabled = true;  // an earlier runbook picked it
   }
@@ -271,7 +314,7 @@ function stageState(stage, now) {
 
 // Sizes the console so all of it fits in the window. A phone is too small for
 // that, so there it scrolls.
-const NARROW = matchMedia("(max-width: 680px)");
+const NARROW = matchMedia("(max-width: 620px)");
 const SMALLEST = 0.6;  // any smaller and nobody could read it
 const LARGEST = 1.6;
 let fitted = LARGEST;
@@ -287,16 +330,18 @@ function fit() {
   const across = innerWidth / width;
   const usual = whole.offsetHeight;
   const down = (innerHeight - 16) / usual;
-  // It leaves room for the lights on the walls, unless the window is too narrow.
-  const share = innerWidth < 900 ? 0.98 : 0.87;
+  // It leaves room for the lights on the walls. A window under 1366 wide gives that up bit
+  // by bit, so the console doesn't get smaller until it has to.
+  const share = Math.min(0.98, Math.max(0.87, (1366 * 0.87) / innerWidth));
   const wide = across * share;
   // During a run it only gets smaller, so it doesn't jump about.
   fitted = Math.max(SMALLEST, Math.min(fitted, wide, down));
   root.style.setProperty("--fit", fitted);
   // In a wide window its plates get wider, and in a tall one longer, up to a point.
   // Then it sits in the middle.
-  root.style.setProperty("--across", `${Math.min((innerWidth * share) / fitted, width * 1.3)}px`);
   whole.style.minHeight = `${Math.min((innerHeight - 16) / fitted, usual * 1.3)}px`;
+  // If it still has to scroll down, the scroll bar takes some of the width.
+  root.style.setProperty("--across", `${Math.min((root.clientWidth * share) / fitted, width * 1.3)}px`);
   root.classList.toggle("no-room", innerWidth - whole.offsetWidth * fitted < 100);
 }
 
@@ -352,8 +397,8 @@ function showClock() {
   $("clock-now").textContent = `${hours ? `${hours}:` : ""}${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
 }
 
-// Each agent's share of the job's tokens. The colour is how near Build is to its own
-// limit, where it stops to ask.
+// Each agent's share of the job's new tokens, which leaves out the cache. The colour is
+// how near Build is to its own limit, where it stops to ask.
 const LIGHTS = 16;  // in each agent's bar
 function showUsage() {
   const { usage } = now;
@@ -372,19 +417,23 @@ function showUsage() {
   }
   const colour = lightColour(usage.limit ?? 0);
   for (const id of ["usage-bars", "usage-who"]) $(id).style.setProperty("--columns", Math.max(4, agents.length));
+  const means = (tokens) => `${tokens.toLocaleString()} new tokens, not counting the cache`;
   $("usage-bars").replaceChildren(...agents.map(({ tokens }) => {
     const column = document.createElement("div");
+    column.title = means(tokens);
     const lit = tokens ? Math.max(1, Math.round((tokens / all) * LIGHTS)) : 0;
     for (let light = LIGHTS; light > 0; light--) column.append(element("i", "", light > lit ? "" : colour));
     return column;
   }));
   $("usage-who").replaceChildren(...agents.map(({ name, tokens }) => {
     const who = element("span", name);
-    who.title = `${tokens.toLocaleString()} new tokens`;
+    who.title = means(tokens);
     who.append(element("b", `${Math.round((tokens / all) * 100)}%`));
     return who;
   }));
-  const says = [[usage.limit, " of round limit", colour], [usage.cached, " from cache", ""]];
+  // The cache is for all the agents together, so it says what it is a share of.
+  const says = [[usage.limit, " of round limit", colour],
+                [usage.cached, " of all input from\u00a0cache", ""]];
   $("usage-says").replaceChildren(...says.map(([much, what, name]) => {
     const one = element("span", what);
     one.prepend(element("b", much === null ? "–" : `${much}%`, much === null ? "" : name));
@@ -420,48 +469,71 @@ setInterval(() => {
 
 const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" : "green";
 
-// The Droid hold: a light for each AI that can do the work, and the picked one's droid.
-const EMBLEMS = {  // what it is called on its light, the picture's size, and the picture
-  ClaudeCode: ["Claude", "0 0 22 14", "M4 0h14v2h1v4h3v2h-3v3h-1v3h-2v-3h-1v3h-2v-3H9v3H7v-3H6v3H4v-3H3V8H0V6h3V2h1zM6 3v3h2V3zm8 0v3h2V3z"],
-  Codex: ["Codex", "0 0 26 16", "M3 .4l9.6 7L3 14.4V10.300l4-2.900-4-2.900zM13 12h10v3H13z"],
-};
+// The Droid hold: which AI does the work, and how much of its limits is used.
 const LIMITS_EVERY_MS = 300000;
+let hold = null;       // the hold's own part, once a runbook has needed it
 let droid = null;      // the picked AI
 let limitsFor = null;  // whose limits are showing
+let described = "";    // what the server says of the droid that is showing
+const CHECKS_AGAIN_MS = 1000;
+let checksTimer = 0;
+let checksAsked = 0;   // tells one question about the droids from the next
 
-function emblem([, size, line]) {
-  const SVG = "http://www.w3.org/2000/svg";
-  const picture = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
-  picture.setAttribute("viewBox", size);
-  path.setAttribute("d", line);
-  path.setAttribute("fill", "currentColor");
-  path.setAttribute("fill-rule", "evenodd");
-  picture.append(path);
-  return picture;
+// After this `hold` is used the way a box is, on the runbook that asks.
+function addDroids(droids) {
+  if (hold === null) {
+    const hologram = DroidHologram.on($("droids"), $("droid-bay"));
+    hold = DroidHold.on($("droid-bay"), { changed: showDroid, play, quiet, hologram });
+    getSounds().catch(() => {});  // it works without them
+  }
+  hold.load(droids);
 }
 
-// Draws the hold. What comes back is used the way a box is, on the runbook that asks.
-function addDroids({ choices, value: picked }) {
-  const all = choices.map(({ value, description }) => {
-    const button = element("button", "", value);
-    button.type = "button";
-    button.setAttribute("role", "radio");
-    button.title = description;
-    const face = document.createElement("i");
-    face.append(emblem(EMBLEMS[value]));
-    button.append(face, element("span", EMBLEMS[value][0]));
-    return button;
-  });
-  $("picks").replaceChildren(...all);
-  return radios(all, choices, picked, (choice) => {
-    droid = choice?.value ?? null;
-    $("badge").hidden = !choice;
-    if (choice) $("badge").src = `parts/droid-${choice.value}.webp`;
-    $("badge").alt = choice?.name ?? "";
-    $("droid-says").textContent = choice?.description ?? "";
+function showDroid(choice) {
+  droid = hold.value === null ? null : choice?.value ?? null;  // Splice has no limits
+  described = choice?.description ?? "";
+  showDroidWords();
+  startChecks();
+  if (droid !== null) {
     askLimits();
-  });
+  } else {
+    limitsFor = null;
+    showLimits([]);
+  }
+  if (now) showButtons();
 }
+
+function showDroidWords() {
+  $("droid-says").textContent = hold.held || described;
+  $("droid-says").classList.toggle("held", hold.held !== "");
+}
+
+// Why a run can't start with what is picked, if it can't.
+const heldBack = () => boxes.get("models")?.held ?? "";
+
+// Whether each droid can be used here. This has the server find out, which it does in the
+// background, and then looks until it is done.
+const startChecks = () => lookAtChecks("checks?ask=1");
+
+// Only the newest question's answer counts. Without an answer, what was known still stands,
+// and the same question is asked again for as long as this tab is connected.
+async function lookAtChecks(question) {
+  clearTimeout(checksTimer);
+  const mine = ++checksAsked;
+  if (!about?.droids) return;
+  const page = about.page;
+  let known = null;
+  try { known = await ask(question); } catch { /* it is asked again below */ }
+  if (mine !== checksAsked || about.page !== page) return;
+  if (known) {
+    hold.problems = known.problems;
+    showDroidWords();
+    if (now) showButtons();
+  }
+  const next = !known ? question : known.asking ? "checks" : null;
+  if (next !== null && key) checksTimer = setTimeout(lookAtChecks, CHECKS_AGAIN_MS, next);
+}
+addEventListener("focus", startChecks);  // you may have just signed in
 
 async function askLimits() {
   if (droid === null) return;
@@ -478,7 +550,8 @@ async function askLimits() {
 // One that couldn't be read comes without a number, and says "Not available".
 function showLimits(limits) {
   const limitOf = (name) => limits?.find((one) => one.name === name);
-  $("limits").replaceChildren(...["5 hours", "Week"].filter((name) => !limits?.length || limitOf(name)).map((name) => {
+  const names = limits?.length ? ["5 hours", "Week", "Month"].filter(limitOf) : ["5 hours", "Week"];
+  $("limits").replaceChildren(...names.map((name) => {
     const limit = limitOf(name), used = limit?.used ?? null;
     const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");
     bar.setAttribute("aria-hidden", "true");
@@ -494,6 +567,8 @@ function showLimits(limits) {
 function moment(at) {
   const when = new Date(at), time = { hour: "numeric", ...(when.getMinutes() && { minute: "2-digit" }) };
   const today = when.toDateString() === new Date().toDateString();
+  // Further off than the week's days can tell apart, as a month's limit can be.
+  if (at - Date.now() > 6 * 24 * 3600 * 1000) return when.toLocaleDateString([], { month: "short", day: "numeric" });
   return when.toLocaleString([], today ? time : { weekday: "short", ...time });
 }
 
@@ -560,11 +635,40 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
+// The Droid hold's sounds, and how loud each is. They are only for what you press.
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, servo: 0.68 };
+const sounds = new Map();   // name -> the sound, once it is here
+const playing = new Map();  // name -> what is playing it
+async function getSounds() {
+  const decoder = new OfflineAudioContext(1, 1, 44100);  // unlike the speaker, it can start before a press
+  await Promise.all(Object.keys(SOUNDS).map(async (name) => {
+    const file = await fetch(`parts/droid-${name}.mp3`);
+    sounds.set(name, await decoder.decodeAudioData(await file.arrayBuffer()));
+  }));
+}
+
+function play(name) {
+  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return;
+  wakeSpeaker();
+  playing.get(name)?.stop();
+  const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name) });
+  sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
+  sound.start();
+  playing.set(name, sound);
+}
+
+function quiet() {
+  for (const sound of playing.values()) sound.stop();
+  playing.clear();
+}
+
 $("comlink").addEventListener("click", () => {
   const on = $("comlink").ariaPressed !== "true";
   $("comlink").ariaPressed = String(on);
-  $("comlink").title = on ? "Beeps when a run needs you. Press to mute." : "Muted. Press to hear a beep when a run needs you.";
+  $("comlink").title = on ? "Beeps when a run needs you, and the Droid hold makes its sounds. Press to mute."
+    : "Muted. Press to hear a beep when a run needs you, and the Droid hold's sounds.";
   if (on) beep();
+  else quiet();
 });
 
 function turnPort() {
@@ -728,11 +832,14 @@ function showBoxes() {
   showHidden();
   $("no-boxes").textContent = now.needs ? `${now.needs}.` : "Nothing to fill in. Press Run.";
   for (const box of [resource, tick, ...boxes.values()].filter(Boolean)) box.disabled = locked;
+  if (about.droids) showDroidWords();  // locked, it doesn't say what is wrong
   for (const browse of document.querySelectorAll("#fields button, #request-box button")) browse.disabled = locked;
 }
 
 function showButtons() {
   for (const [name, button] of Object.entries(buttons)) button.disabled = pressing || !now.buttons.includes(name);
+  buttons.start.disabled ||= heldBack() !== "";
+  buttons.start.title = heldBack();
   buttons.new.hidden = !now.buttons.includes("new");
   const shown = MIDDLE.find((name) => now.buttons.includes(name)) ?? "start";
   for (const name of MIDDLE) buttons[name].hidden = name !== shown;
@@ -855,6 +962,8 @@ async function keepLooking() {
     trouble(error.answered ? error.message
       : "The panel isn't answering. If you closed it, a run that was going is still going.");
     $("trouble").dataset.from = "looking";
+    if (key || !error.refused) setTimeout(keepLooking, EVERY_MS);  // without a key, asking is no use
+    return;
   }
   setTimeout(keepLooking, EVERY_MS);
 }
@@ -877,6 +986,7 @@ async function press(path, body) {
 
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (heldBack()) return;
   const parameters = Object.fromEntries([...boxes].map(([name, box]) => [name, box.value]));
   if (tick) parameters[about.tick.parameter] = tick.checked ? "yes" : "";
   press("start", { page: about.page, parameters, resource: resource?.value ?? "" });
@@ -1383,7 +1493,10 @@ $("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets"
 // be seen. A browser that can't do that opens it over the panel instead.
 async function flyOut() {
   const side = $("log-side");
-  flyout = await documentPictureInPicture.requestWindow({ width: 640, height: 720 });
+  flyout = await documentPictureInPicture.requestWindow({
+    width: 640, height: 720,
+    disallowReturnToOpener: true,  // hides a button that looks like maximise but closes it
+  });
   for (const sheet of document.querySelectorAll("link[rel=stylesheet]")) {
     const copy = flyout.document.createElement("link");
     copy.rel = "stylesheet";
@@ -1436,7 +1549,11 @@ setInterval(() => {
   showClock();
 }, 250);
 
-setInterval(() => { if (!document.hidden) askLimits(); }, LIMITS_EVERY_MS);
+setInterval(() => {
+  if (document.hidden) return;
+  askLimits();
+  startChecks();
+}, LIMITS_EVERY_MS);
 
 const pen = $("snow").getContext("2d");
 const snow = pen.createImageData(150, 100);

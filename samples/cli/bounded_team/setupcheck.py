@@ -8,7 +8,6 @@ command again.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -18,11 +17,11 @@ from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from . import codex
-from .agent import CLAUDE_CODE, CODEX, clean_environment
+from .agent import CLAUDE_CODE, clean_environment
 from .candidate import set_aside
-from .roles import crew
+from .roles import CREWS, crew
 from .runlog import Level, RunLog, Speaker
+from .vendors import vendor
 
 # The parameters that all three runbooks have.
 WORK = Parameter("work", "The agents' own copy of the project", required=True)
@@ -110,8 +109,17 @@ class CheckSetup:
 
 
 def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
-    """What stops the AI that does the work, whichever that is."""
-    return codex.problems() if models == CODEX else claude_problems(claude)
+    """What stops the AI that does the work, whichever that is. If none is named, it is
+    Claude Code."""
+    if ai := vendor(models):
+        return ai.problems(claude)
+    return [f"there is no AI called {models}: pick {' or '.join(CREWS)}"]
+
+
+def unknown_models(models: str, wanted: Sequence[str]) -> list[str]:
+    """The models this person doesn't have, by the AI's own list. Claude Code has no list."""
+    ai = vendor(models)
+    return ai.unknown_models(wanted) if ai else []
 
 
 def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
@@ -124,7 +132,7 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
     using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
     if parameters.get("lens-temper", "").strip():
         using.append(("Lens Temper", team.lens_reviewer.model))
-    if models == CODEX and (unknown := codex.unknown_models([model for _, model in using])):
+    if unknown := unknown_models(models, [model for _, model in using]):
         return unknown
     log.write(Speaker.ASTROMECH,
               "Models: " + ", ".join(f"{who} {model}" for who, model in using))
@@ -134,15 +142,6 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
         log.write(Speaker.ASTROMECH, f"The Coder has the same model as the {' and the '.join(same)}"
                   ", so they are more likely to miss the same things", Level.WARNING)
     return []
-
-
-def claude_problems(claude: Sequence[str]) -> list[str]:
-    answer = _run([*claude, "auth", "status"])
-    try:
-        signed_in = json.loads(answer)["loggedIn"] is True
-    except (ValueError, TypeError, KeyError):
-        return ["the claude command gave no answer: check that it is installed"]
-    return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
 
 
 def _job_problems(parameters: Mapping[str, str]) -> list[str]:

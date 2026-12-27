@@ -1,8 +1,8 @@
-"""How much of your Claude Code and Codex limits is used, from the tools themselves.
+"""How much of your limits with each AI is used, from the tools themselves.
 
-Neither question uses any tokens, and neither reads how you signed in. Codex answers
-in JSON. Claude Code answers in words, so if those words change there is no answer:
-the panel says so and never guesses.
+No question uses any tokens, and none reads how you signed in. Codex, Grok and Gemini
+answer in JSON. Claude Code answers in words, so if those words change there is no
+answer: the panel says so and never guesses.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -20,6 +19,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from ..processtree import ProcessTree, ask_program
 
 _KEEP_SECONDS = 60  # an answer is used again for this long
 _WAIT_SECONDS = 30
@@ -93,23 +94,25 @@ def _codex_says(
 ) -> dict[str, Any]:
     """Ask Codex's own server, which is started for this one question. Empty if it ends
     without an answer."""
-    with subprocess.Popen(
-            [*codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=_environment("OPENAI", "CODEX"), cwd=tempfile.gettempdir(),
-            text=True, encoding="utf-8", errors="replace", **_no_window()) as process:
-        assert process.stdin is not None and process.stdout is not None
-        too_long = threading.Timer(_WAIT_SECONDS, process.kill)
-        too_long.start()
+    # All of it is ended: `codex` can be a .cmd file, and the server is what that starts.
+    tree = ProcessTree([*codex, "app-server"], cwd=Path(tempfile.gettempdir()),
+                       env=_environment("OPENAI", "CODEX"), stdin=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, hidden=True)
+    with tree.process as process:
+        too_long = threading.Timer(_WAIT_SECONDS, tree.kill)
         try:
+            too_long.start()
+            assert process.stdin is not None and process.stdout is not None
+
             def send(message: dict[str, Any]) -> None:
                 assert process.stdin is not None
-                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.write(json.dumps(message).encode() + b"\n")
                 process.stdin.flush()
 
             send({"id": 1, "method": "initialize",
                   "params": {"clientInfo": {"name": "astromech", "version": "1"}}})
             for line in process.stdout:
-                said = json.loads(line)
+                said = json.loads(line.decode("utf-8", "replace"))
                 if said.get("id") == 1:
                     send({"method": "initialized"})
                     send({"id": 2, "method": method, **({"params": params} if params else {})})
@@ -118,8 +121,14 @@ def _codex_says(
                     return result
         finally:
             too_long.cancel()
-            process.kill()
+            tree.kill()
     return {}
+
+
+def _says(command: Sequence[str], environment: Mapping[str, str]) -> Any:
+    """The JSON that a tool answers one question with."""
+    return json.loads(ask_program(command, env=environment, seconds=_WAIT_SECONDS,
+                                  cwd=Path(tempfile.gettempdir())).stdout)
 
 
 def from_codex(said: Mapping[str, Any]) -> list[Limit]:
@@ -149,13 +158,10 @@ def _read_claude() -> list[Limit]:
 
 def ask_claude(claude: Sequence[str]) -> list[Limit]:
     """`/usage` is answered by Claude Code itself: no model is asked."""
-    done = subprocess.run(
-        [*claude, "-p", "/usage", "--output-format", "json", "--tools", "",
-         "--strict-mcp-config", "--no-session-persistence"],
-        env=_environment("CLAUDE", "ANTHROPIC"), cwd=tempfile.gettempdir(),
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
-    return from_claude(json.loads(done.stdout)["result"], datetime.now())
+    said = _says([*claude, "-p", "/usage", "--output-format", "json", "--tools", "",
+                  "--strict-mcp-config", "--no-session-persistence"],
+                 _environment("CLAUDE", "ANTHROPIC"))
+    return from_claude(said["result"], datetime.now())
 
 
 def from_claude(said: str, now: datetime) -> list[Limit]:
@@ -191,18 +197,72 @@ def _moment(said: str, now: datetime) -> float | None:
     return None
 
 
+def find_grok() -> tuple[str, ...] | None:
+    """The grok command, or None. Its installer doesn't always put it on the path."""
+    found = shutil.which("grok") or shutil.which("grok", path=str(Path.home() / ".grok" / "bin"))
+    return (found,) if found else None
+
+
+def _read_grok() -> list[Limit]:
+    grok = find_grok()
+    return ask_grok(grok) if grok else []
+
+
+def ask_grok(grok: Sequence[str]) -> list[Limit]:
+    return from_grok(_says([*grok, "usage", "--json"],
+                           _environment("GROK", "XAI") | {"GROK_DISABLE_AUTOUPDATER": "1"}))
+
+
+def from_grok(said: Mapping[str, Any]) -> list[Limit]:
+    """Grok has one limit for the whole plan."""
+    name = {"weekly": "Week", "monthly": "Month"}.get(said["period"])
+    if said["status"] != "ok" or name is None:
+        return []
+    used, resets = said.get("usedPercent"), said.get("resetsAt")
+    return [_unread(name) if used is None else {
+        "name": name, "used": round(used),
+        "resets": datetime.fromisoformat(resets).timestamp() * 1000 if resets else None}]
+
+
+def find_gemini() -> tuple[str, ...] | None:
+    """The agy command, or None. Its Windows installer doesn't always put it on the path."""
+    found = (shutil.which("agy") or shutil.which(
+        "agy", path=str(Path(os.environ.get("LOCALAPPDATA", ""), "agy", "bin"))))
+    return (found,) if found else None
+
+
+def _read_gemini() -> list[Limit]:
+    agy = find_gemini()
+    return ask_gemini(agy) if agy else []
+
+
+def ask_gemini(agy: Sequence[str]) -> list[Limit]:
+    said = _says([*agy, "usage", "--json"],
+                 _environment("AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE"))
+    return from_gemini(said["command"]["data"])
+
+
+def from_gemini(said: Mapping[str, Any]) -> list[Limit]:
+    """agy says how much is left. Claude's models have limits of their own there."""
+    [group] = [group for group in said["groups"] if group["name"] == "Gemini Models"]
+    buckets = {bucket["window"]: bucket for bucket in group["buckets"]}
+    limits = []
+    for window, name in (("5h", "5 hours"), ("weekly", "Week")):
+        if bucket := buckets.get(window):
+            left, resets = bucket.get("remaining_fraction"), bucket.get("reset_time")
+            limits.append(_unread(name) if left is None else {
+                "name": name, "used": round((1 - left) * 100),
+                "resets": datetime.fromisoformat(resets).timestamp() * 1000 if resets else None})
+    return limits
+
+
 def _environment(*without: str) -> dict[str, str]:
     """Without settings that change who is signed in, as the desktop apps set."""
     return {name: value for name, value in os.environ.items()
-            if name == "CODEX_HOME" or not name.startswith(without)}
-
-
-def _no_window() -> dict[str, Any]:
-    if sys.platform == "win32":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
-    return {}
+            if name in ("CODEX_HOME", "GROK_HOME") or not name.startswith(without)}
 
 
 # The AIs the panel has a droid for, by the value a runbook's `models` parameter has.
 READERS: dict[str, Callable[[], list[Limit]]] = {
-    "ClaudeCode": _read_claude, "Codex": _read_codex}
+    "ClaudeCode": _read_claude, "Codex": _read_codex, "Grok": _read_grok,
+    "Gemini": _read_gemini}
