@@ -577,8 +577,9 @@ def test_with_a_mixed_team_the_owner_sees_both_and_what_a_yes_may_add(bench: Ben
     bench.record = Record(bench.fingerprint, dollars=15.5, tokens=30_000)
     bench.record.save(bench.path)
     asked = SecondRound().for_approval(bench.context)
-    assert "Spent so far: $15.50 at list price.\nUsed so far: 30,000 tokens." in asked
-    assert "Round 2 starts: 3 more strikes, and up to $23 more." in asked
+    assert ("Spent so far: $15.50 at list price for Claude Code's part.\n"
+            "Used so far: 30,000 tokens for the others'.") in asked
+    assert "3 more strikes, and up to $23 more for Claude Code's part." in asked
 
 
 def test_with_a_mixed_team_no_dollars_are_promised_if_claude_builds_nothing(bench: Bench) -> None:

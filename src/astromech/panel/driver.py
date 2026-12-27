@@ -196,7 +196,7 @@ class Driver:
         run = self._now()["parameters"]
         if run is None:  # what the last job had, if it can be picked again
             last = self._last_parameters(field)
-            run = last if last.get(field.name) == self._as_last_time(field).value else {}
+            run = last if last.get(field.name) in [choice.value for choice in field.choices] else {}
         return {"choices": _field_for_page(field)["choices"],
                 "value": run.get(field.name, field.value), "crew": run.get("crew", "")}
 

@@ -349,10 +349,15 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
-        # A mixed team has both.
-        spent = [f"Spent so far: ${record.dollars:.2f} at list price."] if "dollars" in limits else []
-        used = [f"Used so far: {record.tokens:,} tokens."] if "tokens" in limits else []
-        more = f", and up to ${limits['more_dollars']:g} more" if limits.get("more_dollars") else ""
+        in_dollars, in_tokens = "dollars" in limits, "tokens" in limits
+        # In a mixed team only some say what they cost.
+        claudes, others = ((" for Claude Code's part", " for the others'")
+                           if in_dollars and in_tokens else ("", ""))
+        spent = ([f"Spent so far: ${record.dollars:.2f} at list price{claudes}."]
+                 if in_dollars else [])
+        used = [f"Used so far: {record.tokens:,} tokens{others}."] if in_tokens else []
+        more = (f", and up to ${limits['more_dollars']:g} more{claudes}"
+                if limits.get("more_dollars") else "")
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",

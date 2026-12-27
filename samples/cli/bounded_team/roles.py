@@ -17,13 +17,13 @@ from astromech.operations import PreIssuanceFailure
 
 from . import codex, gemini, grok
 from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role, not_ready
-from .modellist import EFFORTS, claude_models, name_of
+from .modellist import CLAUDE_EFFORTS, EFFORTS, claude_models, name_of
 from .runlog import Speaker
 
 
 @dataclass(frozen=True)
 class Crew:
-    """One AI's models for every role."""
+    """The model for every role. In Splice's, each role can have another AI."""
 
     planner: Role
     coder: Role
@@ -212,12 +212,14 @@ def crew(models: str, changes: str = "") -> Crew:
 
 def _with_model(role: Role, name: str, wanted: str) -> Role:
     """This role with a model written as `model` or `model:effort`."""
+    # Claude Code says nothing of an effort it doesn't have. It uses its default.
+    efforts = CLAUDE_EFFORTS if role.models == CLAUDE_CODE else EFFORTS
     model, _, effort = wanted.rpartition(":")
     if not model or (effort and not effort.isalpha()):  # a name can have a colon, as in v1:0
         model, effort = wanted, ""
-    elif effort not in EFFORTS:
+    elif effort not in efforts:
         raise PreIssuanceFailure(
-            f"crew: {name}: {effort!r} isn't an effort: pick {', '.join(EFFORTS)}")
+            f"crew: {name}: {effort!r} isn't an effort: pick {', '.join(efforts)}")
     if not _MODEL_NAME.fullmatch(model):
         raise PreIssuanceFailure(f"crew: {name}: {model!r} isn't the name of a model")
     if role.models == CLAUDE_CODE and "claude-" not in model:
@@ -225,7 +227,7 @@ def _with_model(role: Role, name: str, wanted: str) -> Role:
             f"crew: {name}: give the full name of a Claude model, such as {_OPUS}, not {model}")
     if role.models == GEMINI:  # its names end with the effort
         start, _, ending = model.rpartition("-")
-        if ending in EFFORTS:
+        if start and ending in EFFORTS:
             model, effort = start, effort or ending
         effort = effort or role.effort
         model = f"{model}-{effort}"

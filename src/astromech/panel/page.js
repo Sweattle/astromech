@@ -292,7 +292,7 @@ function build() {
     if (crewField) boxes.set("crew", crew);
     const { choices, kept, crew: ran } = about.droids;
     if (crewField) crew.load(choices, droid, crewField.value || null, crewField.by_variable, kept);
-    else crew.load(choices, droid, ran ?? "");  // a later runbook has the run's
+    else crew.load(choices, droid, ran ?? "");  // the run's, or what the set gives without a box
   }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",

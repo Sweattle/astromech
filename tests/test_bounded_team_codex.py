@@ -273,6 +273,7 @@ def test_a_model_without_an_effort_keeps_the_roles_own() -> None:
     (CODEX, "coder=model-a:", "coder: '' isn't an effort: pick low, medium"),
     (CODEX, "codr=model-a", "no role called 'codr': pick planner, coder"),
     (CODEX, "coder=model-a, coder=model-b", "coder is there twice"),
+    (CLAUDE_CODE, "coder=claude-opus-5-6:ultra", "isn't an effort: pick low, medium, high, xhigh, max"),
     (CLAUDE_CODE, "coder=opus", "coder: give the full name of a Claude model"),
     (CLAUDE_CODE, "planner=gpt-6.2-sol", "planner: give the full name of a Claude model"),
 ])

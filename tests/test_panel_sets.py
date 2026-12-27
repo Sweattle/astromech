@@ -635,6 +635,21 @@ def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
     assert started == [{"models": "Codex", "crew": crew}]
 
 
+def test_the_page_knows_the_crew_that_a_set_hides(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo", "hide": ["crew"],
+            "parameters": {"models": "Codex", "crew": "coder=$(Model):low"}}
+    board = open_panel(
+        f"--set={_write(folder, runbooks=[plan], variables={'Model': 'sol'}, required=[])}")
+    about = board.about()
+    assert [field["name"] for field in about["fields"]] == ["models"]
+    assert (about["droids"]["value"], about["droids"]["crew"]) == ("Codex", "coder=sol:low")
+    # The run's own counts, though a variable has changed since.
+    monkeypatch.setattr(board.driver, "now", lambda: {"run_id": "7"})
+    assert board.about()["droids"]["crew"] == ""
+
+
 def test_what_the_command_refuses(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, open_panel: Open,
 ) -> None:

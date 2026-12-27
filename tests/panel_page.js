@@ -235,13 +235,16 @@ test("the latch says what it is about", async () => {
 
 const model = (value, newer = "", efforts = ["low", "medium", "high"]) => ({ value, name: value.toUpperCase(), description: "", efforts, newer });
 
-// Codex and Claude Code each have a crew. `value` is what the crew box starts with.
-async function crewed({ value = "", byVariable = false, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
+// The usual crew here: each role, its model and effort, and whose work it reviews.
+const CREW = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]];
+
+// Some droids have a crew. `value` is what the crew box starts with.
+async function crewed({ value = "", byVariable = false, picked = "Codex", crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
   const about = runbook();
-  for (const choice of about.droids.choices.slice(0, 2)) {
+  about.droids.value = about.fields[0].value = picked;
+  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini"].includes(one.value))) {
     choice.details = { title: choice.value, maker: "", rows: [], note: "" };
-    choice.crew = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]]
-      .map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
+    choice.crew = crew.map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
   }
   about.fields.push({ name: "crew", value, by_variable: byVariable });
   const all = await opened({ about }, {});
@@ -332,6 +335,70 @@ test("a crew is read the way the runbook reads it", async () => {
   ]) {
     assert.equal(await (await crewed({ value })).sent(), crew);
   }
+  for (const [value, crew] of [
+    ["coder=gemini-x-low", "coder=gemini-x:low"], ["coder=gemini-x-low:high", "coder=gemini-x:high"],
+    ["coder=gemini-x", "coder=gemini-x:medium"],
+  ]) {
+    assert.equal(await (await crewed({ value, picked: "Gemini" })).sent(), crew);
+  }
+});
+
+test("a crew that can't be read is still there after looking at another droid", async () => {
+  const { latch, keyOf, sent, says } = await crewed({ value: "coder=new:hihg", byVariable: true });
+  for (const [droid, crew] of [["ClaudeCode", ","], ["Codex", "coder=new:hihg"]]) {
+    latch.click();
+    keyOf(droid).click();
+    assert.equal(await sent(), crew);
+  }
+  assert.match(says.textContent, /can't be read/);
+});
+
+test("another model keeps the effort, or has the nearest below it", async () => {
+  for (const [value, efforts, crew] of [
+    ["coder=old:low", ["medium", "high", "max"], "coder=big:medium"],  // not the most it can
+    ["coder=old:medium", ["low", "high", "xhigh"], "coder=big:low"],
+    ["coder=old:high", ["low", "high", "max"], "coder=big:high"],
+  ]) {
+    const { open, press, sent } = await crewed({ value, models: () => ({ models: [model("big", "", efforts), model("old")] }) });
+    await open();
+    press("crew", 1);
+    press("model-list", 0);
+    assert.equal(await sent(), crew);
+  }
+});
+
+test("a model that isn't in the AI's list keeps the effort it was given", async () => {
+  const { page, open, sent } = await crewed({ value: "planner=mine:xhigh", models: noAnswer });
+  await open();
+  assert.equal(page.$("efforts").children.length, 4);
+  page.$("spread").click();
+  assert.equal(await sent(), "planner=mine:xhigh, enforcer=mine:xhigh");
+
+  const other = await crewed({ value: "planner=mine:high" });
+  await other.open();
+  const mine = other.page.$("model-list").children.findIndex((row) => row.querySelector("b").textContent === "mine");
+  other.press("model-list", 0);
+  other.press("model-list", mine);  // it is still there to go back to
+  assert.equal(await other.sent(), "planner=mine:high");
+});
+
+test("only a role's own reviewers are said to have its model", async () => {
+  const { open, words } = await crewed({ crew: [["planner", "new", "high", ""], ["checker", "old", "high", "planner"], ["coder", "old", "high", ""], ["enforcer", "new", "high", "coder"]] });
+  await open();
+  assert.equal(words.textContent, "");
+  const alone = await crewed({ crew: [["planner", "new", "high", "nobody"]] });
+  await alone.open();
+  assert.equal(alone.page.$("models").open, true);
+});
+
+test("the picker doesn't open over another dialog", async () => {
+  const { waiting, answer } = later();
+  const { page, open } = await crewed({ models: answer });
+  await open();
+  page.$("library").showModal();
+  for (const one of waiting) one.give({ models: [model("new")] });
+  await page.settle();
+  assert.equal(page.$("models").open, false);
 });
 
 test("the words under the hold and the hologram both say that a crew can't be read", async () => {
@@ -552,7 +619,16 @@ test("a crew that the runbook set gives, or that a run has, beats what was kept"
   assert.equal((await (await spliced({ kept: KEPT, value: "planner=ClaudeCode/opus:high" })).sent()).crew, "planner=ClaudeCode/opus:high");
   const { page } = await spliced({ kept: KEPT, locked: true });  // the run has the usual one
   assert.doesNotMatch(page.$("droid-says").textContent, /changed/);
-  assert.doesNotMatch(wordsOf(page, "Codex"), /changed/);  // that one isn't in the run
+});
+
+test("during a run, only the droid that has it is said to be changed for it", async () => {
+  const { page } = await spliced({ kept: KEPT });
+  assert.match(wordsOf(page, "Codex"), /1 changed\. Press the medallion/);
+  const { about } = page.answers;
+  page.answers = { ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Splice", crew: KEPT.Splice } }), about };
+  await page.second();
+  assert.match(wordsOf(page, "Splice"), /1 changed for this run/);
+  assert.doesNotMatch(wordsOf(page, "Codex"), /changed/);
 });
 
 test("kept picks that can't be read are left out", async () => {

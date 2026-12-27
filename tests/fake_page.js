@@ -129,6 +129,10 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
     hidden: false, activeElement: null, documentElement: new Element(page, "html"), body: new Element(page, "body"),
     getElementById: page.$, createElement: (tag) => new Element(page, tag), createElementNS: (_, tag) => new Element(page, tag),
     querySelectorAll: () => [], addEventListener: (...one) => listeners.push(one),
+    querySelector(selector) {
+      if (selector !== "dialog[open]") throw new Error(`the fake page can't look for ${selector}`);
+      return [...ids.values()].find((one) => one.open) ?? null;
+    },
   }, "cookie", refuse("a cookie"));
   let timer = 0;
   const world = {

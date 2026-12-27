@@ -10,6 +10,7 @@ from astromech.models import Model
 
 # From the least to the most. An AI's own list can have others, which aren't for a team.
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+CLAUDE_EFFORTS = EFFORTS[:5]
 
 # Claude Code can't list its models, so these are here, newest first. A new one goes at the
 # top of its line.
@@ -25,7 +26,7 @@ _CLAUDE = {
 
 
 def claude_models() -> list[Model]:
-    return with_older([Model(model, name_of(model), says, EFFORTS[:5])
+    return with_older([Model(model, name_of(model), says, CLAUDE_EFFORTS)
                        for model, says in _CLAUDE.items()])
 
 
