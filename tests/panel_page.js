@@ -248,3 +248,98 @@ test("the latch says what it is about", async () => {
   await page.second();
   assert.deepEqual(says(), ["Locked", "Locked: Droid Bay"]);
 });
+
+// -- the model picker --------------------------------------------------------- //
+
+const model = (value, newer = "", efforts = ["low", "medium", "high"]) => ({ value, name: value.toUpperCase(), description: "", efforts, newer });
+
+// Codex and Claude Code each have a crew. `value` is what the crew box starts with.
+async function crewed({ value = "", byVariable = false, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
+  const about = runbook();
+  for (const choice of about.droids.choices.slice(0, 2)) {
+    choice.details = { title: choice.value, maker: "", rows: [], note: "" };
+    choice.crew = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]]
+      .map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
+  }
+  about.fields.push({ name: "crew", value, by_variable: byVariable });
+  const all = await opened({ about }, {});
+  all.page.answers = { ...answers({ about }), models };
+  const { page } = all, face = page.$("droid-bay").querySelector(".press");
+  return {
+    ...all, face, words: page.$("crew-words"),
+    async open() { face.click(); await page.settle(); },
+    press(part, number) { page.$(part).children[number].click(); },
+    async sent() { return (await all.submit()).at(-1).crew; },
+  };
+}
+
+test("pressing the medallion picks a model for a role, and the run gets it", async () => {
+  const { page, open, press, sent, says } = await crewed();
+  await open();
+  assert.equal(page.$("models").open, true);
+  press("model-list", 1);   // the planner's: it has only low effort
+  press("crew", 1);         // the coder, on an older model
+  assert.equal(page.$("use-newer").hidden, false);
+  page.$("use-newer").click();
+  press("efforts", 2);
+  assert.match(says.textContent, /2 changed\.$/);
+  assert.equal(await sent(), "planner=quick:low, coder=new:high");
+});
+
+test("what is usual isn't sent", async () => {
+  const { page, open, press, sent, says } = await crewed({ value: "coder = new:high" });
+  await open();
+  press("model-list", 1);
+  page.$("usual").click();
+  assert.doesNotMatch(says.textContent, /changed\.$/);
+  assert.equal(await sent(), "");
+});
+
+test("going back to usual stops a variable from filling it again", async () => {
+  const { page, open, sent } = await crewed({ value: "coder=new:high", byVariable: true });
+  assert.equal(await sent(), "coder=new:high");
+  await open();
+  page.$("usual").click();
+  assert.equal(await sent(), ",");
+});
+
+test("a coder with its reviewer's model is pointed out", async () => {
+  const { open, press, words } = await crewed({ value: "coder=new" });
+  await open();
+  press("crew", 1);
+  assert.match(words.textContent, /^The coder has the same model as the enforcer/);
+});
+
+test("each droid keeps its own models", async () => {
+  const { latch, keyOf, sent } = await crewed({ value: "coder=new:high" });
+  for (const [droid, crew] of [["ClaudeCode", ""], ["Codex", "coder=new:high"]]) {
+    latch.click();
+    keyOf(droid).click();
+    assert.equal(await sent(), crew);
+  }
+});
+
+test("a crew that can't be read is sent as it is, so the run can say why", async () => {
+  const { open, words, sent } = await crewed({ value: "codr=new" });
+  await open();
+  assert.match(words.textContent, /can't be read.*codr=new/);
+  assert.equal(await sent(), "codr=new");
+});
+
+test("the usual models are there when the AI doesn't say", async () => {
+  const { page, open, words } = await crewed({ models: noAnswer });
+  await open();
+  assert.equal(page.$("model-list").children.length, 2);
+  assert.match(words.textContent, /didn't say which models it has/);
+});
+
+test("the medallion can't be pressed without a crew, or while a run has it", async () => {
+  const bare = await opened();
+  assert.equal(bare.page.$("droid-bay").querySelector(".press").hidden, true);
+  const { page, face, open } = await crewed();
+  assert.equal(face.hidden, false);
+  page.answers = { ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Codex", crew: "" } }), about: page.answers.about };
+  await page.second();
+  await open();
+  assert.equal(page.$("models").open, false);
+});

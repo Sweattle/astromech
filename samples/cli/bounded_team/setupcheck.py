@@ -19,7 +19,7 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import CLAUDE_CODE, clean_environment
 from .candidate import set_aside
-from .roles import CREWS, crew
+from .roles import CREWS, crew, plain_model
 from .runlog import Level, RunLog, Speaker
 from .vendors import vendor
 
@@ -126,7 +126,7 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
     """What is wrong with the models that were set. The log says which will be used."""
     models = parameters.get("models") or CLAUDE_CODE
     try:
-        team = crew(models, parameters)
+        team = crew(models, parameters.get("crew", ""))
     except PreIssuanceFailure as error:
         return [str(error)]
     using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
@@ -137,7 +137,7 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
     log.write(Speaker.ASTROMECH,
               "Models: " + ", ".join(f"{who} {model}" for who, model in using))
     same = [role.speaker.value for role in (team.enforcer, team.code_reviewer)
-            if role.model == team.coder.model]
+            if plain_model(role) == plain_model(team.coder)]
     if same:
         log.write(Speaker.ASTROMECH, f"The Coder has the same model as the {' and the '.join(same)}"
                   ", so they are more likely to miss the same things", Level.WARNING)

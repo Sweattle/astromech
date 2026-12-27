@@ -7,10 +7,12 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="page.css">
 <link rel="stylesheet" href="droidhold.css">
+<link rel="stylesheet" href="modelpicker.css">
 <script src="hologram.js" defer></script>
 <script src="droidmachine.js" defer></script>
 <script src="droidhologram.js" defer></script>
 <script src="droidhold.js" defer></script>
+<script src="modelpicker.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
@@ -142,6 +144,28 @@
   <input id="narrow" type="text" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false">
   <div id="things" class="list"></div>
   <p id="picker-count" role="status"></p>
+</dialog>
+
+<dialog id="models" class="metal" aria-labelledby="models-title">
+  <header><h2 id="models-title"></h2></header>
+  <div id="models-body">
+    <section id="crew-pane" aria-label="Crew">
+      <div id="crew-who"><img id="crew-face" alt=""><div><b id="crew-ai"></b><small id="crew-maker"></small></div></div>
+      <div id="crew" role="radiogroup" aria-label="Roles"></div>
+    </section>
+    <section id="role-pane" aria-labelledby="role-name">
+      <div id="role-head"><div><h3 id="role-name"></h3><p id="role-does"></p></div><button id="spread" type="button" class="plain"></button></div>
+      <div id="model-head"><h3 id="model-word">Model</h3><label id="older" class="tick"><input id="older-on" type="checkbox"> Older versions</label></div>
+      <div id="model-list" role="radiogroup" aria-labelledby="model-word"></div>
+      <h3 id="effort-word">Effort</h3>
+      <div id="efforts" role="radiogroup" aria-labelledby="effort-word"></div>
+    </section>
+  </div>
+  <footer>
+    <div id="crew-says"><span id="crew-words" role="status"></span><button id="use-newer" type="button" class="plain" hidden></button></div>
+    <button id="usual" type="button" class="plain">Back to usual</button>
+    <button id="models-done" type="button" class="plain">Done</button>
+  </footer>
 </dialog>
 
 <dialog id="library" class="metal" aria-labelledby="library-title" closedby="none">

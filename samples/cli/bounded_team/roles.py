@@ -8,15 +8,16 @@ copy. Changing this file never changes a contract that already exists.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from astromech.models import Choice, Details, Parameter
+from astromech.models import Choice, CrewRole, Details, Model, Parameter
 from astromech.operations import PreIssuanceFailure
 
 from . import codex, gemini, grok
 from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role, not_ready
+from .modellist import EFFORTS, claude_models, name_of
 from .runlog import Speaker
 
 
@@ -82,60 +83,59 @@ CREWS = {
         Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
         Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
 }
-# What the panel calls each model above. A new one needs its name here.
-_NAMES = {
-    _OPUS: "Opus 5.6", _SONNET: "Sonnet 5.6",
-    _SOL: "GPT-6.2 Sol", _OLDER_SOL: "GPT-6.1 Sol",
-    _GROK: "Grok 4.7", _OLDER_GROK: "Grok 4.6",
-    _HELIUM: "Gemini Helium", _HYDROGEN: "Gemini Hydrogen",
+# What the `crew` parameter calls each role, and what it does.
+_JOBS = {
+    "planner": "Writes the plan",
+    "coder": "Writes the code",
+    "enforcer": "Checks the requirements",
+    "code-reviewer": "Reviews the code",
+    "release-manager": "Checks the result",
+    "lens-reviewer": "Reviews the plan",
 }
-# The AIs whose models can be set for each role, and how those settings' names begin.
-_PREFIX = {CLAUDE_CODE: "claude", CODEX: "codex"}
 
 
-def _details(models: str, title: str, maker: str) -> Details:
-    """Who does what in this AI's usual team, for the panel."""
+def _choice(models: str, droid: str, title: str, maker: str, check: Callable[[], str],
+            find_models: Callable[[], Sequence[Model]]) -> Choice:
+    """This AI for the panel, with who does what in its usual team."""
     team = CREWS[models]
-    everyone = (team.planner, *team.team, team.lens_reviewer)
-    writers = [role.speaker.value for role in everyone if "Edit" in role.tools]
-    note = f"Only the {' and the '.join(writers)} can change files."
-    return Details(title, f"Made by {maker}", tuple(
-        ("Lens Temper" if role is team.lens_reviewer else role.speaker.value,
-         _NAMES[role.model], f"{role.effort} effort") for role in everyone),
-        f"Its usual models. {note}" if models in _PREFIX else note)
+    crew = tuple(_for_panel(name, job, getattr(team, _place(name))) for name, job in _JOBS.items())
+    writers = [one.name for one in crew if "Edit" in getattr(team, _place(one.value)).tools]
+    return Choice(
+        models, droid,
+        f"{title}. {name_of(plain_model(team.coder))} codes, {name_of(plain_model(team.planner))} does "
+        "the rest, unless you change them.",
+        Details(title, f"Made by {maker}",
+                tuple((one.name, name_of(one.model), f"{one.effort} effort") for one in crew),
+                f"Its usual models. Only the {' and the '.join(writers)} can change files."),
+        crew, check, find_models)
+
+
+def _for_panel(name: str, job: str, role: Role) -> CrewRole:
+    # Three reviewers share the last role, each with a name of its own.
+    shown = "Lens Temper" if name == "lens-reviewer" else role.speaker.value
+    return CrewRole(name, shown, job, plain_model(role), role.effort,
+                    "coder" if name in ("enforcer", "code-reviewer") else "")
+
+
+def plain_model(role: Role) -> str:
+    """Its model, without the effort that Gemini's names end with."""
+    return role.model.removesuffix(f"-{role.effort}")
+
+
+def _place(name: str) -> str:
+    return name.replace("-", "_")
 
 
 # Plan asks for one of them, and writes it in the contract for the other runbooks.
 MODELS = Parameter(
     "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
-        Choice(CLAUDE_CODE, "AN-C2",
-               "Claude Code. Sonnet 5.6 codes, Opus 5.6 does the rest, unless you set them.",
-               _details(CLAUDE_CODE, "Claude Code", "Anthropic"), not_ready),
-        Choice(CODEX, "C0-DX",
-               "Codex. GPT-6.1 Sol codes, GPT-6.2 Sol does the rest, unless you set them.",
-               _details(CODEX, "Codex", "OpenAI"), codex.not_ready),
-        Choice(GROK, "GR-0K", "Grok. Grok 4.6 codes, Grok 4.7 does the rest.",
-               _details(GROK, "Grok", "xAI"), grok.not_ready),
-        Choice(GEMINI, "GM-N1", "Gemini. Gemini Hydrogen codes, Gemini Helium does the rest.",
-               _details(GEMINI, "Gemini", "Google"), gemini.not_ready),
+        _choice(CLAUDE_CODE, "AN-C2", "Claude Code", "Anthropic", not_ready, claude_models),
+        _choice(CODEX, "C0-DX", "Codex", "OpenAI", codex.not_ready, codex.models),
+        _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
+        _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
     ))
-
-# Each role's model can be set, for each AI on its own, so that changing AI never hands
-# one a model that only the other has. Grok's and Gemini's can't be set yet.
-# The name's end, who it is, and its place in a Crew.
-_CAN_SET = (
-    ("planner", "the Planner", "planner"),
-    ("coder", "the Coder", "coder"),
-    ("enforcer", "the Enforcer", "enforcer"),
-    ("code-reviewer", "the Code Reviewer", "code_reviewer"),
-    ("release-manager", "the Release Manager", "release_manager"),
-    ("lens-temper", "the Lens Temper reviewers", "lens_reviewer"),
-)
-ROLE_MODELS = tuple(
-    Parameter(f"{prefix}-{ending}",
-              f"The model for {who}, with {models}. Left empty: "
-              f"{getattr(CREWS[models], place).model}")
-    for models, prefix in _PREFIX.items() for ending, who, place in _CAN_SET)
+CREW = Parameter(
+    "crew", f"Models that aren't the usual ones, such as coder={_SOL}:high")
 # It goes on a command line, which on Windows can pass through a .cmd file.
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")
 
@@ -158,31 +158,51 @@ TRIES = (_JUDGES + 1, _JUDGES)
 RETRIES = 2
 
 
-def crew(models: str, parameters: Mapping[str, str] | None = None) -> Crew:
-    """The AI's usual team, with the models that Plan's parameters set."""
+def crew(models: str, changes: str = "") -> Crew:
+    """The AI's usual team, with the changes that Plan's `crew` parameter makes."""
     if models not in CREWS:
         raise PreIssuanceFailure(
             f"start a new run with --models {' or '.join(CREWS)}, not {models or 'nothing'}")
-    team = CREWS[models]
-    if models not in _PREFIX:
-        return team
-    for ending, _, place in _CAN_SET:
-        name = f"{_PREFIX[models]}-{ending}"
-        if model := (parameters or {}).get(name, "").strip():
-            if not _MODEL_NAME.fullmatch(model):
-                raise PreIssuanceFailure(f"{name}: {model!r} isn't the name of a model")
-            if models == CLAUDE_CODE and "claude-" not in model:
-                raise PreIssuanceFailure(
-                    f"{name}: give the full name of a Claude model, such as {_OPUS}, not {model}")
-            team = replace(team, **{place: replace(getattr(team, place), model=model)})
-    return team
+    changed: dict[str, Role] = {}
+    for change in filter(None, map(str.strip, changes.split(","))):
+        name, _, wanted = (part.strip() for part in change.partition("="))
+        if name not in _JOBS:
+            raise PreIssuanceFailure(
+                f"crew: there is no role called {name!r}: pick {', '.join(_JOBS)}")
+        place = _place(name)
+        if place in changed:
+            raise PreIssuanceFailure(f"crew: {name} is there twice")
+        changed[place] = _with_model(getattr(CREWS[models], place), name, wanted)
+    return replace(CREWS[models], **changed)
+
+
+def _with_model(role: Role, name: str, wanted: str) -> Role:
+    """This role with a model written as `model` or `model:effort`."""
+    model, _, effort = wanted.rpartition(":")
+    if not model or not effort.isalpha():  # a model's own name can have a colon, as in v1:0
+        model, effort = wanted, ""
+    elif effort not in EFFORTS:
+        raise PreIssuanceFailure(
+            f"crew: {name}: {effort!r} isn't an effort: pick {', '.join(EFFORTS)}")
+    if not _MODEL_NAME.fullmatch(model):
+        raise PreIssuanceFailure(f"crew: {name}: {model!r} isn't the name of a model")
+    if role.models == CLAUDE_CODE and "claude-" not in model:
+        raise PreIssuanceFailure(
+            f"crew: {name}: give the full name of a Claude model, such as {_OPUS}, not {model}")
+    if role.models == GEMINI:  # its names end with the effort
+        start, _, ending = model.rpartition("-")
+        if ending in EFFORTS:
+            model, effort = start, effort or ending
+        effort = effort or role.effort
+        model = f"{model}-{effort}"
+    return replace(role, model=model, effort=effort or role.effort)
 
 
 def terms(run_id: str, repo: str, branch: str, models: str = CLAUDE_CODE,
-          parameters: Mapping[str, str] | None = None) -> dict[str, Any]:
+          changes: str = "") -> dict[str, Any]:
     """The part of a contract the Planner has no say in: the team and its limits,
     and the project's repo and branch."""
-    team = crew(models, parameters)
+    team = crew(models, changes)
     minutes, dollars, more_dollars = _most_it_could_use(team)
     # A crew that can't be held to dollars has none.
     cost = ({"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars}

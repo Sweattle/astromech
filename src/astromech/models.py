@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from types import MappingProxyType
-from typing import Callable, Iterator, Mapping
+from typing import Callable, Iterator, Mapping, Sequence
 
 _STAGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -101,6 +101,30 @@ class Details:
 
 
 @dataclass(frozen=True)
+class Model:
+    """A model that an AI has. `newer` is the newest version of it, if this isn't that one."""
+
+    value: str
+    name: str
+    description: str = ""
+    efforts: tuple[str, ...] = ()
+    newer: str = ""
+
+
+@dataclass(frozen=True)
+class CrewRole:
+    """One role in an AI's team, with the model and effort it usually has. `value` is what
+    the parameter called crew calls it, and `reviews` is the role whose work it judges."""
+
+    value: str
+    name: str
+    description: str
+    model: str
+    effort: str
+    reviews: str = ""
+
+
+@dataclass(frozen=True)
 class Choice:
     """One of the values a parameter can have. `value` is what a run gets and what is
     typed on the command line. The panel shows `name` and `description` instead, and
@@ -109,14 +133,19 @@ class Choice:
     `check` says what stops this choice from being used on this computer and what to do
     about it, or "" if nothing does. The panel calls it now and then, on a thread, and
     holds Run while there is something. If it can't tell it should raise, which holds
-    nothing. It should be quick and free."""
+    nothing. It should be quick and free.
+
+    `crew` is the team this AI has, and `models` finds out which models it could have. The
+    panel then has a picker for them, which fills in a parameter called crew."""
 
     value: str
     name: str = ""
     description: str = ""
     details: Details = Details()
+    crew: tuple[CrewRole, ...] = ()
     # Only for the panel, so a choice with one is still the same choice.
     check: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+    models: Callable[[], Sequence[Model]] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

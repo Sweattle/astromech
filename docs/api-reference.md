@@ -428,11 +428,25 @@ default must be one of them, or it raises `ValueError`.
 
 ### `Choice` (frozen dataclass)
 
-`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), check: Callable[[], str] | None = None)`
+`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), crew: tuple[CrewRole, ...] = (), check: Callable[[], str] | None = None, models: Callable[[], Sequence[Model]] | None = None)`
 
 One value a parameter can have. `value` is what a run gets; the panel shows the others.
 `check` returns what stops it from being used here and what to do, or `""`. The panel calls
 it in the background and holds **Run** on a problem. It should raise if it can't tell.
+`crew` and `models` are for the model picker: the roles, and the models they could have.
+
+### `CrewRole` (frozen dataclass)
+
+`CrewRole(value: str, name: str, description: str, model: str, effort: str, reviews: str = "")`
+
+One role in a choice's `crew`, with its usual model and effort. `value` is what the `crew`
+parameter calls it. `reviews` is the role whose work it judges.
+
+### `Model` (frozen dataclass)
+
+`Model(value: str, name: str, description: str = "", efforts: tuple[str, ...] = (), newer: str = "")`
+
+A model an AI has. `newer` is the `value` of the newest version, if this isn't that one.
 
 ### `Details` (frozen dataclass)
 

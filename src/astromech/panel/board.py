@@ -6,7 +6,7 @@ import base64
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from ..sets import (
 from . import images
 from .checks import Checks
 from .driver import Driver, Refused
+from .kept import Kept
 from .limits import Limits
 from .picture import Pictures
 
@@ -64,6 +65,7 @@ class Board:
         self.pictures = Pictures()
         self.limits = Limits()
         self._checks = Checks()
+        self._models = Kept()
 
     @property
     def driver(self) -> Driver:
@@ -443,10 +445,19 @@ class Board:
 
     def checks(self, ask: bool) -> dict[str, Any]:
         """What stops each droid the page shows, as far as is known. `ask` finds out again."""
-        with self._lock:
-            order = [*reversed(self._drivers[:self._at + 1]), *self._drivers]  # as in _droids
-        every = (driver.checks() for driver in order)
+        every = (driver.checks() for driver in self._droid_order())
         return self._checks.of(next((one for one in every if one is not None), {}), ask)
+
+    def models(self, name: str) -> dict[str, Any]:
+        """The models this droid could use. An empty list means nobody knows."""
+        every = (driver.models() for driver in self._droid_order())
+        find_out = next((one for one in every if one is not None), {}).get(name)
+        return {"models": [asdict(model) for model in self._models.of(name, find_out)]
+                if find_out else []}
+
+    def _droid_order(self) -> list[Driver]:
+        with self._lock:
+            return [*reversed(self._drivers[:self._at + 1]), *self._drivers]  # as in _droids
 
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is

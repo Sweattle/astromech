@@ -46,6 +46,7 @@ const DroidHold = (() => {
     </div>
     <div class="bezel"></div>
     <div class="bolts"><i><b></b></i><i><b></b></i></div>
+    <button type="button" class="press" hidden></button>
     <div class="latch-place"><button type="button" class="latch"><span></span></button></div>
     <div class="ring" hidden></div>
   </div>
@@ -100,14 +101,15 @@ const DroidHold = (() => {
   // box is, and `held` says why a run can't start with what is showing.
   // `changed` is told what is showing. `play` makes a sound, and `quiet` stops them.
   // `hologram` is droidhologram.js's, which says more about the droid you point at.
-  function on(place, { changed, play, quiet, hologram }) {
+  // `pressed` is called when the medallion is, while `pressable` is on.
+  function on(place, { changed, play, quiet, hologram, pressed }) {
     place.innerHTML = INSIDE;
     const part = (name) => place.querySelector(name);
     const well = part(".well"), carrier = part(".carrier"), crossbar = part(".crossbar");
     const home = part(".home"), bay = part(".all"), quick = part(".quick"), rack = part(".rack");
     const socket = part(".socket"), yoke = part(".yoke"), coin = part(".coin");
     const sides = [...place.querySelectorAll(".side")], bolts = [...place.querySelectorAll(".bolts b")];
-    const latch = part(".latch"), ring = part(".ring"), said = part("[role=status]");
+    const latch = part(".latch"), ring = part(".ring"), said = part("[role=status]"), face = part(".press");
     const reeds = Array.from({ length: REEDS }, (_, at) => {
       const reed = document.createElement("i");
       reed.className = "reed";
@@ -126,6 +128,7 @@ const DroidHold = (() => {
     let faces = [null, null];  // whose picture is on each side of the medallion
     let open = false;       // the bay is out, or on its way
     let locked = false;
+    let pressable = false;  // the medallion opens something
     let busy = false, turning = false;
     let move = 0;           // tells one movement from the next
     const motions = new Set();
@@ -217,6 +220,13 @@ const DroidHold = (() => {
       latch.classList.toggle("worded", words !== "");
     }
 
+    // The button over the medallion. It stays while the medallion turns, so the keyboard's
+    // place isn't lost, and `busy` holds its press back.
+    function showFace() {
+      face.hidden = open || !pressable;
+      face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""} models`);
+    }
+
     function eye(lit) {
       cancelAnimationFrame(eyeFrame);
       const enabled = lit && shown === SPLICE.value;
@@ -278,6 +288,7 @@ const DroidHold = (() => {
       for (const motion of motions) motion.cancel();
       motions.clear();
       showLatch();
+      showFace();
       eye(!open);
       light();
     }
@@ -340,6 +351,7 @@ const DroidHold = (() => {
       const [leaving, coming] = toBay ? [home, bay] : [bay, home];
       open = toBay;
       showKeys();  // so Tab goes to the picked one again
+      showFace();
       // The key you pressed is about to go, so the latch looks after the keyboard's place.
       if (leaving.contains(document.activeElement)) latch.focus({ preventScroll: true });
       leaving.inert = coming.inert = true;
@@ -392,6 +404,11 @@ const DroidHold = (() => {
       if (busy || locked) return;
       play("click");
       swap(!open);
+    });
+    face.addEventListener("click", () => {
+      if (busy || locked) return;
+      play("click");
+      pressed();
     });
     // Beside the medallion the arrow keys pick, as they do for any radio button. In the bay
     // they only move, because picking puts the bay away.
@@ -613,6 +630,10 @@ const DroidHold = (() => {
         if (held() !== before) tell();
       },
       set disabled(state) { lock(Boolean(state)); },
+      set pressable(state) {
+        pressable = state;
+        showFace();
+      },
     };
   }
 

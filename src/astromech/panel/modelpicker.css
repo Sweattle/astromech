@@ -1,0 +1,73 @@
+/* The model picker, on a plate of its own. modelpicker.js fills it in. */
+#models { width: min(1060px, 96vw); height: fit-content; max-height: 96vh; overflow-y: auto; font: 17px/1.3 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; }
+#models-body { display: grid; grid-template-columns: 388px minmax(0, 1fr); gap: 44px; padding: 4px 48px 18px; }
+#models h3 { margin: 0; font-size: 16px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: #e6ddcc; text-shadow: 0 1px 2px #000; }
+#models p, #models small { margin: 0; font-size: 16px; color: #c9c5ba; }
+#models footer { display: flex; align-items: center; gap: 12px; padding: 0 48px 26px; }
+#models .plain { flex: none; min-height: 44px; padding: 7px 28px 8px; }
+
+/* Lit from behind, or pressed in: nothing here has an outline, except where light can't show. */
+#models button:focus-visible, #models input:focus-visible { outline: none; }
+#models button:active:enabled { transform: translateY(1px) scale(.985); }
+@media (forced-colors: active) { #models button:focus-visible, #models input:focus-visible { outline: 2px solid; } }
+
+/* The droid, and a tile for each role */
+#crew-who { display: flex; align-items: center; gap: 16px; height: 88px; margin-bottom: 16px; }
+#crew-who img { width: 88px; height: 88px; filter: drop-shadow(0 3px 5px #000a); }
+#crew-ai { display: block; font-size: 26px; line-height: 1.1; }
+#crew, #efforts, #crew-says { border: 3px solid #0000; border-image: url(parts/board.webp) 32 fill / 13px / 0 stretch; }
+#crew { display: grid; gap: 4px; padding: 8px; }
+.crew-tile {
+  display: grid; grid-template-columns: minmax(0, 1fr) 176px; gap: 10px; align-items: center; height: 62px; padding: 0 14px; border: 0; text-align: left; line-height: 1.2; color: #0e0d0c;
+  background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%;
+}
+.crew-tile:hover, .crew-tile:focus-visible { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
+.crew-tile[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
+.crew-tile[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
+.crew-tile > b { font-size: 20px; }
+.crew-tile .uses { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; }
+.crew-tile .uses b { grid-column: 1 / -1; font-size: 19px; font-weight: 400; overflow-wrap: anywhere; }
+#models .crew-tile small { font-size: 15px; color: inherit; }
+.crew-tile em { font-size: 15px; font-style: normal; font-weight: 700; }
+.crew-tile em.older { color: #7d1409; }
+
+/* The role that is lit: its model on square switches, and its effort on a gauge */
+#role-pane { display: flex; flex-direction: column; gap: 14px; }
+#role-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 88px; }
+#models #role-name { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: 0; text-transform: none; color: var(--text); }
+#model-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+#older { flex-direction: row-reverse; margin: 0; color: #c9c5ba; }
+#older input:hover, #older input:focus-visible { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }
+#model-list { display: grid; align-content: start; min-height: 224px; }
+#model-list.older { grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.switch-row { display: grid; grid-template-columns: 36px 142px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 50px; padding: 4px 0; border: 0; text-align: left; background: none; }
+#model-list.older .switch-row { grid-template-columns: 36px minmax(0, 1fr); min-height: 37px; padding: 0; }
+.switch-row b { font-size: 20px; overflow-wrap: anywhere; }
+#model-list.older small { display: none; }
+#models .switch-row small { line-height: 1.15; }
+.switch-row i { width: 36px; height: 36px; background: linear-gradient(#0006, #0006) center / 28px 28px no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
+.switch-row:is(:hover, :focus-visible) i { background: linear-gradient(#ffc56b55, #ffc56b55) center / 28px 28px no-repeat, url(parts/switch-off.webp) center / 100% 100%; box-shadow: 0 0 10px #ffc56b66; }
+.switch-row[aria-checked=true] i { background: url(parts/switch-on.webp) center / 100% 100%; box-shadow: 0 0 10px #ffd58a88; }
+.switch-row[aria-checked=true]:is(:hover, :focus-visible) i { box-shadow: 0 0 20px 3px #ffd58acc; }
+.switch-row:is(:hover, :focus-visible) b { color: #ffe3b3; }
+
+#efforts { display: flex; gap: 5px; padding: 10px 10px 6px; }
+#efforts button { flex: 1; padding: 0; border: 0; font-size: 16px; color: #b4b3ad; background: none; }
+#efforts i { display: block; height: 18px; margin-bottom: 4px; background: url(parts/graph-off.webp) center / 100% 100%; }
+#efforts .green { background-image: url(parts/graph-green.webp); box-shadow: 0 0 6px #2fb34480; }
+#efforts .yellow { background-image: url(parts/graph-yellow.webp); box-shadow: 0 0 6px #e8c21a80; }
+#efforts .red { background-image: url(parts/graph-red.webp); box-shadow: 0 0 8px #f0291aa0; }
+#efforts [aria-checked=true] { font-weight: 600; color: #fff; }
+#efforts button:is(:hover, :focus-visible) { color: #ffe3b3; }
+#efforts button:is(:hover, :focus-visible) i { filter: brightness(1.7); }
+
+/* What there is to say about it */
+#crew-says { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; padding: 0 6px 0 16px; }
+#crew-words { font: 15px/1.3 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
+#models #usual:disabled { opacity: 1; filter: brightness(.45) saturate(.4); }  /* its light is out */
+
+@media (max-width: 900px) {
+  #models-body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 4px 30px 18px; }
+  #models footer { flex-wrap: wrap; padding: 0 30px 26px; }
+  #crew-says { flex-basis: 100%; }
+}

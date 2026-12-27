@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import build, codex
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
-from samples.cli.bounded_team.roles import CREWS, MODELS, ROLE_MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.roles import CREWS, MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
 from tests.bounded_team import PYTHON
@@ -222,13 +223,12 @@ def test_there_is_a_crew_for_every_choice() -> None:
 def test_each_roles_model_can_be_set_and_goes_in_the_contract(
     tmp_path: Path, pretend: PretendCodex,
 ) -> None:
-    chosen = {"codex-planner": "model-a", "codex-coder": " model-b ", "codex-enforcer": "",
-              "codex-release-manager": "model-c", "claude-code-reviewer": "claude-other"}
+    chosen = "planner=model-a, coder = model-b:high ,, release-manager=model-c"
 
     class Chosen(CodexBench):
         @property
         def parameters(self) -> dict[str, str]:
-            return {**super().parameters, **chosen}
+            return {**super().parameters, "crew": chosen}
 
     bench = Chosen(tmp_path)
     pretend.answer(GOOD)
@@ -241,33 +241,48 @@ def test_each_roles_model_can_be_set_and_goes_in_the_contract(
     assert {member["role"]: member["model"] for member in saved["team"]} == {
         "Coder": "model-b", "Enforcer": usual.enforcer.model,
         "Code Reviewer": usual.code_reviewer.model, "Release Manager": "model-c"}
-    assert approved_role(saved, Speaker.CODER).model == "model-b"
-    assert crew(CLAUDE_CODE, chosen).code_reviewer.model == "claude-other"
+    coder = approved_role(saved, Speaker.CODER)
+    assert (coder.model, coder.effort) == ("model-b", "high")
 
 
-def test_every_role_has_a_model_to_set_for_each_ai() -> None:
-    for name, prefix in ((CLAUDE_CODE, "claude"), (CODEX, "codex")):
-        names = [one.name for one in ROLE_MODELS if one.name.startswith(f"{prefix}-")]
-        team = crew(name, {one: "claude-mine" for one in names})
-        roles = (team.planner, *team.team, team.lens_reviewer)
-        assert len(names) == len(roles)
-        assert {role.model for role in roles} == {"claude-mine"}
+@pytest.mark.parametrize("models", CREWS)
+def test_every_role_of_every_ai_can_be_changed(models: str) -> None:
+    names = ("planner", "coder", "enforcer", "code-reviewer", "release-manager", "lens-reviewer")
+    team = crew(models, ",".join(f"{name}=claude-mine:max" for name in names))
+    roles = (team.planner, *team.team, team.lens_reviewer)
+    assert len(roles) == len(names)
+    assert all(role.model.startswith("claude-mine") and role.effort == "max" for role in roles)
+    assert crew(models) == crew(models, " , ") == CREWS[models]
 
 
-@pytest.mark.parametrize("models,name,model", [
-    (CODEX, "codex-coder", "a model"), (CODEX, "codex-coder", "a&calc"),
-    (CODEX, "codex-lens-temper", "--full-auto"), (CLAUDE_CODE, "claude-coder", "opus"),
-    (CLAUDE_CODE, "claude-planner", "gpt-6.2-sol"),
+def test_a_model_without_an_effort_keeps_the_roles_own() -> None:
+    assert crew(CODEX, "coder=model-a").coder.effort == CREWS[CODEX].coder.effort
+    coder = crew(CLAUDE_CODE, "coder=vendor.claude-a-v1:0").coder  # its own colon
+    assert (coder.model, coder.effort) == (
+        "vendor.claude-a-v1:0", CREWS[CLAUDE_CODE].coder.effort)
+
+
+@pytest.mark.parametrize("models,changes,said", [
+    (CODEX, "coder=a model", "coder: 'a model' isn't the name of a model"),
+    (CODEX, "coder=a&calc", "coder: 'a&calc' isn't the name of a model"),
+    (CODEX, "lens-reviewer=--full-auto", "lens-reviewer: '--full-auto' isn't"),
+    (CODEX, "coder", "coder: '' isn't the name of a model"),
+    (CODEX, "coder=model-a:hihg", "coder: 'hihg' isn't an effort: pick low, medium"),
+    (CODEX, "codr=model-a", "no role called 'codr': pick planner, coder"),
+    (CODEX, "coder=model-a, coder=model-b", "coder is there twice"),
+    (CLAUDE_CODE, "coder=opus", "coder: give the full name of a Claude model"),
+    (CLAUDE_CODE, "planner=gpt-6.2-sol", "planner: give the full name of a Claude model"),
 ])
-def test_what_cannot_be_a_model_is_refused(models: str, name: str, model: str) -> None:
-    with pytest.raises(PreIssuanceFailure, match=name):
-        crew(models, {name: model})
+def test_a_change_that_makes_no_sense_is_refused(models: str, changes: str, said: str) -> None:
+    with pytest.raises(PreIssuanceFailure, match=re.escape(said)):
+        crew(models, changes)
 
 
 def test_a_model_codex_does_not_have_stops_the_run_before_it_costs_anything(
     pretend: PretendCodex, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(codex, "codex_models", lambda command: ["model-a", "model-b"])
+    monkeypatch.setattr(codex, "codex_models", lambda command: [
+        {"model": "model-a"}, {"model": "model-b"}])
     assert codex.unknown_models(["model-b", "model-a"]) == []
     [problem] = codex.unknown_models(["model-a", "modle-b", "modle-b"])
     assert "no model called modle-b" in problem and "model-a, model-b" in problem

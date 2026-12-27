@@ -714,6 +714,13 @@ pick, and Escape to put the bay away. During a run the latch says **Locked**.
 Point at a key, or reach it with the keyboard, and a hologram shows which model that droid
 uses for each role. These are its usual models, not ones you have set. Escape turns it off.
 
+**Press the medallion** to choose the [model and effort of each role](#each-roles-model).
+Press a role, then its model. You see the newest of each model, and **Older versions** has
+the rest. The words under the hold count what you changed, **Back to usual** undoes it, and
+each droid keeps its own choices until the page is loaded again. During a run it can't be
+pressed. The lists come from the AIs' own tools, which uses no tokens. Claude Code can't
+list its models, so those come with Astromech.
+
 If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
 say so and what to do, and **Run** stays off while that droid is picked. Sign in, come back to
 the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
@@ -736,6 +743,11 @@ A runbook of your own gets these too:
 - **The hologram** shows each choice's `details`, a
   [`Details`](api-reference.md#details-frozen-dataclass). Without any, it shows the
   name and the description.
+- **The model picker** shows if there is a parameter called `crew` too. Each choice's `crew`
+  says which roles it has and their usual models, and its `models` is a function that returns
+  the ones it could use. The picker fills `crew` in with what was changed, as
+  `role=model:effort, ...`, or with a lone comma to change nothing where a variable would
+  have filled it.
 - **What isn't ready** comes from each choice's `check`, a function that returns what is wrong
   and what to do, or `""`. If it can't tell, it should raise. Without one, nothing is checked.
 - **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
@@ -893,48 +905,51 @@ folder. Leaving the switch off or the parameter unset or blank skips the reviews
 
 #### Each role's model
 
-The bounded team's Plan runbook has a parameter for the model of each role. Claude Code and
-Codex have their own, so changing AI never mixes them up:
+In the panel, press the droid's medallion. It fills in Plan's `crew` parameter, which changes
+the model and the effort of the roles it names. The rest keep their usual ones. To write it
+yourself:
 
-| Role | Claude Code | Codex |
-| --- | --- | --- |
-| Planner | `claude-planner` | `codex-planner` |
-| Coder | `claude-coder` | `codex-coder` |
-| Enforcer | `claude-enforcer` | `codex-enforcer` |
-| Code Reviewer | `claude-code-reviewer` | `codex-code-reviewer` |
-| Release Manager | `claude-release-manager` | `codex-release-manager` |
-| All three Lens Temper reviewers | `claude-lens-temper` | `codex-lens-temper` |
+```text
+coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
+```
 
-Left empty, a role uses its usual model, which the parameter's description names. To keep
-your choices in a [variable group](#variable-groups), use a variable for each one in the
-set. Give each an empty value in the set's own variables, so a group only needs the ones
-you want to change:
+- **Roles:** `planner`, `coder`, `enforcer`, `code-reviewer`, `release-manager`, and
+  `lens-reviewer` for all three Lens Temper reviewers.
+- **Effort** is optional: `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Not every model
+  has them all.
+- **The names are for the AI you pick,** so change `crew` when you change AI.
+
+To keep your choices in a [variable group](#variable-groups), use a variable in the set. Give
+it an empty value in the set's own variables, so a group only needs it to change something:
 
 ```json
 {
-  "variables": { "CodexCoder": "", "CodexPlanner": "" },
+  "variables": { "Crew": "" },
   "runbooks": [
     {
       "name": "Plan",
       "runbook": "samples.cli.bounded_team.plan:runbook",
-      "parameters": { "codex-coder": "$(CodexCoder)", "codex-planner": "$(CodexPlanner)" }
+      "parameters": { "crew": "$(Crew)" }
     }
   ]
 }
 ```
+
+`crew` replaces the twelve parameters in 1.0.0, such as `codex-coder`. A run that still gives
+one is refused.
 
 - **Before any AI is used,** the log says which model each role has. The contract you
   approve lists them too, and Build and Release use those.
 - **Before its first AI call,** Build checks that AI and those models again, and so does a
   Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
   run it again.
-- **Codex:** a model you don't have stops the run at the start, with the ones you do have.
+- **Codex, Grok and Gemini:** a model you don't have stops the run at the start.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
-
-- **Grok's and Gemini's** models can't be set yet.
+- **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and
+  `gemini-4-neon-high` are the same.
 
 #### Grok
 

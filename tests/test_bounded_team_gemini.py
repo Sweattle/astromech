@@ -14,7 +14,7 @@ import pytest
 
 from samples.cli.bounded_team import gemini
 from samples.cli.bounded_team.agent import GEMINI, AgentStopped, BadAnswer, Role
-from samples.cli.bounded_team.roles import CREWS, ROLE_MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.roles import CREWS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
 from samples.cli.bounded_team.vendors import ask
@@ -314,10 +314,19 @@ def test_agy_must_be_installed_and_signed_in_and_have_the_models(
     assert not pretend.calls
 
 
-def test_its_models_say_their_effort_and_cannot_be_set_yet() -> None:
+def test_its_models_say_their_effort() -> None:
     team = CREWS[GEMINI]
     for role in (team.planner, *team.team, team.lens_reviewer):
         assert role.model.startswith("gemini-") and role.model.endswith(f"-{role.effort}")
     assert team.coder.model not in {team.enforcer.model, team.code_reviewer.model}
-    assert not [one.name for one in ROLE_MODELS if one.name.startswith("gemini-")]
-    assert crew(GEMINI, {"claude-coder": "claude-mine"}) == team
+
+
+@pytest.mark.parametrize("wanted,model,effort", [
+    ("gemini-4-neon:low", "gemini-4-neon-low", "low"),
+    ("gemini-4-neon-low", "gemini-4-neon-low", "low"),
+    ("gemini-4-neon-low:high", "gemini-4-neon-high", "high"),
+    ("gemini-4-neon", "gemini-4-neon-medium", "medium"),
+])
+def test_a_changed_model_says_its_effort_too(wanted: str, model: str, effort: str) -> None:
+    coder = crew(GEMINI, f"coder={wanted}").coder
+    assert (coder.model, coder.effort) == (model, effort)

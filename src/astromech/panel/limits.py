@@ -14,15 +14,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from ..processtree import ProcessTree, ask_program
+from .kept import Kept
 
-_KEEP_SECONDS = 60  # an answer is used again for this long
 _WAIT_SECONDS = 30
 _WINDOWS = {300: "5 hours", 10080: "Week"}  # minutes, as Codex gives them
 # Other parts can come before when it resets, such as "day 1 of 7".
@@ -40,23 +39,12 @@ class Limits:
 
     def __init__(self, readers: Mapping[str, Callable[[], list[Limit]]] | None = None) -> None:
         self._readers = readers if readers is not None else READERS
-        self._locks = {name: threading.Lock() for name in self._readers}
-        self._known: dict[str, tuple[float, list[Limit]]] = {}
+        self._kept = Kept()
 
-    def of(self, name: str) -> dict[str, list[Limit]]:
+    def of(self, name: str) -> dict[str, Sequence[Limit]]:
         """An empty list means nobody knows."""
-        if name not in self._readers:
-            return {"limits": []}
-        with self._locks[name]:
-            asked, limits = self._known.get(name, (None, []))
-            if asked is None or time.monotonic() - asked > _KEEP_SECONDS:
-                try:
-                    limits = self._readers[name]()
-                except (OSError, ValueError, LookupError, TypeError, AttributeError,
-                        subprocess.SubprocessError):
-                    limits = []
-                self._known[name] = time.monotonic(), limits
-            return {"limits": limits}
+        read = self._readers.get(name)
+        return {"limits": self._kept.of(name, read) if read else []}
 
 
 def find_codex() -> tuple[str, ...] | None:
@@ -80,11 +68,12 @@ def ask_codex(codex: Sequence[str]) -> list[Limit]:
     return from_codex(said["rateLimits"]) if said else []
 
 
-def codex_models(codex: Sequence[str]) -> list[str]:
-    """The models this person can use, or none if Codex can't say. It uses no tokens."""
+def codex_models(codex: Sequence[str]) -> list[dict[str, Any]]:
+    """What Codex says of each model this person can use, or none if it can't say. It uses
+    no tokens."""
     try:
         said = _codex_says(codex, "model/list", {"includeHidden": True})
-        return [str(one["model"]) for one in said["data"]] if said else []
+        return [one for one in said["data"] if one["model"]] if said else []
     except (OSError, ValueError, KeyError, TypeError):
         return []
 

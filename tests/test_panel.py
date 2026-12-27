@@ -14,6 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -27,7 +28,7 @@ import astromech
 from astromech import cli
 from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
-from astromech.models import Choice, Details
+from astromech.models import Choice, CrewRole, Details, Model
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
 from astromech.panel.driver import Commands
@@ -654,6 +655,46 @@ def test_a_check_stays_out_of_the_page_and_out_of_what_a_choice_is(tmp_path: Pat
         assert '"check"' not in json.dumps(shown)
 
 
+def _with_models(tmp_path: Path, *found: Model) -> tuple[Driver, list[str]]:
+    """A droid that says which models it has, and a note of each time it was asked."""
+    asked: list[str] = []
+
+    def models() -> list[Model]:
+        asked.append("Codex")
+        if not found:
+            raise OSError("it isn't installed")
+        return list(found)
+
+    role = CrewRole("coder", "Coder", "Writes the code", "sol", "medium", "")
+    choice = Choice("Codex", "C0-DX", crew=(role,), models=models)
+    assert choice == replace(choice, models=None) and "models=" not in repr(choice)
+    driver = _with_status(tmp_path, outcome="succeeded")
+    driver._fields = (Field("models", choices=(choice, Choice("Grok"))), Field("crew"))
+    return driver, asked
+
+
+def test_a_droids_models_are_asked_for_once(tmp_path: Path) -> None:
+    driver, asked = _with_models(tmp_path, Model("sol", "Sol", "Fast", ("low",), "newer-sol"))
+    board = Board(driver)
+    for _ in range(2):
+        assert board.models("Codex") == {"models": [{
+            "value": "sol", "name": "Sol", "description": "Fast", "efforts": ("low",),
+            "newer": "newer-sol"}]}
+        assert board.models("Grok") == board.models("Else") == {"models": []}
+    assert asked == ["Codex"]
+    # The page gets the crew with the droid, and the models only when it asks.
+    droids = json.loads(json.dumps(driver.droids()))
+    assert droids["choices"][0]["crew"][0]["model"] == "sol"
+    assert all("models" not in choice for choice in droids["choices"])
+
+
+def test_a_droid_that_cannot_say_which_models_it_has_is_no_trouble(tmp_path: Path) -> None:
+    driver, _ = _with_models(tmp_path)
+    assert Board(driver).models("Codex") == {"models": []}
+    driver._fields = ()
+    assert Board(driver).models("Codex") == {"models": []}
+
+
 def test_splice_is_only_on_the_page() -> None:
     script = (PANEL / "droidhold.js").read_text(encoding="utf-8")
     [splice] = re.findall(r'const SPLICE = \{ value: "(\w+)"', script)
@@ -704,7 +745,7 @@ def test_every_file_the_page_needs_is_installed_with_it() -> None:
 
 def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
     for name in ("droidhold.js", "droidhologram.js", "droidmachine.js", "droidhold.css",
-                 "page.html"):
+                 "modelpicker.js", "modelpicker.css", "page.html"):
         text = (PANEL / name).read_text(encoding="utf-8")
         assert not re.search(r"<style|\sstyle=|\son\w+=\"|data:audio|;base64,", text), name
 
@@ -952,10 +993,11 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1"):
+        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1", "/models?of=Codex"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
+    assert json.loads(_ask(server, "GET", "/models?of=Codex")[1]) == {"models": []}
     assert server.server_address[0] == "127.0.0.1"
 
 

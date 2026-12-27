@@ -129,21 +129,30 @@ function addBox(name, help, value, required, note = "") {
   const shows = name === about.show?.parameter;
   if (shows) box.setAttribute("aria-label", called(name));
   else label.append(element("b", called(name)));
+  // What it's for shows when it's pointed at, so the plate has only its labels.
   label.title = [help, note].filter(Boolean).join("\n");
-  box.title = value;  // a long path doesn't fit in the box
-  box.addEventListener("input", () => { box.title = box.value; });
+  box.setAttribute("aria-description", help);
+  const tell = () => { box.title = box.value || label.title; };  // a long path doesn't fit in the box
+  tell();
+  box.addEventListener("input", tell);
   box.addEventListener("change", showText);
   label.append(box);
-  // An empty box says what it's for, or why nothing filled it.
-  if (!value && (note || help)) label.append(element("span", note || help, note ? "note" : ""));
+  if (!value && note) label.append(element("span", note, "note"));  // why nothing filled it
   $(shows ? "request-box" : "fields").append(label);
   return box;
 }
 
-// Buttons that only one of is on. What comes back is used the way a box is.
-function radios(all, choices, picked) {
+// Buttons that only one of is on. What comes back is used the way a box is, and `changed`
+// is told when someone picks another.
+function radios(all, choices, picked, changed = () => {}) {
   let value;
+  function pick(wanted) {
+    if (value === wanted) return;
+    box.value = wanted;
+    changed(wanted);
+  }
   const box = {
+    focus() { (all.find((button) => button.tabIndex === 0) ?? all[0])?.focus(); },
     get value() { return value; },
     set value(wanted) {
       if (value === wanted) return;
@@ -157,13 +166,13 @@ function radios(all, choices, picked) {
     set disabled(locked) { for (const button of all) button.disabled = locked; },
   };
   all.forEach((button, number) => {
-    button.addEventListener("click", () => { box.value = choices[number].value; });
+    button.addEventListener("click", () => pick(choices[number].value));
     button.addEventListener("keydown", (event) => {
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
       if (!step) return;
       event.preventDefault();
       const next = (number + step + all.length) % all.length;
-      box.value = choices[next].value;
+      pick(choices[next].value);
       all[next].focus();
     });
   });
@@ -189,7 +198,9 @@ function addChoices(field) {
   const box = radios(all, field.choices, field.value);
   const row = document.createElement("div");
   row.className = "wide";
-  row.append(element("p", called(field.name)), element("span", field.note || field.description, field.note ? "note" : ""), group);
+  row.title = field.description;
+  group.setAttribute("aria-description", field.description);
+  row.append(element("p", called(field.name)), ...(field.note ? [element("span", field.note, "note")] : []), group);
   group.append(...all);
   $("fields").append(row);
   return box;
@@ -270,11 +281,18 @@ function build() {
     if (models) boxes.set("models", hold);
     else hold.disabled = true;  // an earlier runbook picked it
   }
+  const crewField = models && about.fields.find((field) => field.name === "crew");
+  if (crewField) {
+    crew ??= ModelPicker.on({ ask, play, changed: showDroidWords });
+    crew.load(about.droids.choices, droid, crewField.value, crewField.by_variable);
+    boxes.set("crew", crew);
+  }
+  if (about.droids) hold.pressable = boxes.has("crew") && crew.usable;
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
   for (const field of about.fields) {
-    if (field === models) continue;
+    if (field === models || field === crewField) continue;
     if (field.choices?.length) {
       boxes.set(field.name, addChoices(field));
       continue;
@@ -472,6 +490,7 @@ const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" 
 // The Droid hold: which AI does the work, and how much of its limits is used.
 const LIMITS_EVERY_MS = 300000;
 let hold = null;       // the hold's own part, once a runbook has needed it
+let crew = null;       // the model picker, once a runbook has needed it
 let droid = null;      // the picked AI
 let limitsFor = null;  // whose limits are showing
 let described = "";    // what the server says of the droid that is showing
@@ -483,7 +502,7 @@ let checksAsked = 0;   // tells one question about the droids from the next
 function addDroids(droids) {
   if (hold === null) {
     const hologram = DroidHologram.on($("droids"), $("droid-bay"));
-    hold = DroidHold.on($("droid-bay"), { changed: showDroid, play, quiet, hologram });
+    hold = DroidHold.on($("droid-bay"), { changed: showDroid, play, quiet, hologram, pressed: () => crew.open() });
     getSounds().catch(() => {});  // it works without them
   }
   hold.load(droids);
@@ -492,6 +511,10 @@ function addDroids(droids) {
 function showDroid(choice) {
   droid = hold.value === null ? null : choice?.value ?? null;  // Splice has no limits
   described = choice?.description ?? "";
+  if (boxes.has("crew")) {
+    crew.show(droid);
+    hold.pressable = crew.usable;
+  }
   showDroidWords();
   startChecks();
   if (droid !== null) {
@@ -504,7 +527,8 @@ function showDroid(choice) {
 }
 
 function showDroidWords() {
-  $("droid-says").textContent = hold.held || described;
+  const changes = boxes.has("crew") ? crew.changes : 0;
+  $("droid-says").textContent = hold.held || (changes ? `${described} ${changes} changed.` : described);
   $("droid-says").classList.toggle("held", hold.held !== "");
 }
 

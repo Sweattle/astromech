@@ -16,7 +16,7 @@ from astromech.operations import PreIssuanceFailure
 from astromech.panel.limits import find_grok
 from samples.cli.bounded_team import agent, grok
 from samples.cli.bounded_team.agent import GROK, AgentStopped, NoAnswer, Role, as_typed
-from samples.cli.bounded_team.roles import CREWS, ROLE_MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.roles import CREWS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
 from samples.cli.bounded_team.vendors import ask
@@ -477,8 +477,3 @@ def test_an_ai_nobody_knows_is_refused(tmp_path: Path) -> None:
     contract = {**terms("plan-1", "a", "main"), "models": "Other"}
     with pytest.raises(AgentStopped, match="no AI called Other"):
         _ask(tmp_path, approved_role(contract, Speaker.CODER))
-
-
-def test_groks_models_cannot_be_set_yet() -> None:
-    assert not [one.name for one in ROLE_MODELS if one.name.startswith("grok-")]
-    assert crew(GROK, {"claude-coder": "claude-mine"}) == CREWS[GROK]

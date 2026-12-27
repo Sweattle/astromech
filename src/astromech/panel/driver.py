@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
-from ..models import Choice
+from ..models import Choice, Model
 from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..runs import describe_failed
 from ..scomp.reader import LogLine, News, read_news
@@ -205,6 +205,13 @@ class Driver:
         if field is None:
             return None
         return {choice.value: choice.check for choice in field.choices if choice.check}
+
+    def models(self) -> dict[str, Callable[[], Sequence[Model]]] | None:
+        """How to find out which models each droid could use, for those that say."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.models for choice in field.choices if choice.models}
 
     def _droid_field(self) -> Field | None:
         field = next((field for field in self._fields if field.name == "models"), None)
@@ -490,11 +497,11 @@ class Driver:
 
 
 def _field_for_page(field: Field) -> dict[str, Any]:
-    """The field as the page gets it. A choice's check is code, so it stays here."""
+    """The field as the page gets it. A choice's check and models are code, so they stay here."""
     shown = asdict(replace(field, choices=tuple(
-        replace(choice, check=None) for choice in field.choices)))
+        replace(choice, check=None, models=None) for choice in field.choices)))
     for choice in shown["choices"]:
-        del choice["check"]
+        del choice["check"], choice["models"]
     return shown
 
 

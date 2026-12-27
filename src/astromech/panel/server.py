@@ -36,6 +36,8 @@ _PAGES = {
     "/droidmachine.js": ("droidmachine.js", "text/javascript; charset=utf-8"),
     "/droidhologram.js": ("droidhologram.js", "text/javascript; charset=utf-8"),
     "/droidhold.js": ("droidhold.js", "text/javascript; charset=utf-8"),
+    "/modelpicker.css": ("modelpicker.css", "text/css; charset=utf-8"),
+    "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
        for ending, kind in (("webp", "image/webp"), ("mp3", "audio/mpeg"))
@@ -74,7 +76,7 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits", "/checks"):
+                                  "/picture", "/image", "/limits", "/models", "/checks"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -94,6 +96,9 @@ class _Handler(LocalPageHandler):
             elif address.path == "/limits":
                 ai = asked.get("of", [""])[0]
                 self._answer(lambda: board.limits.of(ai))
+            elif address.path == "/models":
+                ai = asked.get("of", [""])[0]
+                self._answer(lambda: board.models(ai))
             elif address.path == "/checks":  # it never waits for them
                 again = asked.get("ask") == ["1"]
                 self._answer(lambda: board.checks(again))

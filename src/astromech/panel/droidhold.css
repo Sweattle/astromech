@@ -96,6 +96,14 @@
 #droid-bay .side.splice::after { inset: 15.8% 49.5% 64.2% 30.5%; background: radial-gradient(#ffb082, #ff2412aa 29%, #ff120037 55%, transparent 72%); mix-blend-mode: screen; opacity: var(--optic, 0); }
 #droid-bay .reed { position: absolute; left: 47.8%; top: calc(50% - 1.825cqw); width: 4.4%; height: 3.65cqw; border-block: .36cqw solid #ad916d; backface-visibility: hidden; background: repeating-linear-gradient(90deg, #241c15 0 12%, #9d805d 19%, #d1b087 23%, #5a4934 33%); }
 
+/* The button over it. Light falls on the medallion when it's pointed at, and pressing it
+   pushes it into the plate. */
+#droid-bay .press { position: absolute; z-index: 3; left: 39.5%; top: 15.1%; width: 44.8%; aspect-ratio: 1; border-radius: 50%; mix-blend-mode: screen; opacity: 0; background: radial-gradient(circle at 42% 30%, #ffdca8cc, #ff9a3a66 45%, #ff8a1a22 72%); }
+#droid-bay .press:is(:hover, :focus-visible):enabled { opacity: .75; outline: none; }
+#droid-bay .press:active:enabled { opacity: .3; }
+#droid-bay .well:has(.press:active:enabled) .yoke { transform: translateZ(-1.6cqw); }
+@media (forced-colors: active) { #droid-bay .press:focus-visible { opacity: 1; outline: 2px solid !important; } }
+
 /* The bolts that hold a plate in place */
 #droid-bay .bolts { position: absolute; inset: 0; pointer-events: none; }
 #droid-bay .bolts i { position: absolute; left: .12%; top: 27.45%; width: 4.65%; height: 10.9%; border-radius: .55cqw; background: linear-gradient(#706457, #141412 9%, #050505 15% 83%, #433c33 93%, #8d7b67); box-shadow: inset 0 0 .45cqw #000, 0 .35cqw .42cqw #0b0b0b; }

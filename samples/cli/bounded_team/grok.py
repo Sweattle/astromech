@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from astromech.models import Model
 from astromech.panel.limits import find_grok as find
 
 from .agent import (
@@ -33,6 +34,7 @@ from .agent import (
 )
 from .agentlog import AgentLog
 from .answers import last_object
+from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import RunLog, Speaker
 
 # Grok's names for the tools a role can have.
@@ -77,16 +79,24 @@ def not_ready() -> str:
 def unknown_models(wanted: Sequence[str]) -> list[str]:
     """The models Grok doesn't list for this person. Asking uses no tokens. If it can't say,
     nothing is wrong yet."""
+    return missing(wanted, _have(),
+                   "Grok has no model called {} for you: `grok models` lists those it has")
+
+
+def models() -> list[Model]:
+    """Its own models to pick from. It lists other companies' too, and no efforts, so these
+    are the ones the team has been tried with."""
+    return with_older(Model(model, name_of(model), efforts=EFFORTS[:3])
+                      for model in _have() if model.startswith("grok-"))
+
+
+def _have() -> list[str]:
     grok = find()
     try:
         said = _models(grok) if grok else ""
     except NotStarted:
         said = ""
-    have = re.findall(r"^\s+[-*] (\S+)", said, re.MULTILINE)
-    if not have:
-        return []
-    return [f"Grok has no model called {model} for you: `grok models` lists those it has"
-            for model in dict.fromkeys(wanted) if model not in have]
+    return re.findall(r"^\s+[-*] (\S+)", said, re.MULTILINE)
 
 
 def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Path,
