@@ -751,3 +751,41 @@ test("the medallion can't be pressed without a crew, or while a run has it", asy
   await open();
   assert.equal(page.$("models").open, false);
 });
+
+test("New job is offered for a set, and asks before leaving finished work behind", async () => {
+  const about = { ...runbook(), set: { name: "s", at: 0, runbooks: ["Plan", "Build"], environments: [] } };
+  const boards = [{ state: "succeeded", stages: [] }, { state: "ready", stages: [] }];
+  const { page, count } = await opened({ about, boards });
+  assert.equal(page.$("new-job").hidden, false);
+  page.answers["new-job"] = () => ({});
+  page.$("new-job").send("click");
+  await page.settle();
+  assert.equal(page.$("ask").open, true);
+  assert.match(page.$("ask-says").textContent, /Plan finished, but Build hasn't/);
+  page.$("ask-no").send("click");
+  await page.settle();
+  assert.deepEqual([page.$("ask").open, count("new-job")], [false, 0]);
+});
+
+test("New job asks the server once you say yes, and a runbook alone has no such button", async () => {
+  const about = { ...runbook(), set: { name: "s", at: 0, runbooks: ["Plan", "Build"], environments: [] } };
+  const boards = [{ state: "succeeded", stages: [] }, { state: "ready", stages: [] }];
+  const { page, count } = await opened({ about, boards });
+  page.answers["new-job"] = () => ({});
+  page.$("new-job").send("click");
+  page.$("ask-yes").send("click");
+  await page.settle();
+  assert.equal(count("new-job"), 1);
+  assert.equal((await opened({})).page.$("new-job").hidden, true);
+});
+
+test("the centre panel names the runbook, and keeps a command behind Show fix", async () => {
+  const about = { ...runbook(), set: { name: "s", at: 1, runbooks: ["Plan", "Release"], environments: [] } };
+  const boards = [{ state: "succeeded", stages: [] }, { state: "changed", stages: [] }];
+  const { page } = await opened({ about, boards, state: "changed", message: "It moved.", command: "repin 7" });
+  assert.equal(page.$("runbook-title").textContent, "Release");
+  assert.equal(page.$("why").textContent, "It moved.");
+  assert.equal(page.$("command").hidden, true);
+  page.$("show-fix").send("click");
+  assert.equal(page.$("command").hidden, false);
+});

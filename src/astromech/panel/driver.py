@@ -107,14 +107,20 @@ class Driver:
         self._pressing = threading.Lock()  # one button at a time
         self._lock = threading.Lock()  # guards the fields below
         self._run_id = run_id
+        self.away: str | None = None  # the newest run when a new job began: not ours now
         self._log = self._log_for(run_id) if run_id else None
         self._process: subprocess.Popen[bytes] | None = None
         self._problem: str | None = None  # why the last run never started
 
     # -- the buttons ---------------------------------------------------- #
 
-    def start(self, parameters: Mapping[str, str], resource: str) -> None:
-        """Start a new run. Boxes left empty are left off, so defaults apply."""
+    def start(
+        self, parameters: Mapping[str, str], resource: str,
+        job: tuple[str, str] | None = None,
+    ) -> None:
+        """Start a new run. Boxes left empty are left off, so defaults apply. `job` is
+        a trip's id and this runbook's name in the set: the run is named for them, as
+        `run --set` would name it, unless the trip has had that run already."""
         with self._one_press():
             if self._run_id is not None:
                 raise Refused("There is already a run here. Choose New run first.")
@@ -125,8 +131,12 @@ class Driver:
                 raise Refused("Say what this run acts on.")
             self._check_same_code()
             given = {name: value for name, value in parameters.items() if value != ""}
-            run_id = f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
-            self._launch(run_id, resource.strip(), given)
+            run_id, trip = new_id(), None
+            if job is not None:
+                named = "-".join(job)
+                if Path(named).name == named and self._read_status(named) is None:
+                    run_id, trip = named, job[0]
+            self._launch(run_id, resource.strip(), given, trip)
 
     def carry_on(self, run_id: str) -> None:
         """Run the same run again, with the parameters it began with."""
@@ -175,6 +185,20 @@ class Driver:
             self._expect(run_id, "new")
             with self._lock:
                 self._run_id = self._log = self._process = self._problem = None
+
+    def put_away(self) -> str | None:
+        """For a new job: show no run, and count none from before. The run itself stays.
+        Gives the run that is not to be counted."""
+        with self._one_press():
+            newest = next(iter(self._recent_runs(1)), None)
+            with self._lock:
+                self.away = newest
+                self._run_id = self._log = self._process = self._problem = None
+        return newest
+
+    def _latest(self) -> str | None:
+        newest = next(iter(self._recent_runs(1)), None)
+        return None if newest == self.away else newest
 
     # -- what the page shows -------------------------------------------- #
 
@@ -255,7 +279,7 @@ class Driver:
 
     def newest_run(self) -> Mapping[str, Any] | None:
         """The status of this runbook's newest run, from before the panel opened too."""
-        run_id = next(iter(self._recent_runs(1)), None)
+        run_id = self._latest()
         return self._read_status(run_id) if run_id is not None else None
 
     def pick_up(self, run_id: str) -> None:
@@ -268,7 +292,7 @@ class Driver:
         from before the panel opened. An older one is never used in its place."""
         run_id = self._run_id
         if run_id is None and earlier:
-            run_id = next(iter(self._recent_runs(1)), None)
+            run_id = self._latest()
         status = self._read_status(run_id) if run_id is not None else None
         succeeded = status is not None and status["outcome"] == "succeeded"
         return left_by_run("run", run_id, succeeded, lambda: [])
@@ -285,7 +309,7 @@ class Driver:
         run_id = self._run_id
         last = run_id is None
         if run_id is None:
-            run_id = next(iter(self._recent_runs(1)), None)
+            run_id = self._latest()
         name = f"{run_id}.usage.json"
         if self._log_folder is None or run_id is None or Path(name).name != name:
             return None
@@ -466,12 +490,15 @@ class Driver:
     def _relaunch(self, now: Mapping[str, Any]) -> None:
         self._launch(now["run_id"], now["resource"], now["parameters"])
 
-    def _launch(self, run_id: str, resource: str, parameters: Mapping[str, str]) -> None:
+    def _launch(
+        self, run_id: str, resource: str, parameters: Mapping[str, str], trip: str | None = None,
+    ) -> None:
         log = self._log_for(run_id)
         result = _result_file(log)
         line = self._commands.line(
             "run", f"--run-id={run_id}", f"--resource={resource}",
             f"--started-by={self._user}", f"--result-file={result}",
+            *([f"--trip={trip}"] if trip else []),
             *(f"--parameter={name}={value}" for name, value in parameters.items()))
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -536,3 +563,8 @@ def _out_of_sight() -> dict[str, Any]:
         return {"creationflags": subprocess.CREATE_NO_WINDOW
                 | subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+def new_id() -> str:
+    """For a run, or for a job's trip through a set."""
+    return f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"

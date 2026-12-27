@@ -1021,7 +1021,7 @@ def cmd_run(
     try:
         result = runner.run(
             runbook, run_id=args.run_id, resource_id=args.resource,
-            started_by=args.started_by, parameters=parameters,
+            started_by=args.started_by, parameters=parameters, trip=args.trip,
         )
     except (ParameterError, RunMismatchError) as exc:
         raise UsageError(str(exc)) from exc
@@ -1571,7 +1571,8 @@ def cmd_ui(
                              "pick a set from")
         board = Board(folder=folder.absolute(), open_book=lambda book: _open_book(
             args, svc, book, in_set=True),
-            groups=groups_path(args.groups_file, "sqlite", args.sqlite_path), crews=crews)
+            groups=groups_path(args.groups_file, "sqlite", args.sqlite_path), crews=crews,
+            jobs=crews.with_name("panel-jobs.json"))
         if args.set:
             try:
                 board.load(args.set, given, args.resource)
@@ -2143,6 +2144,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", parents=[common, of_set, filling],
                          help="run or resume a run")
+    run.add_argument("--trip", metavar="ID",
+                     help="with --runbook: record a new run as part of this trip through "
+                          "a set, so that --set commands find it under ID-NAME")
     run.add_argument("--resource", default=env("ASTROMECH_RESOURCE"),
                      help="what the run acts on (one lease per resource) "
                           "[ASTROMECH_RESOURCE]")

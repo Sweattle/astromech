@@ -680,3 +680,50 @@ def test_the_sample_set_loads(open_panel: Open, monkeypatch: pytest.MonkeyPatch)
     board = open_panel(f"--set={root / 'samples/sets/hello.json'}")
     board.use(_page(board), "Test")
     assert board.about()["fields"][0]["value"] == "./hello-test.json"
+
+
+# New job
+
+@pytest.mark.io
+def test_a_new_job_puts_every_run_away_and_the_command_line_finds_what_it_starts(
+    open_panel: Open, folder: Path,
+) -> None:
+    file = _write(folder)
+    board = open_panel(f"--set={file}")
+    board.use(_page(board), "Prod")
+    board.start(_page(board), {}, "")
+    first = _wait(board, "succeeded")["run_id"]
+    _wait(board, "waiting")  # Change has started by itself, and needs its OK
+
+    board.new_job(_page(board))
+    now = board.now()
+    assert (now["run_id"], board.about()["set"]["at"]) == (None, 0)
+    assert [one["state"] for one in now["boards"]] == ["ready", "ready"]
+
+    board.use(_page(board), "Prod")
+    board.start(_page(board), {}, "")
+    second = _wait(board, "succeeded")["run_id"]
+    assert second != first and second.endswith("-Check")
+    out = io.StringIO()
+    job = second.removesuffix("-Check")
+    code = main(["status", f"--set={file}", f"--run-id={job}", "--name=Check", "--store=sqlite"],
+                environ={}, stdout=out)
+    assert code == 0, out.getvalue()
+    assert second in out.getvalue()
+
+
+@pytest.mark.io
+def test_runs_from_before_a_new_job_do_not_come_back(open_panel: Open, folder: Path) -> None:
+    two = [{**SET["runbooks"][0]}, {**SET["runbooks"][1], "name": "Change"}]
+    file = _write(folder, environments={}, variables={"Account": "a", "Region": "west"},
+                  runbooks=two)
+    board = open_panel(f"--set={file}")
+    board.start(_page(board), {}, "")
+    _wait(board, "succeeded")
+    _wait(board, "waiting")
+    assert open_panel(f"--set={file}").about()["set"]["at"] == 1  # it goes on from there
+    board.new_job(_page(board))
+    again = open_panel(f"--set={file}")
+    assert again.about()["set"]["at"] == 0
+    assert [one["state"] for one in again.now()["boards"]] == ["ready", "ready"]
+

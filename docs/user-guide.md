@@ -705,6 +705,13 @@ round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
+**New job**, the square switch beside a [runbook set](#runbook-sets)'s name, puts every runbook's run away, goes back
+to the first and unlocks the Droid hold. The old runs are kept. The runs you start after it are
+named `<job id>-<runbook>` and recorded as that trip, so `astromech status --set FILE --run-id
+<job id>` finds them. If you use **New run** on one runbook and run it again, that run gets an id
+of its own, as before. It asks first if a runbook finished and the last one hasn't, and it is off
+while a run is going.
+
 **Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
 Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
 which can have a different AI for each role. **QW-3N** (Qwen), **DP-S3k** (DeepSeek) and **C0-PLT** (GitHub Copilot) have

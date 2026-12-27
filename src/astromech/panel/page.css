@@ -87,22 +87,31 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #console:has(#droids[hidden]):has(#usage[hidden]) { grid-template-columns: 290px minmax(0, 1fr) 346px; }
 #controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto 1fr / 236px; justify-content: center; }
 #job, #usage { grid-column: 1 / -1; }
-#job { display: grid; grid-template-columns: 1fr 1fr 130px; align-items: center; gap: 14px; }
-#job #set, #job #new { margin: 0; }
-#job #where { display: block; }
-#job #run-id { display: block; text-align: left; }
+#job { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 14px; }
+#job #set, #job #new-job { margin: 0; }
 #controls:has(#droids[hidden]):has(#usage[hidden]) #job { display: block; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) #where, #controls:has(#droids[hidden]):has(#usage[hidden]) #new { margin-top: 10px; }
+#controls:has(#droids[hidden]):has(#usage[hidden]) #new-job { margin-top: 10px; }
 #set { margin-bottom: 10px; }
-#where { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; }
-#new { margin-top: 8px; }
+/* New job: a square switch like the set's, with its name beside it. Its green lamp lights
+   under the pointer, and goes down and out when it is pressed. */
+.switch { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; line-height: 1.2; color: #fff; background: none; }
+#new-job i { flex: none; width: 36px; height: 36px; background: url(parts/recycle-off.webp) center / 100% 100%; }
+#new-job:hover:enabled i, #new-job:focus-visible i { background-image: url(parts/recycle-on.webp); filter: drop-shadow(0 0 7px #3dff6e); }
+#new-job:active:enabled i, #new-job.out i { transform: translateY(2px); background-image: url(parts/recycle-off.webp); filter: none; }
+.switch:disabled { opacity: .5; }
+#job #new-job { grid-column: 2; }
+/* New run, at the head of the runbook it clears */
+#heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-inline: 12px; }
+#heading > div { min-width: 0; }
+#circuit #new { flex: none; width: 130px; }
+#show-fix { align-self: flex-start; margin-left: 12px; }
 #set { display: flex; align-items: center; gap: 12px; width: 100%; padding: 0; border: 0; text-align: left; line-height: 1.2; overflow-wrap: anywhere; background: none; }
 #set i, #environments i, .choices i { flex: none; width: 36px; height: 36px; background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
 #set.on i, #environments [aria-pressed=true] i, .choices [aria-checked=true] i { background: url(parts/switch-on.webp) center / 100% 100%; }
+/* The set's own lamp is the same as Approve's */
+#set i { background: url(parts/approve-off.webp) center / 100% 100%; }
+#set.on i { background: url(parts/approve-on.webp) center / 100% 100%; }
 #set small { display: block; color: var(--quiet); }
-#state { display: block; font-size: 19px; font-weight: 600; }
-#state { flex: none; }
-#run-id { font-size: 11px; text-align: right; color: var(--quiet); overflow-wrap: anywhere; }
 /* Whose tokens the job has used, and the Droid hold: which AI does the work */
 #usage { display: grid; grid-template: auto minmax(100px, 190px) auto / 1fr 244px 1fr; align-content: center; width: 100%; text-align: center; font-size: 13px; }
 #usage h2 { margin: 0 0 4px; font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; color: inherit; }
@@ -184,9 +193,15 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 
 /* In the middle: the parameters, or what needs your OK */
 #circuit { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
-#outcome-title, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
+#heading-name, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
 #why, #command { max-height: 9em; overflow-y: auto; }  /* a long one can't shrink the whole panel */
-#command { display: block; }
+#command { display: block; padding-inline: 12px; }
+#heading-name { padding-inline: 0; margin-bottom: 4px; }
+#runbook-title:empty + .dash, #why:empty { display: none; }
+#run-id { display: block; font-size: 11px; color: var(--quiet); overflow-wrap: anywhere; }
+#new-job { text-align: left; }
+#new-job small { display: block; color: var(--quiet); }
+#command[hidden], #show-fix[hidden] { display: none; }
 #read { max-height: 260px; margin: 0 0 12px; padding: 10px 14px; overflow-y: auto; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; background: #0c0f13; border: 1px solid var(--edge); }
 #form { display: flex; flex-direction: column; flex: 1; }
 main.plate { padding: 16px 26px 14px; border-image: url(parts/params-plate.webp) 56 fill / 38px / 0 stretch; }
@@ -291,7 +306,7 @@ input:disabled { opacity: .7; }
 .hex.red.on { background-image: url(parts/hex-red-on.webp); filter: drop-shadow(0 0 11px #ff2a1acc); }
 .hex.blue.on { background-image: url(parts/hex-blue-on.webp); filter: drop-shadow(0 0 11px #3a52ffdd); }
 #approve { width: 58px; height: 58px; padding: 0; border: 0; background: url(parts/approve-on.webp) center / 100% 100%; }
-#approve:disabled { background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/approve-off.webp) center / 100% 100%; }
+#approve:disabled { background: url(parts/approve-off.webp) center / 100% 100%; }
 /* The small monitor: the logo, until there is something to say or a web page to look at */
 #viewer { width: 288px; margin: 16px auto 0; text-align: center; font-size: 13px; color: var(--quiet); }
 #open-page { position: relative; display: block; padding: 29px 32px 28px; color: inherit; text-decoration: none; }
@@ -305,6 +320,10 @@ input:disabled { opacity: .7; }
 #page-logo::after { content: ""; position: absolute; inset: 0; background: hsl(var(--hue) 100% 72%); mix-blend-mode: multiply; }
 #page-words { position: absolute; inset: 0; display: grid; place-content: center; padding: 14px; font: 17px/1.45 Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; color: hsl(var(--hue) 100% 78%); text-shadow: 0 0 6px hsl(var(--hue) 95% 55%); }
 #page-words.address { font-size: 12px; }
+/* A droid that can't be used: a title, and under it what to do */
+#page-words.nope { text-align: center; white-space: normal; overflow-wrap: normal; }
+#page-words.nope b { font-size: 17px; line-height: 1.3; text-transform: uppercase; }
+#page-words.nope small { display: block; margin-top: 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 #page-picture { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 /* A line that rolls down the glass now and then: page.js says when. */
 #sweep { position: absolute; left: 0; right: 0; top: -34px; height: 34px; z-index: 4; pointer-events: none; opacity: 0; mix-blend-mode: screen;
@@ -320,10 +339,6 @@ input:disabled { opacity: .7; }
 #comlink:focus-visible { border-radius: 50%; }
 #comlink[aria-pressed=false]::after { content: ""; position: absolute; left: 8%; right: 8%; top: calc(50% - 1.5px); height: 3px; border-radius: 2px; background: #ff4a36; box-shadow: 0 0 3px #000; transform: rotate(-45deg); }
 #comlink i { position: absolute; inset: 0; border-radius: 50%; opacity: 0; transition: opacity .4s; background: url(parts/comlink-on.webp) center / 100% 100%; box-shadow: 0 0 12px 1px #5b9dff99; }
-/* A droid that can't be used: a title, and under it what to do */
-#page-words.nope { text-align: center; white-space: normal; overflow-wrap: normal; }
-#page-words.nope b { font-size: 17px; line-height: 1.3; text-transform: uppercase; }
-#page-words.nope small { display: block; margin-top: 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 #side .plate:has(#blue-light.on) #comlink i { opacity: 1; }
 
 /* The whole log */
@@ -342,7 +357,6 @@ dialog::backdrop { background: #000b; }
 #log { flex: 1; min-height: 0; margin: 0 30px 28px; padding: 4px 12px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; scrollbar-color: #8b8a86 #202020; overflow-y: auto; font: 14px/1.6 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #streams { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 32px 12px; }
 /* The one that is showing is lit. */
-#streams .plain:not(:hover, :focus-visible, [aria-pressed=true]) { filter: saturate(.3) brightness(.72); }
 #log > div { display: grid; grid-template-columns: 72px 130px minmax(0, 1fr); gap: 12px; }
 #log time { color: var(--quiet); }
 .speaker-0 { color: #98a2b3; } .speaker-1 { color: #7db0ff; } .speaker-2 { color: #72d09a; }
@@ -357,6 +371,12 @@ dialog::backdrop { background: #000b; }
 .metal header h2 { grid-column: 2; margin: 0; height: 38px; padding: 0 40px; border-image: url(parts/nameplate.webp) 0 60 fill / 0 29px / 0 stretch; font: 400 18px/38px Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; letter-spacing: .1em; text-transform: uppercase; color: #e6ddcc; text-shadow: 0 1px 2px #000; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .metal header button { justify-self: end; }
 .metal .plain:disabled { opacity: .5; }
+/* A question before something is left behind */
+#ask { width: min(470px, 94vw); height: fit-content; }
+#ask header h2 { justify-self: center; }
+#ask p { margin: 0; padding: 4px 34px 20px; font-size: 16px; text-align: center; white-space: pre-line; overflow-wrap: anywhere; }
+#ask footer { display: flex; justify-content: center; gap: 16px; padding: 0 24px 26px; }
+#ask footer button { min-width: 140px; }
 .metal ::placeholder { color: #a39a8a; }
 /* A list on a dark screen. What's picked, or pointed at, lights up. */
 .list { padding: 2px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; overflow-y: auto; scrollbar-color: #8b8a86 #202020; }
@@ -393,7 +413,6 @@ dialog::backdrop { background: #000b; }
 #group-scroll { scrollbar-color: #8b8a86 #20282e; }
 #new-group { align-self: center; }
 /* Each row has one, so they stay dim until they're pointed at. */
-#library td .plain:not(:hover, :focus-visible) { filter: saturate(.3) brightness(.72); }
 #image-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 13px; color: var(--quiet); }
 #uses { margin: 0; padding-left: 18px; font-size: 14px; }
 select { width: 100%; margin-top: 4px; padding: 8px 36px 8px 16px; font: 15px/1.4 Consolas, monospace; letter-spacing: 0; color: var(--typed); border: 2px solid #0000; border-image: url(parts/input.webp) 23 fill / 11px / 0 stretch; appearance: none; background: none; }
