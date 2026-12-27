@@ -257,6 +257,8 @@ READERS: dict[str, Callable[[], list[Limit]]] = {
     "Gemini": _read_gemini}
 # It has a droid too, but it is a mix of them, so it has no limits of its own.
 SPLICE = "Splice"
+# These have a droid, and run through the OpenCode server, which has no limits to read.
+SERVERS = ("Qwen", "DeepSeek")
 # These have a droid, and nothing to run yet.
-NOT_WIRED = ("Qwen", "DeepSeek", "Copilot")
-DROIDS = frozenset({*READERS, SPLICE, *NOT_WIRED})
+NOT_WIRED = ("Copilot",)
+DROIDS = frozenset({*READERS, SPLICE, *SERVERS, *NOT_WIRED})

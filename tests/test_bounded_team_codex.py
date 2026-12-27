@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from astromech.operations import PreIssuanceFailure
+from astromech.opencode import DEEPSEEK, QWEN
 from samples.cli.bounded_team import build, codex
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
@@ -209,7 +210,7 @@ def test_there_is_a_crew_for_every_choice() -> None:
     teams = [choice for choice in MODELS.choices if choice.crew]
     assert [choice.value for choice in teams] == list(CREWS)
     waiting = [choice for choice in MODELS.choices if not choice.crew]
-    assert [choice.value for choice in waiting] == ["Copilot", "Qwen", "DeepSeek"]
+    assert [choice.value for choice in waiting] == ["Copilot"]
     for choice in waiting:  # a droid with nothing to run holds Run, and says why
         assert choice.check is not None and "isn't wired up yet" in choice.check()
         with pytest.raises(PreIssuanceFailure):
@@ -223,7 +224,8 @@ def test_there_is_a_crew_for_every_choice() -> None:
         if name == SPLICE:
             continue
         assert {role.models for role in (one.planner, *one.team)} == {name}
-        assert one.coder.model != one.code_reviewer.model
+        if name not in (QWEN, DEEPSEEK):  # these two are one model for every role
+            assert one.coder.model != one.code_reviewer.model
     with pytest.raises(PreIssuanceFailure, match="--models ClaudeCode or Codex"):
         crew("Other")
 

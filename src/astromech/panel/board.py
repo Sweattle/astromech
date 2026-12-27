@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from ..groups import GroupError, Library, UsedGroup, read_library, write_library
+from ..opencode import (
+    DEEPSEEK, QWEN, Server, SetupError, TurnedAway, Unreachable, checked, ensure,
+    read as read_setups, write as write_setups,
+)
 from ..sets import (
     Book,
     RunbookSet,
@@ -49,11 +53,13 @@ class Board:
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
         groups: Path | None = None, crews: Path | None = None, jobs: Path | None = None,
+        providers: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
         is where the picker looks for sets, `groups` the variable groups' file, and
         `crews` the file for the models picked for each droid, and `jobs` the file
-        that remembers each set's newest job."""
+        that remembers each set's newest job. `providers` is the file for the droids'
+        OpenCode setups."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -72,6 +78,7 @@ class Board:
         self._checks = Checks()
         self._models = Kept()
         self._crews = Crews(crews)
+        self._providers = providers
         self._jobs = Jobs(jobs)
         self._job = ""  # the trip that New job began, if it has been pressed for this set
         self._path: Path | None = None  # the loaded set's file
@@ -489,6 +496,64 @@ class Board:
     def keep_crew(self, droid: str, crew: str) -> None:
         """The models picked for this droid, for the next time the panel opens."""
         self._crews.keep(droid, crew)
+
+    # -- the droids' OpenCode setups ------------------------------------ #
+
+    def droid_setups(self) -> dict[str, Any]:
+        """What the Droid setup holds, for the page to show. A key or a password is only
+        said to be there, never shown. A file that can't be read is said, over the usual."""
+        with self._lock:
+            if self._providers is None:
+                raise Refused("This panel has nowhere to keep droid setups.")
+            try:
+                kept, trouble = read_setups(self._providers), ""
+            except SetupError as error:
+                kept, trouble = read_setups(None), str(error)
+            server = kept["server"]
+            return {"trouble": trouble,
+                    "server": {"url": server["url"], "password_set": bool(server["password"])},
+                    "providers": {droid: {"endpoint": one["endpoint"],
+                                          "key_set": bool(one["key"]), "model": one["model"]}
+                                  for droid, one in kept["providers"].items()}}
+
+    def set_droid_setups(self, given: Mapping[str, Any]) -> dict[str, str]:
+        """Keep what the Droid setup's press gave, and tell the OpenCode server about each
+        droid that has an endpoint. The file is kept even when the server can't be told, so
+        the press says what happened rather than losing the values."""
+        with self._lock:
+            if self._providers is None:
+                raise Refused("This panel has nowhere to keep droid setups.")
+            try:
+                current: Mapping[str, Any] | None = read_setups(self._providers)
+            except SetupError:
+                current = None  # what is kept can't be read; the press replaces it
+            try:
+                kept = checked(given, current)
+            except SetupError as error:
+                raise Refused(str(error)) from error
+            write_setups(self._providers, kept)
+            server = Server(str(kept["server"]["url"]), str(kept["server"]["password"]))
+            told: list[str] = []
+            for droid in (QWEN, DEEPSEEK):
+                try:
+                    ensure(server, droid, kept)
+                except (SetupError, Unreachable, TurnedAway) as error:
+                    told.append(f"{droid}: {error}")
+            return {"message": ("Kept, but the OpenCode server wasn't told. "
+                                + "; ".join(told)) if told else ""}
+
+    def test_droid_setups(self, droid: str) -> dict[str, str]:
+        """What the kept setups say of this droid, asked now: the runbook's own check, not
+        the answer kept from last time. It never waits long: a check that can't tell says
+        so, rather than guessing it works."""
+        check = (self._of_droids(Driver.checks) or {}).get(droid)
+        if check is None:
+            raise Refused(f"There is no droid called {droid} to test.")
+        try:
+            problem = check()
+        except Exception as error:  # noqa: BLE001 - the button says what it couldn't tell
+            problem = f"the check couldn't be made: {error}"
+        return {"problem": problem if isinstance(problem, str) else ""}
 
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is

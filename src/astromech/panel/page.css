@@ -457,6 +457,26 @@ option { color: var(--typed); background: #141414; }
 #things button { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 #things small { white-space: nowrap; opacity: .7; }
 
+/* The Droid setup: a window of its own on the controls plate. */
+#job #droid-setup { grid-column: 3; justify-self: end; }
+#controls:has(#droids[hidden]) #droid-setup { display: none; }
+#setup { width: min(620px, 94vw); height: fit-content; max-height: 88vh; }
+#setup-says { margin: 0; padding: 0 34px 10px; text-align: center; color: var(--warning); }
+#setup-says:empty { display: none; }
+#setup-trouble { margin: 0 34px 10px; padding: 9px 12px; border-left: 3px solid var(--bad); color: var(--bad); background: #0003; }
+#setup-body { min-height: 0; padding: 0 34px; overflow-y: auto; scrollbar-color: #8b8a86 #20282e; }
+#setup h3 { margin: 18px 0 6px; padding-top: 12px; border-top: 1px solid #cfc4b080; font: 400 16px/1.2 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; letter-spacing: .06em; text-transform: uppercase; color: #e6ddcc; }
+#setup section:first-of-type h3 { margin-top: 0; padding-top: 0; border-top: 0; }
+#setup h3 small { font-size: 12px; color: var(--quiet); }
+#setup p { margin: 0 0 10px; font-size: 13px; color: var(--quiet); }
+#setup label { margin-bottom: 10px; }
+#setup-tested { margin: 16px 0 4px; }
+#setup-tested p { margin: 0 0 4px; }
+#setup-tested p:empty { display: none; }
+#setup-tested p.good { color: #72d09a; }
+#setup-tested p.held { color: var(--warning); }
+#setup footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 34px 20px; }
+
 /* A tall or small window: the controls go in a row across the top, so the middle gets the
    width they had. page.js sizes this the same way, from its usual width. */
 @media (min-width: 621px) and (max-width: 870px), (min-width: 621px) and (max-width: 1200px) and (max-aspect-ratio: 1/1) {
@@ -480,6 +500,7 @@ option { color: var(--typed); background: #141414; }
   #console, #side { grid-template-columns: minmax(0, 1fr) !important; }
   #controls { grid-template: none / minmax(0, 274px) !important; justify-content: center; }
   #job { grid-template-columns: minmax(0, 1fr); }
+  #job #droid-setup { grid-column: 1; justify-self: end; }
   #droids { margin-bottom: 42px; }
   #droid-says { width: 270px; }
   #active { grid-template-columns: 96px minmax(0, 1fr); }

@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import agent, codex, gemini, grok
+from astromech.opencode import DEEPSEEK, QWEN
+
+from . import agent, codex, gemini, grok, opencode
 from .agent import (
     CLAUDE_CODE, CODEX, GEMINI, GROK, NEW_TOKENS, AgentStopped, Call, Role, ask_claude, count,
     log_tokens, problems_in,
@@ -64,6 +66,14 @@ VENDORS = {
     GEMINI: Vendor(
         _counted("Gemini", gemini.ask), lambda claude: problems_in(gemini.not_ready),
         gemini.unknown_models),
+    QWEN: Vendor(
+        _counted("Qwen", opencode.ask),
+        lambda claude: problems_in(lambda: opencode.not_ready(QWEN)),
+        lambda wanted: opencode.unknown_models(QWEN, wanted)),
+    DEEPSEEK: Vendor(
+        _counted("DeepSeek", opencode.ask),
+        lambda claude: problems_in(lambda: opencode.not_ready(DEEPSEEK)),
+        lambda wanted: opencode.unknown_models(DEEPSEEK, wanted)),
 }
 
 

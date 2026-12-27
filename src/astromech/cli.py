@@ -1560,9 +1560,15 @@ def cmd_ui(
         raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
     svc = services()
     crews = Path(os.path.abspath(args.sqlite_path)).parent / "droid-crews.json"
+    # The droids' OpenCode setups, kept beside the crews. The panel's own checks and the
+    # runs it starts all read this one file, so what the Droid setup saves is what runs get.
+    from .opencode import SETUP_ENV
+    providers = crews.with_name("droid-providers.json")
+    os.environ[SETUP_ENV] = str(providers)
     if args.runbook:
         only = Book("", args.runbook, args.resource or "", given, {}, args.log_folder, {})
-        board = Board(_open_book(args, svc, only, run_id=args.run_id), crews=crews)
+        board = Board(_open_book(args, svc, only, run_id=args.run_id), crews=crews,
+                      providers=providers)
     else:
         folder = args.sets or (args.set.absolute().parent if args.set else Path("sets"))
         if not args.set and not folder.is_dir():
@@ -1572,7 +1578,7 @@ def cmd_ui(
         board = Board(folder=folder.absolute(), open_book=lambda book: _open_book(
             args, svc, book, in_set=True),
             groups=groups_path(args.groups_file, "sqlite", args.sqlite_path), crews=crews,
-            jobs=crews.with_name("panel-jobs.json"))
+            jobs=crews.with_name("panel-jobs.json"), providers=providers)
         if args.set:
             try:
                 board.load(args.set, given, args.resource)

@@ -34,6 +34,7 @@
     <div id="job">
       <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
       <button id="new-job" type="button" class="switch" title="Put every runbook's run away and start again from the first" hidden><i></i><span><b>New job</b><small>Press to start over</small></span></button>
+      <button id="droid-setup" type="button" class="plain" title="Where the Qwen and DeepSeek droids run, and their endpoints, keys and models" hidden>Setup</button>
     </div>
     <section id="usage" aria-labelledby="usage-name" hidden>
       <h2 id="usage-name">Who used the tokens</h2>
@@ -170,6 +171,44 @@
     <div id="crew-says"><span id="crew-words" role="status"></span><button id="use-newer" type="button" class="plain" hidden></button></div>
     <button id="usual" type="button" class="plain">Back to usual</button>
     <button id="models-done" type="button" class="plain">Done</button>
+  </footer>
+</dialog>
+
+<dialog id="setup" class="metal" aria-labelledby="setup-title">
+  <header><h2 id="setup-title">Droid setup</h2><button id="close-setup" type="button" class="plain">Close</button></header>
+  <p id="setup-trouble" role="alert" hidden></p>
+  <p id="setup-says" role="status"></p>
+  <div id="setup-body">
+    <form id="setup-form" novalidate>
+      <section aria-labelledby="setup-server-name">
+        <h3 id="setup-server-name">OpenCode server</h3>
+        <p>Where the Qwen and DeepSeek droids run. Start it with <code>opencode serve</code>.</p>
+        <label><span>Address</span><input id="setup-url" type="text" autocomplete="off" spellcheck="false"></label>
+        <label><span>Password</span><input id="setup-password" type="password" autocomplete="off"></label>
+      </section>
+      <section aria-labelledby="setup-qwen-name">
+        <h3 id="setup-qwen-name">Qwen <small>QW-3N</small></h3>
+        <p>Its endpoint, key and model, as the OpenCode server's config has them.</p>
+        <label><span>Endpoint</span><input id="setup-qwen-endpoint" type="text" autocomplete="off" spellcheck="false"></label>
+        <label><span>Key</span><input id="setup-qwen-key" type="password" autocomplete="off"></label>
+        <label><span>Model</span><input id="setup-qwen-model" type="text" autocomplete="off" spellcheck="false"></label>
+      </section>
+      <section aria-labelledby="setup-deepseek-name">
+        <h3 id="setup-deepseek-name">DeepSeek <small>DP-S3k</small></h3>
+        <p>Leave the endpoint empty to use the OpenCode server's own free tier.</p>
+        <label><span>Endpoint</span><input id="setup-deepseek-endpoint" type="text" autocomplete="off" spellcheck="false"></label>
+        <label><span>Key</span><input id="setup-deepseek-key" type="password" autocomplete="off"></label>
+        <label><span>Model</span><input id="setup-deepseek-model" type="text" autocomplete="off" spellcheck="false"></label>
+      </section>
+    </form>
+    <div id="setup-tested">
+      <p id="setup-qwen-tested" role="status"></p>
+      <p id="setup-deepseek-tested" role="status"></p>
+    </div>
+  </div>
+  <footer>
+    <button id="setup-test" type="button" class="plain">Test</button>
+    <button id="setup-save" type="submit" form="setup-form" class="plain main">Save</button>
   </footer>
 </dialog>
 

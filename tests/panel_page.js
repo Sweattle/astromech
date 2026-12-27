@@ -817,3 +817,85 @@ test("the centre panel names the runbook, and keeps a command behind Show fix", 
   page.$("show-fix").send("click");
   assert.equal(page.$("command").hidden, false);
 });
+
+// -- the Droid setup ----------------------------------------------------------- //
+
+const KEPT_SETUPS = {
+  trouble: "",
+  server: { url: "http://127.0.0.1:4096", password_set: true },
+  providers: {
+    Qwen: { endpoint: "http://qwen.example/v1", key_set: true, model: "qwen-1" },
+    DeepSeek: { endpoint: "", key_set: false, model: "deepseek-v4.1-flash-free" },
+  },
+};
+
+test("the Droid setup shows what is kept and never a key, and saves what is typed", async () => {
+  const problems = ["the OpenCode server isn't answering", ""];
+  const { page } = await opened();
+  Object.assign(page.answers, {
+    setups: () => KEPT_SETUPS,
+    "keep-setups": () => ({ message: "" }),
+    "test-setup": () => ({ problem: problems.shift() ?? "" }),
+  });
+  assert.equal(page.$("droid-setup").hidden, false);
+  page.$("droid-setup").send("click");
+  await page.settle();
+  assert.equal(page.$("setup").open, true);
+  assert.equal(page.$("setup-url").value, "http://127.0.0.1:4096");
+  assert.equal(page.$("setup-password").value, "");  // never shown
+  assert.equal(page.$("setup-password").placeholder, "kept");
+  assert.equal(page.$("setup-qwen-endpoint").value, "http://qwen.example/v1");
+  assert.equal(page.$("setup-qwen-key").value, "");
+  assert.equal(page.$("setup-qwen-key").placeholder, "kept");
+  assert.equal(page.$("setup-qwen-model").value, "qwen-1");
+  assert.equal(page.$("setup-deepseek-endpoint").value, "");
+  assert.equal(page.$("setup-deepseek-key").placeholder, "");
+  assert.equal(page.$("setup-deepseek-model").value, "deepseek-v4.1-flash-free");
+
+  page.$("setup-qwen-model").value = "qwen-2";
+  page.$("setup-qwen-key").value = "sk-2";
+  page.$("setup-form").send("submit");
+  await page.settle();
+  assert.deepEqual(page.asked.find((one) => one.name === "keep-setups").body, {
+    setups: {
+      server: { url: "http://127.0.0.1:4096", password: "" },  // the blank one keeps
+      providers: {
+        Qwen: { endpoint: "http://qwen.example/v1", key: "sk-2", model: "qwen-2" },
+        DeepSeek: { endpoint: "", key: "", model: "deepseek-v4.1-flash-free" },
+      },
+    },
+  });
+  assert.equal(page.$("setup-says").textContent, "");
+  assert.equal(page.$("setup-save").disabled, false);
+  // What was just saved is what gets tested, one droid after another.
+  assert.deepEqual(page.asked.filter((one) => one.name === "test-setup")
+    .map((one) => one.body.droid), ["Qwen", "DeepSeek"]);
+  assert.equal(page.$("setup-qwen-tested").textContent, "Qwen: the OpenCode server isn't answering");
+  assert.equal(page.$("setup-deepseek-tested").textContent, "DeepSeek: it works.");
+});
+
+test("the Droid setup stays open over a refusal, so the typed words aren't lost", async () => {
+  const { page } = await opened();
+  Object.assign(page.answers, {
+    setups: () => KEPT_SETUPS,
+    "keep-setups": () => ({ status: 400, body: { message: "Qwen's endpoint isn't one" } }),
+  });
+  page.$("droid-setup").send("click");
+  await page.settle();
+  page.$("setup-form").send("submit");
+  await page.settle();
+  assert.equal(page.$("setup").open, true);
+  assert.match(page.$("setup-says").textContent, /endpoint isn't one/);
+  assert.equal(page.$("setup-save").disabled, false);
+});
+
+test("the Droid setup says so when the panel isn't answering, and hides without a droid", async () => {
+  const { page } = await opened();
+  page.answers.setups = noAnswer;
+  page.$("droid-setup").send("click");
+  await page.settle();
+  assert.equal(page.$("setup").open, false);
+  assert.match(page.$("trouble").textContent, /isn't answering/);
+  const bare = await opened({ about: runbook(null) });
+  assert.equal(bare.page.$("droid-setup").hidden, true);
+});

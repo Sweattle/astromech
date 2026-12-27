@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.request import urlopen
 
 import pytest
@@ -34,7 +34,8 @@ from astromech.panel.checks import Checks
 from astromech.panel.crews import Crews
 from astromech.panel.driver import Commands
 from astromech.panel.limits import (
-    DROIDS, READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
+    DROIDS, READERS, SERVERS, SPLICE, Limits, from_claude, from_codex, from_gemini,
+    from_grok,
 )
 from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
@@ -99,9 +100,17 @@ def open_panel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Open:
 
     def open_it(*argv: str, name: str = "runbook") -> Driver:
         out = io.StringIO()
-        code = main(["ui", f"--runbook={module}:{name}", *argv], environ={}, stdout=out)
-        assert code == 0, out.getvalue()
-        return opened[-1]
+        # The panel tells its runs where the droids' setups are kept; this test is not one.
+        before = os.environ.get("ASTROMECH_DROID_PROVIDERS")
+        try:
+            code = main(["ui", f"--runbook={module}:{name}", *argv], environ={}, stdout=out)
+            assert code == 0, out.getvalue()
+            return opened[-1]
+        finally:
+            if before is None:
+                os.environ.pop("ASTROMECH_DROID_PROVIDERS", None)
+            else:
+                os.environ["ASTROMECH_DROID_PROVIDERS"] = before
 
     return open_it
 
@@ -771,11 +780,97 @@ def test_picks_that_cannot_be_saved_leave_the_others_alone(
     assert [file.name for file in tmp_path.iterdir()] == ["droid-crews.json"]
 
 
+# -- the droids' OpenCode setups ------------------------------------------------ #
+
+def test_the_droid_setup_keeps_what_the_press_gives(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_bounded_team_opencode import PretendServer
+    server = PretendServer()
+    server.install(monkeypatch)
+    board = Board(providers=tmp_path / "droid-providers.json")
+    assert board.droid_setups() == {
+        "trouble": "",
+        "server": {"url": "http://127.0.0.1:4096", "password_set": False},
+        "providers": {"Qwen": {"endpoint": "", "key_set": False,
+                               "model": "qwen4-35b-a3b-nvfp4-basalt"},
+                      "DeepSeek": {"endpoint": "", "key_set": False,
+                                   "model": "deepseek-v4.1-flash-free"}}}
+    said = board.set_droid_setups({
+        "server": {"url": "http://127.0.0.1:4096", "password": "s3cret"},
+        "providers": {"Qwen": {"endpoint": "http://qwen.example/v1", "key": "sk-1",
+                               "model": "qwen-1"},
+                      "DeepSeek": {"endpoint": "", "key": "", "model": ""}}})
+    assert said == {"message": ""}  # the free tier has nothing to tell the server
+    assert len(server.patched) == 1  # Qwen's provider goes in
+    assert server.patched[0]["provider"]["astromech-qwen"]["options"] == {
+        "baseURL": "http://qwen.example/v1", "apiKey": "sk-1"}
+    kept = board.droid_setups()
+    assert kept["server"] == {"url": "http://127.0.0.1:4096", "password_set": True}
+    assert kept["providers"]["Qwen"] == {"endpoint": "http://qwen.example/v1",
+                                         "key_set": True, "model": "qwen-1"}
+    assert kept["providers"]["DeepSeek"]["model"] == "deepseek-v4.1-flash-free"
+
+
+def test_the_droid_setup_keeps_a_blank_key_and_refuses_what_is_not_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_bounded_team_opencode import PretendServer
+    PretendServer().install(monkeypatch)
+    kept = tmp_path / "droid-providers.json"
+    board = Board(providers=kept)
+    press: dict[str, Any] = {
+        "server": {"url": "http://127.0.0.1:4096", "password": ""},
+        "providers": {"Qwen": {"endpoint": "http://qwen.example/v1", "key": "sk-1",
+                               "model": "qwen-1"},
+                      "DeepSeek": {"endpoint": "", "key": "", "model": ""}}}
+    board.set_droid_setups(press)
+    qwen = cast(dict[str, Any], press["providers"])["Qwen"]
+    blank = {"server": press["server"],
+             "providers": {"Qwen": {"endpoint": qwen["endpoint"], "key": "", "model": "qwen-1"},
+                           "DeepSeek": press["providers"]["DeepSeek"]}}
+    assert board.set_droid_setups(blank) == {"message": ""}
+    assert board.droid_setups()["providers"]["Qwen"]["key_set"] is True
+    with pytest.raises(Refused, match="endpoint isn't one"):
+        board.set_droid_setups({**press, "providers": {
+            **press["providers"], "Qwen": {**qwen, "endpoint": "ftp://x"}}})
+    # What is kept stands after the refusal.
+    assert board.droid_setups()["providers"]["Qwen"]["endpoint"] == "http://qwen.example/v1"
+    # And a file that can't be read is said, over the usual.
+    kept.write_text("not JSON", encoding="utf-8")
+    assert board.droid_setups()["trouble"].startswith("the setups file")
+
+
+def test_testing_a_droid_asks_the_runbooks_own_check(tmp_path: Path) -> None:
+    driver = _with_status(tmp_path, outcome="succeeded")
+    asked: list[str] = []
+
+    def check() -> str:
+        asked.append("Qwen")
+        return "the OpenCode server isn't answering"
+
+    driver._fields = (Field("models", choices=(Choice("Qwen", check=check),
+                                               Choice("DeepSeek"))),)
+    board = Board(driver)
+    assert board.test_droid_setups("Qwen") == {
+        "problem": "the OpenCode server isn't answering"}
+    assert asked == ["Qwen"]
+    with pytest.raises(Refused, match="There is no droid called Grok to test"):
+        board.test_droid_setups("Grok")
+
+    def broken() -> str:
+        raise RuntimeError("the file is gone")
+
+    driver._fields = (Field("models", choices=(Choice("Qwen", check=broken),)),)
+    assert "couldn't be made" in board.test_droid_setups("Qwen")["problem"]
+
+
 def test_splice_is_a_mix_of_the_others() -> None:
     splice = next(choice for choice in MODELS.choices if choice.value == SPLICE)
     ais = [one for one in MODELS.choices if one.crew and one is not splice]
     assert SPLICE not in READERS
-    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais} == set(READERS)
+    # Splice mixes the AIs that have crews of their own: the readers, and the two that
+    # run through the OpenCode server.
+    assert {choice.value for choice in ais} == set(READERS) | set(SERVERS)
+    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais}
     assert not any(role.ai for choice in ais for role in choice.crew)
 
 
@@ -1070,7 +1165,8 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1", "/models?of=Codex"):
+        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1",
+                     "/models?of=Codex", "/setups"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
@@ -1116,6 +1212,38 @@ def test_the_page_can_keep_a_droids_picks(
     assert kept == [("Codex", "coder=sol:low")]
 
 
+def test_the_page_can_show_keep_and_test_the_droids_setups(
+    server: PanelServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shown: list[int] = []
+    kept: list[dict[str, Any]] = []
+    tested: list[str] = []
+
+    def show_all() -> dict[str, str]:
+        shown.append(1)
+        return {"trouble": ""}
+
+    def keep_setups(given: dict[str, Any]) -> dict[str, str]:
+        kept.append(given)
+        return {"message": ""}
+
+    def test_one(droid: str) -> dict[str, str]:
+        tested.append(droid)
+        return {"problem": ""}
+
+    monkeypatch.setattr(server.board, "droid_setups", show_all)
+    monkeypatch.setattr(server.board, "set_droid_setups", keep_setups)
+    monkeypatch.setattr(server.board, "test_droid_setups", test_one)
+    assert json.loads(_ask(server, "GET", "/setups")[1]) == {"trouble": ""}
+    setups = {"server": {"url": "http://127.0.0.1:4096", "password": ""},
+              "providers": {"Qwen": {"endpoint": "", "key": "", "model": ""},
+                            "DeepSeek": {"endpoint": "", "key": "", "model": ""}}}
+    assert _ask(server, "POST", "/keep-setups", {"setups": setups})[0] == 200
+    assert kept == [setups]
+    assert _ask(server, "POST", "/test-setup", {"droid": "Qwen"})[0] == 200
+    assert tested == ["Qwen"]
+
+
 @pytest.mark.parametrize("path, body", [
     ("/start", {"page": 0, "parameters": {"who": 1}, "resource": "demo"}),
     ("/start", {"page": 0, "parameters": ["who"], "resource": "demo"}),
@@ -1129,6 +1257,15 @@ def test_the_page_can_keep_a_droids_picks(
     ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
     ("/keep-crew", {"droid": "Nobody", "crew": ""}),
     ("/keep-crew", {"droid": "Codex", "crew": 1}),
+    ("/keep-setups", None),
+    ("/keep-setups", {"setups": {"server": {"url": "x"}, "providers": {}}}),
+    ("/keep-setups", {"setups": {"server": {"url": "x", "password": 1}, "providers": {}}}),
+    ("/keep-setups", {"setups": {"server": {"url": "x", "password": ""},
+                                 "providers": {"Qwen": {"endpoint": "x", "key": "y", "model": "z"},
+                                               "DeepSeek": {"endpoint": "x", "key": 1, "model": "z"}}}}),
+    ("/test-setup", {}),
+    ("/test-setup", {"droid": "Nobody"}),
+    ("/test-setup", {"droid": 7}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
     ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),

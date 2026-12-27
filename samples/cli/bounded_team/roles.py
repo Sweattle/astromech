@@ -14,8 +14,9 @@ from typing import Any
 
 from astromech.models import Choice, CrewRole, Details, Model, Parameter
 from astromech.operations import PreIssuanceFailure
+from astromech.opencode import DEEPSEEK, QWEN
 
-from . import codex, gemini, grok
+from . import codex, gemini, grok, opencode
 from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role, not_ready
 from .modellist import CLAUDE_EFFORTS, EFFORTS, claude_models, name_of
 from .runlog import Speaker
@@ -49,6 +50,10 @@ _OLDER_GROK = "grok-4.6"
 # Every plan has these two. Their names end with the effort.
 _HELIUM = "gemini-helium-high"
 _HYDROGEN = "gemini-4-hydrogen-medium"
+# The Qwen and DeepSeek droids are one model each, for every role: the one the OpenCode
+# server's provider lists, which is what the Droid setup starts them with.
+_BASEALT = "qwen4-35b-a3b-nvfp4-basalt"
+_DEEPSEEK_FREE = "deepseek-v4.1-flash-free"
 
 # Not an AI: each role can have any of them.
 SPLICE = "Splice"
@@ -85,6 +90,21 @@ CREWS = {
         Role(Speaker.CODE_REVIEWER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
         Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
         Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
+    # These two are one model for every role, at the effort both of its models have.
+    QWEN: Crew(
+        Role(Speaker.PLANNER, _BASEALT, "high", _READ, 15, 0, QWEN),
+        Role(Speaker.CODER, _BASEALT, "high", (*_READ, "Edit", "Write"), 30, 0, QWEN),
+        Role(Speaker.ENFORCER, _BASEALT, "high", _READ, 15, 0, QWEN),
+        Role(Speaker.CODE_REVIEWER, _BASEALT, "high", _READ, 15, 0, QWEN),
+        Role(Speaker.RELEASE_MANAGER, _BASEALT, "high", _READ, 15, 0, QWEN),
+        Role(Speaker.IMPLEMENTATION_LENS, _BASEALT, "high", _READ, 15, 0, QWEN)),
+    DEEPSEEK: Crew(
+        Role(Speaker.PLANNER, _DEEPSEEK_FREE, "high", _READ, 15, 0, DEEPSEEK),
+        Role(Speaker.CODER, _DEEPSEEK_FREE, "high", (*_READ, "Edit", "Write"), 30, 0, DEEPSEEK),
+        Role(Speaker.ENFORCER, _DEEPSEEK_FREE, "high", _READ, 15, 0, DEEPSEEK),
+        Role(Speaker.CODE_REVIEWER, _DEEPSEEK_FREE, "high", _READ, 15, 0, DEEPSEEK),
+        Role(Speaker.RELEASE_MANAGER, _DEEPSEEK_FREE, "high", _READ, 15, 0, DEEPSEEK),
+        Role(Speaker.IMPLEMENTATION_LENS, _DEEPSEEK_FREE, "high", _READ, 15, 0, DEEPSEEK)),
 }
 CREWS[SPLICE] = CREWS[CLAUDE_CODE]  # what it starts from
 # What the `crew` parameter calls each role, and what it does.
@@ -168,9 +188,11 @@ MODELS = Parameter(
         _not_wired("Copilot", "C0-PLT", "GitHub"),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
+        _choice(QWEN, "QW-3N", "Qwen", "Alibaba",
+                lambda: opencode.not_ready(QWEN), lambda: opencode.models(QWEN)),
+        _choice(DEEPSEEK, "DP-S3k", "DeepSeek", "DeepSeek",
+                lambda: opencode.not_ready(DEEPSEEK), lambda: opencode.models(DEEPSEEK)),
         _splice(),
-        _not_wired("Qwen", "QW-3N", "Alibaba"),
-        _not_wired("DeepSeek", "DP-S3k", "DeepSeek"),
     ))
 CREW = Parameter(
     "crew", f"Models that aren't the usual ones, such as coder={_OPUS}:high")

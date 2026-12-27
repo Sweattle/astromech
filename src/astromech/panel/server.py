@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
+from ..opencode import DEEPSEEK, QWEN
 from .board import Board
 from .driver import Refused
 from .limits import DROIDS
@@ -77,7 +78,8 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits", "/models", "/checks"):
+                                  "/picture", "/image", "/limits", "/models", "/checks",
+                                  "/setups"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -103,6 +105,8 @@ class _Handler(LocalPageHandler):
             elif address.path == "/checks":  # it never waits for them
                 again = asked.get("ask") == ["1"]
                 self._answer(lambda: board.checks(again))
+            elif address.path == "/setups":
+                self._answer(board.droid_setups)
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
@@ -149,6 +153,10 @@ class _Handler(LocalPageHandler):
         if (path == "/keep-crew" and isinstance(droid, str) and droid in DROIDS
                 and isinstance(crew, str)):
             return lambda: board.keep_crew(droid, crew)
+        if path == "/keep-setups" and _is_setups(body.get("setups")):
+            return lambda: board.set_droid_setups(body["setups"])
+        if path == "/test-setup" and isinstance(droid, str) and droid in DROIDS:
+            return lambda: board.test_droid_setups(droid)
         version, number = body.get("version"), body.get("id")
         if type(version) is int:
             if path == "/delete-group" and type(number) is int:
@@ -223,6 +231,25 @@ def _is_pair(given: object) -> bool:
     """Whether it is a variable's name and value."""
     return (isinstance(given, list) and len(given) == 2
             and all(isinstance(text, str) for text in given))
+
+
+def _is_setups(given: object) -> bool:
+    """Whether it is the Droid setup's press: the server's address and password, and each
+    droid's endpoint, key and model, all of them text."""
+    if not isinstance(given, dict):
+        return False
+    server, providers = given.get("server"), given.get("providers")
+    if not isinstance(server, dict) or not all(
+            isinstance(server.get(name), str) for name in ("url", "password")):
+        return False
+    if not isinstance(providers, dict):
+        return False
+    for droid in (QWEN, DEEPSEEK):
+        one = providers.get(droid)
+        if not isinstance(one, dict) or not all(
+                isinstance(one.get(name), str) for name in ("endpoint", "key", "model")):
+            return False
+    return True
 
 
 def _is_image(given: object) -> bool:

@@ -275,6 +275,7 @@ function build() {
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
   $("droids").hidden = !about.droids;
+  $("droid-setup").hidden = !about.droids;
   // If no droid has roles, a parameter called crew is about something else.
   const haveCrews = Boolean(about.droids?.choices.some((choice) => choice.crew?.length));
   const crewField = models && haveCrews && about.fields.find((field) => field.name === "crew");
@@ -1633,6 +1634,94 @@ $("picker").addEventListener("keydown", (event) => {
 });
 $("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets",
   (name) => press("pick", { name })));
+
+// -- the Droid setup ----------------------------------------------------------- //
+
+// Where the Qwen and DeepSeek droids run, and what they run as. A key or a password is
+// never shown: an empty one keeps what is kept, so the boxes start empty over a hint.
+const SETUP_DROIDS = {
+  Qwen: { endpoint: "setup-qwen-endpoint", key: "setup-qwen-key", model: "setup-qwen-model",
+          tested: "setup-qwen-tested" },
+  DeepSeek: { endpoint: "setup-deepseek-endpoint", key: "setup-deepseek-key",
+              model: "setup-deepseek-model", tested: "setup-deepseek-tested" },
+};
+
+function fillSetup(said) {
+  $("setup-says").textContent = "";
+  $("setup-trouble").textContent = said.trouble ?? "";
+  $("setup-trouble").hidden = !said.trouble;
+  $("setup-url").value = said.server.url;
+  $("setup-password").value = "";
+  $("setup-password").placeholder = said.server.password_set ? "kept" : "";
+  for (const [droid, fields] of Object.entries(SETUP_DROIDS)) {
+    const kept = said.providers[droid] ?? { endpoint: "", key_set: false, model: "" };
+    $(fields.endpoint).value = kept.endpoint;
+    $(fields.key).value = "";
+    $(fields.key).placeholder = kept.key_set ? "kept" : "";
+    $(fields.model).value = kept.model;
+  }
+  showSetupTested({});
+}
+
+function setupPress() {
+  return {
+    server: { url: $("setup-url").value.trim(), password: $("setup-password").value },
+    providers: Object.fromEntries(Object.entries(SETUP_DROIDS).map(([droid, fields]) =>
+      [droid, { endpoint: $(fields.endpoint).value.trim(), key: $(fields.key).value,
+                model: $(fields.model).value.trim() }])),
+  };
+}
+
+function showSetupTested(said) {
+  for (const [droid, fields] of Object.entries(SETUP_DROIDS)) {
+    const line = $(fields.tested), problem = said[droid];
+    line.textContent = problem === undefined ? "" : problem ? `${droid}: ${problem}` : `${droid}: it works.`;
+    line.classList.toggle("good", problem === "");
+    line.classList.toggle("held", Boolean(problem));
+  }
+}
+
+// What the server says of the kept setups, asked now. Both droids, one after another.
+async function testSetups() {
+  $("setup-test").disabled = true;
+  const said = {};
+  try {
+    for (const droid of Object.keys(SETUP_DROIDS)) {
+      said[droid] = (await ask("test-setup", { droid })).problem;
+    }
+  } catch (error) {
+    $("setup-says").textContent = error.answered ? error.message : "The panel isn't answering.";
+  } finally {
+    $("setup-test").disabled = false;
+  }
+  showSetupTested(said);
+}
+
+$("droid-setup").addEventListener("click", async () => {
+  try {
+    fillSetup(await ask("setups"));
+    $("setup").showModal();
+    $("setup-url").focus();
+  } catch (error) {
+    trouble(error.answered ? error.message : "The panel isn't answering.");
+    $("trouble").dataset.from = "pressing";
+  }
+});
+$("close-setup").addEventListener("click", () => $("setup").close());
+$("setup-test").addEventListener("click", () => { play("click"); testSetups(); });
+$("setup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("setup-save").disabled = true;
+  try {
+    const { message } = await ask("keep-setups", { setups: setupPress() });
+    $("setup-says").textContent = message;
+    await testSetups();  // so what the server says is of what was just saved
+  } catch (error) {
+    $("setup-says").textContent = error.answered ? error.message : "The panel isn't answering.";
+  } finally {
+    $("setup-save").disabled = false;
+  }
+});
 // Puts the log in a small window that stays on top, so it and the panel can both
 // be seen. A browser that can't do that opens it over the panel instead.
 async function flyOut() {
