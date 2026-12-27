@@ -162,6 +162,8 @@ class _Handler(LocalPageHandler):
                     version, number, name, [(one, value) for one, value in variables],
                     image, use)
         elif type(page) is int:
+            if path == "/new-job":
+                return lambda: board.new_job(page)
             if path == "/choose" and type(at) is int:
                 return lambda: board.choose(page, at)
             if path == "/environment" and isinstance(name, str):

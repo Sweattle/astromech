@@ -7,12 +7,16 @@
 const DroidHold = (() => {
   // Each one's name on its key, the key's colours unlit and lit, and its emblem: its colours
   // unlit and lit, the picture's size, and the picture. The medallion is parts/droid-<value>.webp.
+  // The Grok, Qwen, DeepSeek and Copilot emblems are from @lobehub/icons-static-svg 1.107.0 (MIT).
   const DROIDS = {
     ClaudeCode: { label: "Claude", paint: "#ee825b", lit: "#df947e", ink: "#201912aa", glow: "#fff5e7", size: "0 0 22 14", line: "M4 0h14v2h1v4h3v2h-3v3h-1v3h-2v-3h-1v3h-2v-3H9v3H7v-3H6v3H4v-3H3V8H0V6h3V2h1zM6 3v3h2V3zm8 0v3h2V3z" },
     Codex: { label: "Codex", paint: "#fff", lit: "#edffff", ink: "#201912aa", glow: "#131416", size: "0 0 26 16", line: "M3 .4l9.6 7L3 14.4V10.300l4-2.900-4-2.900zM13 12h10v3H13z" },
-    Grok: { label: "Grok", paint: "#949ba4", lit: "#ffbd59", ink: "#151719", glow: "#292d33", size: "0 0 22 14", line: "M6 0h10l6 10v4H0v-4zM8 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM14 5v3h3V5z" },
+    Grok: { label: "Grok", paint: "#949ba4", lit: "#ffbd59", ink: "#151719", glow: "#292d33", size: "0 0 24 24", line: "M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815" },
     Gemini: { label: "Gemini", paint: "#4686ec", lit: "#4686ec", ink: "#201912aa", glow: "#fffafa", size: "-4 0 28 20", line: "M10 0c1 6 4 9 10 10-6 1-9 4-10 10C9 14 6 11 0 10 6 9 9 6 10 0z" },
     Splice: { label: "Splice", paint: "#ab2928", lit: "#ab2928", ink: "#201912aa", glow: "#ffe4bc", size: "0 0 24 24", line: "M1 4H7V5H8L17 16H23V21H17V19H16L7 8H1ZM1 16H7L9 13L11 16L8 20H1ZM13 9L17 4H23V9H18L15 12Z" },
+    Qwen: { label: "Qwen", paint: "#7b4fd0", lit: "#a47bff", ink: "#201912aa", glow: "#f4ecff", size: "0 0 24 24", line: "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z" },
+    DeepSeek: { label: "DeepSeek", paint: "#3457d5", lit: "#5f82ff", ink: "#201912aa", glow: "#eef4ff", size: "0 0 24 24", line: "M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" },
+    Copilot: { label: "Copilot", paint: "#17181b", lit: "#30343c", ink: "#fff", glow: "#fff", size: "0 0 24 24", line: "M19.245 5.364c1.322 1.36 1.877 3.216 2.11 5.817.622 0 1.2.135 1.592.654l.73.964c.21.278.323.61.323.955v2.62c0 .339-.173.669-.453.868C20.239 19.602 16.157 21.5 12 21.5c-4.6 0-9.205-2.583-11.547-4.258-.28-.2-.452-.53-.453-.868v-2.62c0-.345.113-.679.321-.956l.73-.963c.392-.517.974-.654 1.593-.654l.029-.297c.25-2.446.81-4.213 2.082-5.52 2.461-2.54 5.71-2.851 7.146-2.864h.198c1.436.013 4.685.323 7.146 2.864zm-7.244 4.328c-.284 0-.613.016-.962.05-.123.447-.305.85-.57 1.108-1.05 1.023-2.316 1.18-2.994 1.18-.638 0-1.306-.13-1.851-.464-.516.165-1.012.403-1.044.996a65.882 65.882 0 00-.063 2.884l-.002.48c-.002.563-.005 1.126-.013 1.69.002.326.204.63.51.765 2.482 1.102 4.83 1.657 6.99 1.657 2.156 0 4.504-.555 6.985-1.657a.854.854 0 00.51-.766c.03-1.682.006-3.372-.076-5.053-.031-.596-.528-.83-1.046-.996-.546.333-1.212.464-1.85.464-.677 0-1.942-.157-2.993-1.18-.266-.258-.447-.661-.57-1.108-.32-.032-.64-.049-.96-.05zm-2.525 4.013c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zm5 0c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zM7.635 5.087c-1.05.102-1.935.438-2.385.906-.975 1.037-.765 3.668-.21 4.224.405.394 1.17.657 1.995.657h.09c.649-.013 1.785-.176 2.73-1.11.435-.41.705-1.433.675-2.47-.03-.834-.27-1.52-.63-1.813-.39-.336-1.275-.482-2.265-.394zm6.465.394c-.36.292-.6.98-.63 1.813-.03 1.037.24 2.06.675 2.47.968.957 2.136 1.104 2.776 1.11h.044c.825 0 1.59-.263 1.995-.657.555-.556.765-3.187-.21-4.224-.45-.468-1.335-.804-2.385-.906-.99-.088-1.875.058-2.265.394zM12 7.615c-.24 0-.525.015-.84.044.03.16.045.336.06.526l-.001.159a2.94 2.94 0 01-.014.25c.225-.022.425-.027.612-.028h.366c.187 0 .387.006.612.028-.015-.146-.015-.277-.015-.409.015-.19.03-.365.06-.526a9.29 9.29 0 00-.84-.044z" },
   };
   const SPLICE = "Splice";  // a mix of the others, with an eye that lights
 
@@ -52,7 +56,8 @@ const DroidHold = (() => {
   // How the bay's keys are laid out: how wide a key's place is, as a percentage of the rack, and
   // its cap, as a percentage of that. `apart` is the same place's width in droidmachine.js's units.
   const PAIRS = { columns: 2, cell: 34, cap: 55, apart: 140 }, THREES = { columns: 3, cell: 29, cap: 62, apart: 117 };
-  const layoutFor = (count) => count > 4 ? THREES : PAIRS;
+  const FOURS = { columns: 4, cell: 23, cap: 68, apart: 93 };
+  const layoutFor = (count) => count > 6 ? FOURS : count > 4 ? THREES : PAIRS;
   const FLIP_MS = 960, SLIDE_MS = 1110, UNBOLT_MS = 155, BOLT_MS = 108;
   const EYE_REST = 0.43;
   // Splice's eye flickers as it comes on: [milliseconds, how bright].
@@ -216,10 +221,12 @@ const DroidHold = (() => {
     // The button over the medallion. It stays while the medallion turns, so the keyboard's
     // place isn't lost, and `busy` holds its press back.
     function showFace() {
-      face.hidden = open || !pressable;
-      if (face.hidden || locked) push(0);
+      // A droid that can't be used and has no picker still has its hologram here.
+      face.hidden = open || !(pressable || problemOf(shown));
+      if (face.hidden || locked || !pressable) push(0);
       face.dataset.value = shown ?? "";  // whose hologram shows when it's pointed at
-      face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""} models`);
+      face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""}${pressable ? " models" : ""}`);
+      face.setAttribute("aria-disabled", String(!pressable));
       face.setAttribute("aria-describedby", `droid-details-${shown}`);
     }
 
@@ -324,7 +331,7 @@ const DroidHold = (() => {
     // It has arrived by itself, perhaps under the pointer, which it takes no notice of on the way.
     function arriveUnderPointer() {
       arrive();
-      if (!locked && !face.hidden && face.matches(":hover, :focus-visible")) push(RAISED);
+      if (!locked && pressable && !face.hidden && face.matches(":hover, :focus-visible")) push(RAISED);
     }
 
     function cutShort() {
@@ -442,15 +449,15 @@ const DroidHold = (() => {
       swap(!open);
     });
     face.addEventListener("click", () => {
-      if (busy || locked) return;
+      if (busy || locked || !pressable) return;
       play("click");
       push(0);
       pressed();
     });
     for (const [heard, to] of [["pointerenter", RAISED], ["pointerleave", 0], ["pointerdown", 0], ["blur", 0]]) {
-      face.addEventListener(heard, () => { if (!busy && !locked) push(to); });
+      face.addEventListener(heard, () => { if (!busy && !locked && pressable) push(to); });
     }
-    face.addEventListener("focus", () => { if (!busy && !locked && face.matches(":focus-visible")) push(RAISED); });
+    face.addEventListener("focus", () => { if (!busy && !locked && pressable && face.matches(":focus-visible")) push(RAISED); });
     // Beside the medallion the arrow keys pick, as they do for any radio button. In the bay
     // they only move, because picking puts the bay away.
     place.addEventListener("keydown", (event) => {
@@ -668,6 +675,7 @@ const DroidHold = (() => {
         const before = held();
         problems = next;
         hologram.say(told());
+        showFace();
         if (held() !== before) tell();
       },
       set disabled(state) { lock(Boolean(state)); },

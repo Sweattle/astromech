@@ -33,8 +33,7 @@
   <div id="controls" class="plate">
     <div id="job">
       <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
-      <div id="where"><span id="state" role="status">Connecting</span><small id="run-id"></small></div>
-      <button id="new" type="button" class="plain" hidden>New run</button>
+      <button id="new-job" type="button" class="switch" title="Put every runbook's run away and start again from the first" hidden><i></i><span><b>New job</b><small>Press to start over</small></span></button>
     </div>
     <section id="usage" aria-labelledby="usage-name" hidden>
       <h2 id="usage-name">Who used the tokens</h2>
@@ -62,16 +61,21 @@
 
   <main class="plate">
     <div id="circuit">
+      <div id="heading">
+        <div>
+          <h2 id="heading-name">Runbook: <span id="runbook-title"></span><span class="dash"> - </span>Status: <span id="state" role="status">Connecting</span></h2>
+          <small id="run-id"></small>
+          <p id="why"></p>
+        </div>
+        <button id="new" type="button" class="plain" title="Put this runbook's run away" hidden>New run</button>
+      </div>
+      <button id="show-fix" type="button" class="plain" aria-expanded="false" aria-controls="command" hidden>Show fix</button>
+      <code id="command" hidden></code>
       <section id="needs-you" aria-labelledby="needs-you-title" hidden>
         <h2 id="needs-you-title">This needs your OK</h2>
         <p id="asks"></p>
         <pre id="read" tabindex="0" aria-label="What you would be approving"></pre>
         <dl id="what"></dl>
-      </section>
-      <section id="outcome" aria-labelledby="outcome-title" hidden>
-        <h2 id="outcome-title"></h2>
-        <p id="why"></p>
-        <code id="command"></code>
       </section>
       <form id="form">
         <h2 id="parameters">Parameters</h2>
@@ -218,6 +222,15 @@
       </div>
     </div>
   </div>
+</dialog>
+
+<dialog id="ask" class="metal" aria-labelledby="ask-title" aria-describedby="ask-says">
+  <header><h2 id="ask-title"></h2></header>
+  <p id="ask-says"></p>
+  <footer>
+    <button id="ask-no" type="button" class="plain" autofocus>Cancel</button>
+    <button id="ask-yes" type="button" class="plain main"></button>
+  </footer>
 </dialog>
 
 <dialog id="log-side" class="metal" aria-labelledby="log-title">

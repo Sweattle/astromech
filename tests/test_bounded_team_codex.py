@@ -206,8 +206,15 @@ def test_codex_must_be_installed_and_signed_in(
 
 
 def test_there_is_a_crew_for_every_choice() -> None:
-    assert [choice.value for choice in MODELS.choices] == list(CREWS)
-    for choice in MODELS.choices:  # the panel's hologram says what each role really has
+    teams = [choice for choice in MODELS.choices if choice.crew]
+    assert [choice.value for choice in teams] == list(CREWS)
+    waiting = [choice for choice in MODELS.choices if not choice.crew]
+    assert [choice.value for choice in waiting] == ["Copilot", "Qwen", "DeepSeek"]
+    for choice in waiting:  # a droid with nothing to run holds Run, and says why
+        assert choice.check is not None and "isn't wired up yet" in choice.check()
+        with pytest.raises(PreIssuanceFailure):
+            crew(choice.value)
+    for choice in teams:  # the panel's hologram says what each role really has
         team = CREWS[choice.value]
         roles = (team.planner, *team.team, team.lens_reviewer)
         assert [row[2] for row in choice.details.rows] == [f"{role.effort} effort" for role in roles]

@@ -24,6 +24,18 @@ _PAGES = {
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
 }
 
+# Monaco, the editor the page shows the log in. These are all its files, found once, so
+# no address can reach anything else.
+_KINDS = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+          ".ttf": "font/ttf"}
+_PAGES |= {
+    f"/{file.relative_to(_HERE).as_posix()}": (file.relative_to(_HERE).as_posix(), _KINDS[file.suffix])
+    for file in (_HERE / "monaco").rglob("*") if file.suffix in _KINDS
+}
+
+# Each CLI's own stream, kept beside the log as <run id>.<name>.cli
+_CLIS = ("claude-code", "codex", "grok", "gemini")
+
 
 class ScompServer(LocalPageServer):
     """Watches one log."""
@@ -36,6 +48,9 @@ class ScompServer(LocalPageServer):
 class _Handler(LocalPageHandler):
     server: ScompServer
     page_name = "Scomp Trace"
+    # Monaco styles what it draws itself, and keeps its icon font inside its stylesheet.
+    policy = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+              "font-src 'self' data:; worker-src 'self' blob:; frame-ancestors 'none'")
 
     def do_GET(self) -> None:
         if self.refuse_other_hosts():
@@ -45,15 +60,17 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path == "/lines":
-            self._send_lines(parse_qs(address.query).get("from", ["0"])[0])
+            self._send_lines(self.server.log, parse_qs(address.query).get("from", ["0"])[0])
+        elif address.path.startswith("/cli/") and address.path[5:] in _CLIS:
+            beside = self.server.log.with_suffix(f".{address.path[5:]}.cli")
+            self._send_lines(beside, parse_qs(address.query).get("from", ["0"])[0])
         else:
             self.send(404, "text/plain", b"Not found")
 
-    def _send_lines(self, position: str) -> None:
+    def _send_lines(self, log: Path, position: str) -> None:
         if not (position.isascii() and position.isdigit() and len(position) < 16):
             self.send(400, "text/plain", b"from must be a whole number")
             return
-        log = self.server.log
         try:
             news = read_news(log, int(position))
         except OSError as error:

@@ -264,7 +264,7 @@ The panel has a button for each, and starts with what the last run had:
 from astromech.models import Choice, Parameter
 
 Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
-    Choice("ClaudeCode", "AN-C2", "Claude Code"),
+    Choice("ClaudeCode", "CC-2", "Claude Code"),
     Choice("Codex", "C0-DX", "Codex"),
     Choice("Grok", "GR-0K", "Grok"),
     Choice("Gemini", "GM-N1", "Gemini"),
@@ -680,7 +680,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -705,9 +705,17 @@ round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
-**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
+**New job**, the square switch beside a [runbook set](#runbook-sets)'s name, puts every runbook's run away, goes back
+to the first and unlocks the Droid hold. The old runs are kept. The runs you start after it are
+named `<job id>-<runbook>` and recorded as that trip, so `astromech status --set FILE --run-id
+<job id>` finds them. If you use **New run** on one runbook and run it again, that run gets an id
+of its own, as before. It asks first if a runbook finished and the last one hasn't, and it is off
+while a run is going.
+
+**Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
 Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
-which can have a different AI for each role. Pick before you choose **Run**. The two keys swap
+which can have a different AI for each role. **QW-3N** (Qwen), **DP-S3k** (DeepSeek) and **C0-PLT** (GitHub Copilot) have
+their keys but can't run a job yet, and **Run** stays off while one is picked. Pick before you choose **Run**. The two keys swap
 between the droids you used last, and the **Droid Bay** latch brings out the rest. With the
 keyboard, use Tab and the arrow keys, Space or Enter to pick, and Escape to put the bay away.
 During a run the latch says **Locked**.

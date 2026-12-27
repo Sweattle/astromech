@@ -122,6 +122,15 @@ def _splice() -> Choice:
                 f"What it starts from. {_who_writes(team)}"), crew=crew)
 
 
+def _not_wired(droid_value: str, droid: str, maker: str) -> Choice:
+    """A droid that has its key, and nothing to run yet. It has no team, and the panel
+    holds Run while it is picked."""
+    return Choice(
+        droid_value, droid, f"{droid_value}. Not wired up yet.",
+        Details(droid_value, f"Made by {maker}", note="It can't run a job yet."),
+        check=lambda: f"{droid_value} isn't wired up yet. Pick another droid.")
+
+
 def _crew_for_panel(team: Crew) -> tuple[CrewRole, ...]:
     return tuple(_for_panel(name, job, getattr(team, _place(name))) for name, job in _JOBS.items())
 
@@ -154,11 +163,14 @@ def _place(name: str) -> str:
 # Plan asks for one of them, and writes it in the contract for the other runbooks.
 MODELS = Parameter(
     "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
-        _choice(CLAUDE_CODE, "AN-C2", "Claude Code", "Anthropic", not_ready, claude_models),
+        _choice(CLAUDE_CODE, "CC-2", "Claude Code", "Anthropic", not_ready, claude_models),
         _choice(CODEX, "C0-DX", "Codex", "OpenAI", codex.not_ready, codex.models),
+        _not_wired("Copilot", "C0-PLT", "GitHub"),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
         _splice(),
+        _not_wired("Qwen", "QW-3N", "Alibaba"),
+        _not_wired("DeepSeek", "DP-S3k", "DeepSeek"),
     ))
 CREW = Parameter(
     "crew", f"Models that aren't the usual ones, such as coder={_OPUS}:high")

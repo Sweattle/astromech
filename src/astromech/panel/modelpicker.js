@@ -266,7 +266,8 @@ const ModelPicker = (() => {
     }
 
     function draw() {
-      $("models-title").textContent = `${ai.name} models`;
+      // The nameplate strikes out a zero, as the droid's badge does.
+      $("models-title").textContent = `${ai.name.replaceAll("0", "Ø")} models`;
       $("crew-face").src = picture(ai.value);
       $("crew-ai").textContent = ai.details.title;
       $("crew-maker").textContent = ai.details.maker;

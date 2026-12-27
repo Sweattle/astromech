@@ -561,10 +561,26 @@ function keepCrew(value, text) {
 function showDroidWords() {
   $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
   $("droid-says").classList.toggle("held", hold.held !== "");
+  warnDroid();
 }
 
 // Why a run can't start with what is picked, if it can't.
 const heldBack = () => boxes.get("models")?.held ?? "";
+
+// The small monitor's title for a droid that can't be used. Under it is why.
+const NOT_THESE = "These aren't the droids you're looking for";
+let warned = null;  // the droid it has sounded for
+
+// A droid that can't be used lights Failed and Needs you, takes the small monitor, and
+// sounds once when it is picked.
+function warnDroid() {
+  const held = heldBack() && droid;
+  if (held && held !== warned) play("nope");
+  warned = held || null;
+  if (!now) return;
+  showLights();
+  showPage();
+}
 
 // Whether each droid can be used here. This has the server find out, which it does in the
 // background, and then looks until it is done.
@@ -650,8 +666,9 @@ const BAD = ["failed", "stopped", "changed", "unknown"];
 
 function showLights() {
   const waiting = now.state === "waiting";
-  $("red-light").classList.toggle("on", BAD.includes(now.state));
-  $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
+  const held = heldBack() !== "";
+  $("red-light").classList.toggle("on", held || BAD.includes(now.state));
+  $("blue-light").classList.toggle("on", held || waiting || Boolean(now.link?.your_turn));
   callOut(waiting ? `${now.run_id} ${now.stage} ${now.buttons.includes("approve")}` : now.link?.your_turn ? `${now.run_id} next` : "");
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
@@ -709,8 +726,8 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
-// The Droid hold's sounds, and how loud each is. They are only for what you press.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68 };
+// The Droid hold's sounds, and how loud each is. "nope" is for a droid that can't be used.
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 async function getSounds() {
@@ -769,18 +786,24 @@ function showApproval() {
   $("what").replaceChildren(...facts.flatMap(([name, value]) => [element("dt", name), element("dd", value)]));
 }
 
+// The head of the centre panel: the runbook that is showing, and what is going on with it.
+// A command that would put things right waits behind "Show fix".
 function showOutcome() {
-  const titles = {
-    ready: "It didn't start", succeeded: "All done", failed: "It failed", paused: "It's paused",
-    stopped: "It stopped", changed: "The runbook changed", unknown: "Someone needs to look",
-  };
-  const shown = now.state === "succeeded" || (now.state in titles && Boolean(now.message));
-  $("outcome").hidden = !shown;
-  $("outcome-title").textContent = titles[now.state] ?? "";
-  $("why").textContent = now.message ?? "Every stage finished.";
-  $("command").textContent = now.command ?? "";
-  $("command").hidden = !now.command;
+  const { set } = about;
+  $("runbook-title").textContent = set ? set.runbooks[set.at] : about.runbook ?? "";
+  $("why").textContent = now.message ?? "";
+  const command = now.command ?? "";
+  if ($("command").textContent !== command) showFix(false);
+  $("command").textContent = command;
+  $("show-fix").hidden = !command;
 }
+
+function showFix(open) {
+  $("command").hidden = !open;
+  $("show-fix").setAttribute("aria-expanded", String(open));
+  $("show-fix").textContent = open ? "Hide fix" : "Show fix";
+}
+$("show-fix").addEventListener("click", () => showFix($("command").hidden));
 
 // What the small monitor has to say, if anything.
 function screenWords() {
@@ -798,11 +821,17 @@ function showPage() {
   const { state } = now;
   const hidePage = state === "running" || (state === "succeeded" && !now.link?.your_turn);
   const link = hidePage ? null : now.link;
-  const words = (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
+  const why = heldBack(), held = why !== "";
+  const words = held ? NOT_THESE + why
+    : (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
   const open = $("open-page");
   const pictured = link?.picture === "ready" && pictureOf === link.url;
   $("page-logo").hidden = Boolean(words);
-  if ($("page-words").textContent !== words) $("page-words").textContent = words;
+  if ($("page-words").textContent !== words) {
+    if (held) $("page-words").replaceChildren(element("b", NOT_THESE), element("small", why));
+    else $("page-words").textContent = words;
+  }
+  $("page-words").classList.toggle("nope", held);
   $("page-words").classList.toggle("address", words === link?.url);
   $("page-picture").hidden = !pictured || words !== link.url;
   $("page-name").textContent = link?.name ?? "";
@@ -918,6 +947,8 @@ function showButtons() {
   buttons.start.disabled ||= heldBack() !== "";
   buttons.start.title = heldBack();
   buttons.new.hidden = !now.buttons.includes("new");
+  $("new-job").hidden = !about?.set;
+  $("new-job").disabled = pressing || now.boards.some((board) => board.state === "running");
   const shown = MIDDLE.find((name) => now.buttons.includes(name)) ?? "start";
   for (const name of MIDDLE) buttons[name].hidden = name !== shown;
   buttons.start.textContent = now.state === "running" ? "Running" : "Run";
@@ -1072,6 +1103,47 @@ buttons.approve.addEventListener("click", () => press("approve", { run_id: now.r
 for (const name of ["carry-on", "pause", "keep-going", "new"]) {
   buttons[name].addEventListener("click", () => press(name, { run_id: now.run_id }));
 }
+// A new job puts every runbook's run away. It asks first if work that finished would be
+// left without the last runbook having finished too.
+$("new-job").addEventListener("click", () => {
+  const states = now.boards.map((board) => board.state);
+  const last = states.length - 1;
+  const done = states.slice(0, last).lastIndexOf("succeeded");
+  const { runbooks } = about.set;
+  if (done < 0 || states[last] === "succeeded") return startJob();
+  question("New job", `${runbooks[done]} finished, but ${runbooks[last]} hasn't. Start a new job anyway? The old runs are kept.`, "Start new job")
+    .then((yes) => { if (yes) startJob(); });
+});
+
+// The panel's own "are you sure?". Cancel, or Escape, is a no.
+let answer = null;
+function question(title, words, yes) {
+  answer?.(false);
+  $("ask-title").textContent = title;
+  $("ask-says").textContent = words;
+  $("ask-yes").textContent = yes;
+  if (!$("ask").open) $("ask").showModal();
+  return new Promise((give) => { answer = give; });
+}
+function settle(yes) {
+  const give = answer;
+  answer = null;
+  $("ask").close();
+  give?.(yes);
+}
+$("ask-no").addEventListener("click", () => settle(false));
+$("ask-yes").addEventListener("click", () => settle(true));
+// Closed some other way. By the time this is heard, the next question may be up.
+$("ask").addEventListener("close", () => { if (!$("ask").open) settle(false); });
+
+// The key clicks, and stays down and dark until the screen has cleared.
+async function startJob() {
+  play("click");
+  $("new-job").classList.add("out");
+  await press("new-job", { page: about.page });
+  $("new-job").classList.remove("out");
+}
+
 // The variable groups' library: a list of them, the chosen one to change, and the
 // holo pad. Nothing is sent until Save or Delete.
 const MOST_BYTES = 1_000_000;  // the biggest request the panel takes
@@ -1111,7 +1183,8 @@ function guard() {
   else removeEventListener("beforeunload", warnOfLeaving);
 }
 
-const mayLeave = () => !saving && (!dirty() || confirm("This group has changes that aren't saved. Leave without saving them?"));
+const mayLeave = async () => !saving && (!dirty() || question("Unsaved changes",
+  "This group has changes that aren't saved. Leave without saving them?", "Leave without saving"));
 
 function drawList() {
   const { all, unset, error } = about.groups;
@@ -1220,9 +1293,9 @@ function openDraft(group, copy = false) {
   guard();
 }
 
-function pickGroup(id) {
+async function pickGroup(id) {
   if (draft?.id === id && !dirty() && draft.version === about.groups.version) return;
-  if (mayLeave()) openDraft(groupOf(id));
+  if (await mayLeave()) openDraft(groupOf(id));
 }
 
 // The panel looked again. What is being changed stays as it is.
@@ -1431,12 +1504,13 @@ $("delete-group").addEventListener("click", async () => {
   }
   const uses = group.uses.map((one) => `${one.file} (${one.runbook === null ? "everything" : `only ${one.runbook}`})`);
   const who = uses.length ? `These sets use it:\n${uses.join("\n")}` : "No set uses it.";
-  if (!confirm(`Delete ${group.name}?\n\n${who}`)) return;
+  const { id, version } = draft;  // what was asked about: the server says no if it has changed
+  if (!await question("Delete group", `Delete ${group.name}?\n\n${who}`, "Delete") || saving) return;
   saving = true;
   $("group-all").disabled = true;
   let gone = false;
   try {
-    await ask("delete-group", { version: draft.version, id: draft.id });
+    await ask("delete-group", { version, id });
     gone = true;
     libraryTrouble(null);
     draft = null;
@@ -1455,14 +1529,14 @@ $("delete-group").addEventListener("click", async () => {
   $("group-search").focus();
 });
 
-$("copy-group").addEventListener("click", () => {
+$("copy-group").addEventListener("click", async () => {
   const group = groupOf(draft.id);
-  if (!group || !mayLeave()) return;
+  if (!group || !await mayLeave()) return;
   openDraft(group, true);
   $("group-name").focus();
 });
-$("new-group").addEventListener("click", () => {
-  if (!mayLeave()) return;
+$("new-group").addEventListener("click", async () => {
+  if (!await mayLeave()) return;
   openDraft(null);
   $("group-name").focus();
 });
@@ -1485,8 +1559,8 @@ $("groups").addEventListener("click", () => {
   $("group-search").focus();
 });
 
-function closeLibrary() {
-  if (!mayLeave()) return;
+async function closeLibrary() {
+  if (!await mayLeave()) return;
   draft = null;
   guard();
   showHologram();
@@ -1497,7 +1571,7 @@ function closeLibrary() {
 $("close-library").addEventListener("click", closeLibrary);
 // Escape is taken here: a browser may close a dialog on a second one whatever it says.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !$("library").open) return;
+  if (event.key !== "Escape" || !$("library").open || $("ask").open) return;  // the question takes its own
   event.preventDefault();
   if (!event.repeat) closeLibrary();
 });

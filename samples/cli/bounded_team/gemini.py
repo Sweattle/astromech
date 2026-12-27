@@ -38,6 +38,7 @@ from .agent import (
 )
 from .answers import last_object
 from .candidate import all_files
+from .clilog import keeping
 from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
@@ -82,13 +83,13 @@ def not_ready() -> str:
     """
     agy = find()
     if agy is None:
-        return "Gemini's tool, agy, isn't installed: install it and sign in, or pick another AI"
+        return "Gemini isn't installed. Install its tool, agy, and sign in, or pick another droid."
     done = _says(agy, "login", "--status")
     if done and done.returncode == 0:
         return ""
     # It exits with 1 when it is offline too, and then says it could not verify the sign-in.
     if done and re.search(r"\bnot signed in\b", done.stdout + done.stderr, re.IGNORECASE):
-        return f"Gemini is signed out: run `{as_typed(agy)} login`"
+        return f"Gemini is signed out. Run `{as_typed(agy)} login`, or pick another droid."
     raise NoAnswer("Gemini", f"{as_typed(agy)} login --status")
 
 
@@ -156,7 +157,8 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     with _private() as (private, environment):
         warned = run_agent(_command(agy, role, answer_format, folder, private), message, role,
-                           folder, add, environment)
+                           folder, keeping(log, role.speaker, "gemini", add),
+                           environment)
     if final.get("status") != "SUCCESS":
         reason = final.get("error") or warned or final.get("status") or "it gave no reason"
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")

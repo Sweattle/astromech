@@ -26,7 +26,8 @@ from ..sets import (
 from . import images
 from .checks import Checks
 from .crews import Crews
-from .driver import Driver, Refused
+from .driver import Driver, Refused, new_id
+from .jobs import Jobs
 from .kept import Kept
 from .limits import Limits
 from .picture import Pictures
@@ -47,11 +48,12 @@ class Board:
     def __init__(
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
-        groups: Path | None = None, crews: Path | None = None,
+        groups: Path | None = None, crews: Path | None = None, jobs: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
         is where the picker looks for sets, `groups` the variable groups' file, and
-        `crews` the file for the models picked for each droid."""
+        `crews` the file for the models picked for each droid, and `jobs` the file
+        that remembers each set's newest job."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -70,6 +72,9 @@ class Board:
         self._checks = Checks()
         self._models = Kept()
         self._crews = Crews(crews)
+        self._jobs = Jobs(jobs)
+        self._job = ""  # the trip that New job began, if it has been pressed for this set
+        self._path: Path | None = None  # the loaded set's file
 
     @property
     def driver(self) -> Driver:
@@ -108,7 +113,26 @@ class Board:
             self._set, self._drivers = replace(loaded, books=tuple(books)), drivers
             self._at, self._environment = 0, None
             self._page += 1
+            self._path = path.absolute()
+            self._job, away = self._jobs.of(self._path)
+            for book, driver in zip(loaded.books, drivers):
+                driver.away = away.get(book.name)
             self._pick_up()
+
+    def new_job(self, page: int) -> None:
+        """Put every runbook's run away and go back to the first one. The runs stay."""
+        with self._lock:
+            self._check_page(page)
+            if self._set is None or self._path is None:
+                raise Refused("A new job is for a runbook set.")
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going. Pause it or let it finish first.")
+            away = {book.name: newest for book, driver in zip(self._set.books, self._drivers)
+                    if (newest := driver.put_away()) is not None}
+            self._job, self._at, self._environment = new_id(), 0, None
+            self._done.clear()
+            self._page += 1
+            self._jobs.keep(self._path, self._job, away)
 
     def _pick_up(self) -> None:
         """Go on from where the set was when the panel closed. Runs of another job are
@@ -187,7 +211,8 @@ class Board:
                     parameters, resource = fill_in(book, parameters, resource, self._value)
                 except SetError as error:
                     raise Refused(str(error)) from error
-            driver.start(parameters, resource)
+            driver.start(parameters, resource, (self._job, self._set.books[self._at].name)
+                         if self._set is not None and self._job else None)
             # What comes after it hasn't been done for this job yet, so its lights go out.
             for later in self._drivers[self._at + 1:]:
                 last = later.now()

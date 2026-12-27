@@ -33,6 +33,7 @@ from .agent import (
     clean_environment, read_event, run_agent, tells_if_not_started,
 )
 from .agentlog import AgentLog
+from .clilog import keeping
 from .answers import last_object
 from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import RunLog, Speaker
@@ -67,12 +68,12 @@ def not_ready() -> str:
     """
     grok = find()
     if grok is None:
-        return "Grok isn't installed: install it and sign in, or pick another AI"
+        return "Grok isn't installed. Install it and sign in, or pick another droid."
     said = _models(grok)  # it exits with 0 either way, so only its words count
     if re.search("^You are logged in", said, re.MULTILINE):
         return ""
     if re.search("^You are not authenticated", said, re.MULTILINE):
-        return f"Grok is signed out: run `{as_typed(grok)} login`"
+        return f"Grok is signed out. Run `{as_typed(grok)} login`, or pick another droid."
     raise NoAnswer("Grok", f"{as_typed(grok)} models")
 
 
@@ -128,8 +129,8 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     began = time.monotonic()
     prompt = f"{_RULES}\n\n{prompt}\n\n{_FORMAT}{json.dumps(answer_format)}\n"
     with _environment() as environment:
-        said = run_agent(_command(grok, role, tools, folder), prompt, role, folder, add,
-                         environment)
+        said = run_agent(_command(grok, role, tools, folder), prompt, role, folder,
+                         keeping(log, role.speaker, "grok", add), environment)
     if said.startswith("warning:"):
         said = ""  # on Windows it always warns about its sandbox
     if not results:
