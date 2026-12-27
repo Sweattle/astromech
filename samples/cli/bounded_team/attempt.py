@@ -142,10 +142,14 @@ class Build(Job):
         return 1 if self.record.round_two is None else 2
 
     def limit_used(self) -> float | None:
+        """The share of whichever limit is nearest. A mixed team has both."""
         limits, record = self.contract["limits"], self.record
+        shares = []
+        if "dollars" in limits:
+            shares.append((record.dollars - record.round_two_from) / float(limits["dollars"]))
         if "tokens" in limits:
-            return (record.tokens - record.round_two_from_tokens) / float(limits["tokens"])
-        return (record.dollars - record.round_two_from) / float(limits["dollars"])
+            shares.append((record.tokens - record.round_two_from_tokens) / float(limits["tokens"]))
+        return max(shares)
 
     def same_code(self, attempt: Attempt, now: str | None = None) -> None:
         """Stop unless the code is exactly what this attempt handed in."""
@@ -345,7 +349,10 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
-        in_tokens = "tokens" in limits
+        # A mixed team has both.
+        spent = [f"Spent so far: ${record.dollars:.2f} at list price."] if "dollars" in limits else []
+        used = [f"Used so far: {record.tokens:,} tokens."] if "tokens" in limits else []
+        more = f", and up to ${limits['more_dollars']:g} more" if limits.get("more_dollars") else ""
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",
@@ -357,11 +364,9 @@ class SecondRound(JobStage):
                 for v in attempt.verdicts
                 if not (v.passed and v.by == Speaker.ASTROMECH.value)))
               for number, attempt in enumerate(record.attempts, start=1)),
-            "", (f"Used so far: {record.tokens:,} tokens." if in_tokens else
-                 f"Spent so far: ${record.dollars:.2f} at list price."),
-            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes"
-            + ("" if in_tokens else f", and up to ${limits['more_dollars']:g} more")
-            + ". There is no Round 3.",
+            "", *spent, *used,
+            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes{more}. "
+            "There is no Round 3.",
             "If you don't, it stays stopped and nothing is published. The request may need "
             "to be clearer."])
 

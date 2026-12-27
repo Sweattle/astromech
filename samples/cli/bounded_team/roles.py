@@ -108,7 +108,7 @@ def _choice(models: str, droid: str, title: str, maker: str, check: Callable[[],
         f"{title}. {name_of(plain_model(team.coder))} codes, {name_of(plain_model(team.planner))} does "
         "the rest, unless you change them.",
         Details(title, f"Made by {maker}", _rows(crew), f"Its usual models. {_who_writes(team)}"),
-        crew, check, find_models)
+        crew=crew, check=check, models=find_models)
 
 
 def _splice() -> Choice:
@@ -119,7 +119,7 @@ def _splice() -> Choice:
     return Choice(
         SPLICE, "5P-LC", "Splice. Each role can have a different AI.",
         Details("Splice", "An AI for each role", _rows(crew),
-                f"What it starts from. {_who_writes(team)}"), crew)
+                f"What it starts from. {_who_writes(team)}"), crew=crew)
 
 
 def _crew_for_panel(team: Crew) -> tuple[CrewRole, ...]:
@@ -144,7 +144,7 @@ def _for_panel(name: str, job: str, role: Role) -> CrewRole:
 
 def plain_model(role: Role) -> str:
     """Its model, without the effort that Gemini's names end with."""
-    return role.model.removesuffix(f"-{role.effort}")
+    return role.model.removesuffix(f"-{role.effort}") if role.models == GEMINI else role.model
 
 
 def _place(name: str) -> str:
@@ -161,7 +161,7 @@ MODELS = Parameter(
         _splice(),
     ))
 CREW = Parameter(
-    "crew", f"Models that aren't the usual ones, such as coder={_SOL}:high")
+    "crew", f"Models that aren't the usual ones, such as coder={_OPUS}:high")
 # It goes on a command line, which on Windows can pass through a .cmd file.
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")
 
@@ -199,18 +199,21 @@ def crew(models: str, changes: str = "") -> Crew:
         place = _place(name)
         if place in changed:
             raise PreIssuanceFailure(f"crew: {name} is there twice")
-        ai, slash, model = wanted.partition("/")
-        if models == SPLICE and slash and ai != SPLICE and ai in CREWS:
-            changed[place] = _with_model(getattr(CREWS[ai], place), name, model)
-        else:
-            changed[place] = _with_model(getattr(CREWS[models], place), name, wanted)
+        ai = models
+        if models == SPLICE and "/" in wanted:
+            ai, _, wanted = wanted.partition("/")
+            if ai == SPLICE or ai not in CREWS:
+                raise PreIssuanceFailure(
+                    f"crew: {name}: there is no AI called {ai!r}: pick "
+                    f"{', '.join(one for one in CREWS if one != SPLICE)}")
+        changed[place] = _with_model(getattr(CREWS[ai], place), name, wanted)
     return replace(CREWS[models], **changed)
 
 
 def _with_model(role: Role, name: str, wanted: str) -> Role:
     """This role with a model written as `model` or `model:effort`."""
     model, _, effort = wanted.rpartition(":")
-    if not model or not effort.isalpha():  # a model's own name can have a colon, as in v1:0
+    if not model or (effort and not effort.isalpha()):  # a name can have a colon, as in v1:0
         model, effort = wanted, ""
     elif effort not in EFFORTS:
         raise PreIssuanceFailure(

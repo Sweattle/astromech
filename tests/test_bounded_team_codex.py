@@ -270,6 +270,7 @@ def test_a_model_without_an_effort_keeps_the_roles_own() -> None:
     (CODEX, "lens-reviewer=--full-auto", "lens-reviewer: '--full-auto' isn't"),
     (CODEX, "coder", "coder: '' isn't the name of a model"),
     (CODEX, "coder=model-a:hihg", "coder: 'hihg' isn't an effort: pick low, medium"),
+    (CODEX, "coder=model-a:", "coder: '' isn't an effort: pick low, medium"),
     (CODEX, "codr=model-a", "no role called 'codr': pick planner, coder"),
     (CODEX, "coder=model-a, coder=model-b", "coder is there twice"),
     (CLAUDE_CODE, "coder=opus", "coder: give the full name of a Claude model"),

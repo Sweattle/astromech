@@ -263,9 +263,11 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
     limits = contract["limits"]
     in_dollars, in_tokens = "dollars" in limits, "tokens" in limits
     # In a mixed team only some say what they cost.
-    price = "at list price, for Claude Code's part" if in_dollars and in_tokens else "at list price"
+    mixed = in_dollars and in_tokens
+    price = "at list price" + (" for Claude Code's part" if mixed else "")
+    tokens = "tokens" + (" for the others'" if mixed else "")
     stops = [*([f"spent ${limits['dollars']:g} {price}"] if in_dollars else []),
-             *([f"used {limits['tokens']:,} tokens"] if in_tokens else [])]
+             *([f"used {limits['tokens']:,} {tokens}"] if in_tokens else [])]
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from pathlib import Path
+
+from ..groups import replace_file
 
 
 class Crews:
@@ -21,21 +22,28 @@ class Crews:
         if self._path is None:
             return {}
         try:
-            kept = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+            with self._lock:  # Windows can't replace a file while it is being read
+                return _read(self._path)
+        except OSError:
             return {}
-        if not isinstance(kept, dict):
-            return {}
-        return {droid: crew for droid, crew in kept.items() if isinstance(crew, str)}
 
     def keep(self, droid: str, crew: str) -> None:
-        """An empty crew is the usual one, so there is nothing to keep."""
+        """An empty crew is the usual one, so there is nothing to keep. It raises OSError if
+        it can't be saved, or if what the others have can't be read just now."""
         if self._path is None:
             return
         with self._lock:
-            kept = {**self.all(), droid: crew}
+            kept = {**_read(self._path), droid: crew}
             text = json.dumps({one: held for one, held in kept.items() if held}, indent=2)
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            unfinished = self._path.with_name(self._path.name + ".tmp")
-            unfinished.write_text(text + "\n", encoding="utf-8")
-            os.replace(unfinished, self._path)
+            replace_file(self._path, text + "\n")
+
+
+def _read(path: Path) -> dict[str, str]:
+    """What the file holds. If it makes no sense, that is nothing."""
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if not isinstance(kept, dict):
+        return {}
+    return {droid: crew for droid, crew in kept.items() if isinstance(crew, str)}

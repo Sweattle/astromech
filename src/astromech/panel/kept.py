@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -15,7 +14,7 @@ class Kept:
     """Asks each question at most once a minute, however often the page does."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()  # guards the two below
+        self._lock = threading.Lock()  # guards _locks. Each of those guards its own answer
         self._locks: dict[str, threading.Lock] = {}
         self._known: dict[str, tuple[float, Sequence[Any]]] = {}
 
@@ -28,8 +27,7 @@ class Kept:
             if asked is None or time.monotonic() - asked > _KEEP_SECONDS:
                 try:
                     answer = find_out()
-                except (OSError, ValueError, LookupError, TypeError, AttributeError,
-                        subprocess.SubprocessError):
+                except Exception:  # noqa: BLE001 - it couldn't tell, whatever went wrong
                     answer = []
                 self._known[name] = time.monotonic(), answer
             return answer

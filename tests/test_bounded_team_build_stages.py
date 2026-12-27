@@ -15,13 +15,13 @@ from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext, StageHandler, StageOutput
 from samples.cli.bounded_team import attempt as stages
 from samples.cli.bounded_team import job, verdict
-from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX, BadAnswer, Role
+from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX, GROK, BadAnswer, Role
 from samples.cli.bounded_team.attempt import (
     Accept, AgreedFiles, Build, Code, Review, SecondRound, Start,
 )
 from samples.cli.bounded_team.job import NOT_NEEDED
 from samples.cli.bounded_team.record import Attempt, Record, Verdict, load_record
-from samples.cli.bounded_team.roles import terms
+from samples.cli.bounded_team.roles import SPLICE, terms
 from samples.cli.bounded_team.runlog import Speaker
 
 Files = dict[str, str]
@@ -59,6 +59,7 @@ class PretendGit:
         self.head = self.server = "commit-1"
         self.not_ready: list[str] = []
         self.no_ai: list[str] = []
+        self.asked_about: dict[str, list[str]] = {}
         self.begun_at = ""
 
     def tree_id(self, work: Path) -> str:
@@ -106,7 +107,8 @@ class PretendGit:
     def get_ready(self, *_: object) -> list[str]:
         return self.not_ready
 
-    def team_problems(self, *_: object) -> list[str]:
+    def team_problems(self, wanted: dict[str, list[str]], *_: object) -> list[str]:
+        self.asked_about = wanted
         return self.no_ai
 
     def begin_work(self, work: Path, commit: str) -> None:
@@ -126,12 +128,12 @@ class Bench:
         self.lock(self.state / "plan-1.locked.json")
         self.record = Record(self.fingerprint)
 
-    def lock(self, path: Path, models: str = CLAUDE_CODE, **limits: int) -> None:
+    def lock(self, path: Path, models: str = CLAUDE_CODE, crew: str = "", **limits: int) -> None:
         contract = {
             "job": "Set x", "commit": "commit-1", "not_in_scope": [],
             "requirements": [{"id": 1, "must": "x is set", "proof": "A test"}],
             "files": [{"path": "src/cli.py"}, {"path": "tests/test_new.py"}],
-            **terms("plan-1", "https://example.com/me/tool", "main", models)}
+            **terms("plan-1", "https://example.com/me/tool", "main", models, crew)}
         contract["limits"] |= limits
         data = json.dumps(contract).encode()
         path.parent.mkdir(exist_ok=True)
@@ -232,6 +234,14 @@ def test_asking_what_stops_the_ai_does_not_count_as_looking(bench: Bench) -> Non
     assert bench.path not in stages._ready
     bench.run(Start())
     assert bench.path in stages._ready
+
+
+def test_each_ai_of_a_mixed_team_is_asked_about_its_own_models(bench: Bench) -> None:
+    bench.lock(bench.contract, SPLICE, "coder=Codex/sol, enforcer=Grok/grok, release-manager=Codex/luna")
+    bench.record = Record(bench.fingerprint)
+    bench.build.ai_problems(())
+    assert bench.git.asked_about == {
+        CODEX: ["sol", "luna"], GROK: ["grok"], CLAUDE_CODE: ["claude-opus-5-6"]}
 
 
 def test_start_begins_work_when_everything_is_ready(bench: Bench) -> None:
@@ -562,6 +572,22 @@ def test_with_codex_the_owner_sees_tokens_and_no_dollars(bench: Bench) -> None:
     assert "Used so far: 1,500,000 tokens." in asked and "$" not in asked
 
 
+def test_with_a_mixed_team_the_owner_sees_both_and_what_a_yes_may_add(bench: Bench) -> None:
+    bench.lock(bench.contract, SPLICE, "enforcer=Codex/gpt-6.2-sol")
+    bench.record = Record(bench.fingerprint, dollars=15.5, tokens=30_000)
+    bench.record.save(bench.path)
+    asked = SecondRound().for_approval(bench.context)
+    assert "Spent so far: $15.50 at list price.\nUsed so far: 30,000 tokens." in asked
+    assert "Round 2 starts: 3 more strikes, and up to $23 more." in asked
+
+
+def test_with_a_mixed_team_no_dollars_are_promised_if_claude_builds_nothing(bench: Bench) -> None:
+    bench.lock(bench.contract, SPLICE, "coder=Codex/a, enforcer=Codex/a, code-reviewer=Codex/a")
+    bench.record = Record(bench.fingerprint, tokens=1_500_000)
+    bench.record.save(bench.path)
+    assert "3 more strikes. There is no Round 3." in SecondRound().for_approval(bench.context)
+
+
 def test_a_yes_starts_round_two_with_fresh_limits(bench: Bench) -> None:
     bench.three_strikes()
     bench.record.dollars = 15
@@ -664,3 +690,12 @@ def test_the_limit_used_is_a_share_of_this_rounds_own_use(bench: Bench) -> None:
     bench.lock(bench.contract, CODEX)
     bench.record = Record(bench.fingerprint, tokens=2_250_000, round_two_from_tokens=1_500_000)
     assert bench.build.limit_used() == 0.5
+
+
+@pytest.mark.parametrize("dollars,tokens,share", [(12, 150_000, 0.8), (3, 1_350_000, 0.9)])
+def test_a_mixed_teams_limit_used_is_that_of_the_nearest(
+    bench: Bench, dollars: float, tokens: int, share: float,
+) -> None:
+    bench.lock(bench.contract, SPLICE, "enforcer=Codex/gpt-6.2-sol")
+    bench.record = Record(bench.fingerprint, dollars=dollars, tokens=tokens)
+    assert bench.build.limit_used() == share

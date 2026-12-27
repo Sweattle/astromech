@@ -139,7 +139,7 @@ const DroidHold = (() => {
     const problemOf = (value) => locked ? "" : problems[value] ?? "";
     const held = () => problemOf(shown);
     const told = () => [...known.values()].map((choice) => (
-      { ...choice, details: details(choice, locked), problem: problemOf(choice.value) }));
+      { ...choice, details: details(choice, locked || !pressable), problem: problemOf(choice.value) }));
 
     function show(next) {
       if (known.has(next) && !near.includes(next)) near = pair([next, shown, ...near]);
@@ -321,6 +321,12 @@ const DroidHold = (() => {
       light();
     }
 
+    // It has arrived by itself, perhaps under the pointer, which it takes no notice of on the way.
+    function arriveUnderPointer() {
+      arrive();
+      if (!locked && !face.hidden && face.matches(":hover, :focus-visible")) push(RAISED);
+    }
+
     function cutShort() {
       if (!busy) return;
       quiet();
@@ -344,10 +350,12 @@ const DroidHold = (() => {
         coin.style.transform = back ? "rotateX(180deg)" : "rotateX(0deg)";
       }
       turning = true;
+      const raised = out;  // it may be out a little already
+      push(0);
       play("coin");
       well.append(socket);  // out of the plate's opening, which would cut it off
       const ease = "cubic-bezier(.35,0,.35,1)";
-      const lift = animate(yoke, [[0, 0], [0.26, 25], [0.72, 25], [0.91, 0], [0.95, -0.6], [1, 0]].map(([offset, out]) => (
+      const lift = animate(yoke, [[0, raised], [0.26, 25], [0.72, 25], [0.91, 0], [0.95, -0.6], [1, 0]].map(([offset, out]) => (
         { offset, transform: `translateZ(${out}cqw)`, easing: ease })), FLIP_MS);
       for (const piston of socket.querySelectorAll(".piston")) {
         const lean = piston.classList.contains("left") ? 32 : -32;
@@ -359,7 +367,7 @@ const DroidHold = (() => {
       show(next);
       showFaces();
       tell();
-      if (await ends(mine, lift)) arrive();
+      if (await ends(mine, lift)) arriveUnderPointer();
     }
 
     function carried(y, z = 0, tilt = 0) {
@@ -407,7 +415,7 @@ const DroidHold = (() => {
         if (!await ends(mine, ...slideBolts(false))) return;
         play("clamp");
       }
-      arrive();
+      arriveUnderPointer();
       // Only if you haven't gone somewhere else meanwhile
       if (toBay && document.activeElement === latch) rack.querySelector('[tabindex="0"]').focus({ preventScroll: true });
     }
@@ -440,9 +448,9 @@ const DroidHold = (() => {
       pressed();
     });
     for (const [heard, to] of [["pointerenter", RAISED], ["pointerleave", 0], ["pointerdown", 0], ["blur", 0]]) {
-      face.addEventListener(heard, () => { if (!locked) push(to); });
+      face.addEventListener(heard, () => { if (!busy && !locked) push(to); });
     }
-    face.addEventListener("focus", () => { if (!locked && face.matches(":focus-visible")) push(RAISED); });
+    face.addEventListener("focus", () => { if (!busy && !locked && face.matches(":focus-visible")) push(RAISED); });
     // Beside the medallion the arrow keys pick, as they do for any radio button. In the bay
     // they only move, because picking puts the bay away.
     place.addEventListener("keydown", (event) => {
@@ -603,6 +611,7 @@ const DroidHold = (() => {
       }
       hologram.say(told());
       showLatch();
+      showFace();
       if (!busy) light();
     }
 

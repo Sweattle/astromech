@@ -257,3 +257,4 @@ READERS: dict[str, Callable[[], list[Limit]]] = {
     "Gemini": _read_gemini}
 # It has a droid too, but it is a mix of them, so it has no limits of its own.
 SPLICE = "Splice"
+DROIDS = frozenset({*READERS, SPLICE})

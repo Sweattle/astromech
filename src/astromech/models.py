@@ -138,15 +138,16 @@ class Choice:
     nothing. It should be quick and free.
 
     `crew` is the team this AI has, and `models` finds out which models it could have. The
-    panel then has a picker for them, which fills in a parameter called crew."""
+    panel then has a picker for them, which fills in a parameter called crew. If `models`
+    can't tell it should raise, or give an empty list."""
 
     value: str
     name: str = ""
     description: str = ""
     details: Details = Details()
-    crew: tuple[CrewRole, ...] = ()
-    # Only for the panel, so a choice with one is still the same choice.
+    # Only for the panel, so a choice with one is still the same choice. So is `models`.
     check: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+    crew: tuple[CrewRole, ...] = ()
     models: Callable[[], Sequence[Model]] | None = field(default=None, compare=False, repr=False)
 
 

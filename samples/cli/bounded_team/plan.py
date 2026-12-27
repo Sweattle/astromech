@@ -11,7 +11,9 @@ read it: <run id>.contract.md in the state folder. The repo and the branch go in
 the contract, so Build and Release never ask for them. In a runbook set, keep them in a
 variable group. `--models Codex`, `--models Grok` or `--models Gemini` has that AI do
 the work instead of Claude Code. `--parameter crew=coder=<model>:<effort>` changes what a
-role uses. All of that goes in the contract, so all three runbooks use the same AI and models.
+role uses. `--models Splice` lets each role have its own AI, as in
+`--parameter crew=coder=Codex/<model>:<effort>`. All of that goes in the contract, so all
+three runbooks use the same AIs and models.
 
 Approve it, run the same command again, and the contract is locked:
 

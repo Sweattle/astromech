@@ -1,6 +1,7 @@
 // The Droid hold's hologram: point at a droid's key, and a small projector in the plate
-// shows who that droid has for each role. What it says comes from the server, with each
-// choice. The light is made the way hologram.js makes the library's.
+// shows who that droid has for each role. droidhold.js gives it what to say: the server's
+// words, with the models each role has now. The light is made the way hologram.js makes
+// the library's.
 "use strict";
 
 const DroidHologram = (() => {
@@ -22,7 +23,7 @@ const DroidHologram = (() => {
   const READABLE = 0.9, BIGGEST = 1.8;  // the words get no smaller than this, if there is room
   const SMALLEST = 0.65;                // and than this, sooner than cover the medallion
   const BEAM = 48;                      // how much of the beam shows before a dialog beside the lens
-  const EDGE = 8;                      // what it leaves free at the window's edge
+  const EDGE = 8;                       // what it leaves free at the window's edge
 
   // The lens. It turns in its socket to face the hologram, and --on (0 to 1) lights it.
   const PROJECTOR = `<svg viewBox="0 0 50 50">
@@ -158,7 +159,7 @@ const DroidHologram = (() => {
     const dashes = noise();
     const motes = Array.from({ length: 34 }, () => ({ along: Math.random(), u: Math.random(), v: Math.random(), fast: 0.05 + some(0.14) }));
 
-    let choices = new Map();   // value -> what the server says of it
+    let choices = new Map();   // value -> what to say of it
     const pictures = new Map();  // value -> its picture as light, once that is made
     const asked = new Map();     // value -> the choice its picture is of, or will be
     let pointed = null, focused = null;  // whose key the pointer and the keyboard are on
@@ -428,7 +429,7 @@ const DroidHologram = (() => {
     }
 
     return {
-      // What it can show, from the server. It goes out, as the keys are new.
+      // What it can show. It goes out, as the keys are new.
       load(all) {
         clear();
         pointed = focused = null;

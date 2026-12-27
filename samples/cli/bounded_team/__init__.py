@@ -17,6 +17,7 @@
     candidate.py   the code as it is now, and its fingerprint
     record.py      what a run has done so far
     roles.py       the team, its limits, and what it may publish
+    modellist.py   the models a role can be given, and which are older
     vendors.py     the AIs that can do the work, and what each offers
     agent.py       asks one AI agent for one answer, with Claude Code
     codex.py       the same, with Codex

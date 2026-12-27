@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import pytest
 
@@ -11,9 +12,9 @@ from samples.cli.bounded_team import setupcheck
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX, GEMINI, GROK
 from samples.cli.bounded_team.contract import as_markdown
 from samples.cli.bounded_team.roles import (
-    CREWS, DOLLARS, SPLICE, TOKENS, approved_role, crew, team_by_ai, terms,
+    CREWS, DOLLARS, SPLICE, TOKENS, approved_role, crew, plain_model, team_by_ai, terms,
 )
-from samples.cli.bounded_team.runlog import Speaker
+from samples.cli.bounded_team.runlog import RunLog, Speaker
 
 MIXED = "coder=Codex/gpt-6.2-sol:high, enforcer=Gemini/gemini-helium:low, planner=Grok/grok-4.7"
 ALL_CODEX = ", ".join(f"{role}=Codex/gpt-6.2-sol" for role in (
@@ -33,10 +34,16 @@ def test_each_role_gets_its_own_ai() -> None:
 
 @pytest.mark.parametrize("models,change", [
     (SPLICE, "coder=Splice/gpt-6.2-sol"), (SPLICE, "coder=Other/gpt-6.2-sol"),
+    (SPLICE, "coder=Codx/claude-opus-5-6"), (SPLICE, "coder=Splice/claude-opus-5-6"),
     (SPLICE, "coder=Codex/"), (CLAUDE_CODE, "coder=Codex/gpt-6.2-sol")])
 def test_an_ai_that_makes_no_sense_is_refused(models: str, change: str) -> None:
     with pytest.raises(PreIssuanceFailure, match="crew: coder: "):
         crew(models, change)
+
+
+def test_only_geminis_names_end_with_the_effort() -> None:
+    assert plain_model(crew(GEMINI, "coder=gemini-4-neon:max").coder) == "gemini-4-neon"
+    assert plain_model(crew(CODEX, "coder=codex-max:max").coder) == "codex-max"
 
 
 def test_the_contract_keeps_each_ones_ai() -> None:
@@ -66,7 +73,8 @@ def test_the_owner_reads_who_is_which_ai() -> None:
     assert "- Codex is the Coder\n  - They work by running commands in Codex's sandbox" in said
     assert "- Gemini is the Enforcer\n  - They have only the tools listed" in said
     assert "- Claude Code is the Code Reviewer and the Release Manager\n" in said
-    assert "at list price, for Claude Code's part or used 1,500,000 tokens" in said
+    assert ("once it has spent $15 at list price for Claude Code's part or used 1,500,000 "
+            "tokens for the others'") in said
     assert "- Coder: gpt-6.2-sol, high effort, up to 30 minutes a call." in said
     assert "- Code Reviewer: claude-opus-5-6, high effort, up to 15 minutes and $3 a call." in said
 
@@ -77,6 +85,27 @@ def test_round_two_adds_no_dollars_if_claude_builds_nothing() -> None:
                 "suggestions": [], "commit": "abc", "planner": "Planner",
                 **terms("plan-1", "me/tool", "main", SPLICE, changes)}
     assert "Round 2: the same again. There is no Round 3" in as_markdown(contract, "f1f2")
+
+
+@pytest.mark.parametrize("lens_temper,geminis", [
+    ("", ["gemini-helium-high"]), ("a folder", ["gemini-helium-high", "gemini-helium-low"])])
+def test_each_ai_is_asked_about_its_own_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lens_temper: str, geminis: list[str],
+) -> None:
+    asked: list[Mapping[str, Sequence[str]]] = []
+
+    def problems(wanted: Mapping[str, Sequence[str]], claude: Sequence[str]) -> list[str]:
+        asked.append(wanted)
+        return []
+
+    monkeypatch.setattr(setupcheck, "team_problems", problems)
+    assert setupcheck._crew_problems({
+        "models": SPLICE, "lens-temper": lens_temper,
+        "crew": "planner=Gemini/gemini-helium, coder=Codex/sol, "
+                "lens-reviewer=Gemini/gemini-helium:low",
+    }, (), RunLog(tmp_path / "plan-1.log")) == []
+    assert asked == [
+        {GEMINI: geminis, CODEX: ["sol"], CLAUDE_CODE: ["claude-opus-5-6"] * 3}]
 
 
 def test_every_ai_in_the_team_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:

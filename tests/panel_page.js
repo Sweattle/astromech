@@ -268,9 +268,12 @@ test("pressing the medallion picks a model for a role, and the run gets it", asy
   assert.equal(await sent(), "planner=quick:low, coder=new:high");
 });
 
+// What the hologram says of a droid.
+const wordsOf = (page, droid) => page.$("droids").querySelectorAll("p").find((one) => one.id === `droid-details-${droid}`).textContent;
+
 test("the hologram says which models are set, not only the usual ones", async () => {
   const { page, open, press, face } = await crewed();
-  const says = () => page.$("droids").querySelectorAll("p").find((one) => one.id === "droid-details-Codex").textContent;
+  const says = () => wordsOf(page, "Codex");
   // Its list hasn't come yet, so these have no names.
   assert.match(says(), /planner: new, high effort\. coder: old, medium effort.*Its usual models\. Press the medallion/);
   assert.equal(face.dataset.value, "Codex");  // pointing at it shows the same
@@ -319,6 +322,89 @@ test("a crew that can't be read is sent as it is, so the run can say why", async
   await open();
   assert.match(words.textContent, /can't be read.*codr=new/);
   assert.equal(await sent(), "codr=new");
+});
+
+test("a crew is read the way the runbook reads it", async () => {
+  for (const [value, crew] of [
+    ["coder=codex-max", "coder=codex-max:medium"],  // only Gemini's names end with the effort
+    ["coder=new:v1:low", "coder=new:v1:low"],
+    ["coder=new:hihg", "coder=new:hihg"], ["coder=new:", "coder=new:"],  // the run refuses these
+  ]) {
+    assert.equal(await (await crewed({ value })).sent(), crew);
+  }
+});
+
+test("the words under the hold and the hologram both say that a crew can't be read", async () => {
+  const { page, says } = await crewed({ value: "codr=new" });
+  assert.match(says.textContent, /Its crew can't be read\.$/);
+  assert.match(wordsOf(page, "Codex"), /Its crew can't be read\. Press the medallion to see why/);
+});
+
+test("one press gives everyone but the coder the same model", async () => {
+  const { page, open, press, sent } = await crewed();
+  await open();
+  press("model-list", 1);  // the planner's
+  page.$("spread").click();
+  assert.equal(await sent(), "planner=quick:low, enforcer=quick:low");
+  press("crew", 1);
+  assert.equal(page.$("spread").hidden, true);  // the coder's own model isn't for its reviewers
+});
+
+test("the older models have a list of their own", async () => {
+  const { page, open, press, sent } = await crewed();
+  await open();
+  const listed = () => page.$("model-list").children.map((row) => row.querySelector("b").textContent);
+  assert.deepEqual(listed(), ["NEW", "QUICK"]);
+  page.$("older-on").checked = true;
+  page.$("older-on").send("change");
+  assert.deepEqual(listed(), ["OLD"]);
+  press("model-list", 0);
+  assert.equal(await sent(), "planner=old:high");
+});
+
+const running = (page) => ({ ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Codex", crew: "" } }), about: page.answers.about });
+
+test("the picker closes when a run starts, and doesn't open over one", async () => {
+  const { page, open } = await crewed();
+  await open();
+  page.answers = running(page);
+  await page.second();
+  assert.equal(page.$("models").open, false);
+
+  const { waiting, answer } = later();
+  const slow = await crewed({ models: answer });
+  await slow.open();  // it waits for the list
+  assert.equal(slow.page.$("models").open, false);
+  slow.page.answers = running(slow.page);
+  await slow.page.second();
+  for (const one of waiting) one.give({ models: [model("new")] });
+  await slow.page.settle();
+  assert.equal(slow.page.$("models").open, false);
+});
+
+test("the picker closes when the page it is about goes", async () => {
+  const { page, open, press } = await crewed();
+  await open();
+  press("crew", 1);
+  const about = { ...page.answers.about(), page: 2 };
+  page.answers = { ...page.answers, ...answers({ about }) };
+  await page.second();
+  assert.equal(page.$("models").open, false);
+  await open();
+  assert.equal(page.$("models").open, true);
+});
+
+test("a list that comes while the picker is open is shown everywhere in it", async () => {
+  const lists = later();
+  const { page, open, press } = await spliced({ models: (query) => String(query).includes("ClaudeCode") ? lists.answer() : { models: [] } });
+  await open();
+  await press("ais", 0);
+  const key = page.$("ais").children[0], tile = page.$("crew").children[0];
+  for (const one of lists.waiting) one.give({ models: [model("opus", "newest"), model("newest")] });
+  await page.settle();
+  assert.equal(page.$("ais").children[0], key);  // it still has the keyboard
+  assert.match(tile.textContent, /OPUS.*older/);
+  assert.match(page.$("crew-words").textContent, /OPUS is an older version/);
 });
 
 test("the usual models are there when the AI doesn't say", async () => {
@@ -372,7 +458,7 @@ test("each of Splice's roles can have another AI", async () => {
 });
 
 test("what Splice's box holds is read back", async () => {
-  for (const [value, crew] of [["coder = ClaudeCode/opus:low", "coder=ClaudeCode/opus:low"], ["coder=ClaudeCode/opus", "coder=ClaudeCode/opus:high"], ["coder=sol", "coder=Codex/sol:high"]]) {
+  for (const [value, crew] of [["coder = ClaudeCode/opus:low", "coder=ClaudeCode/opus:low"], ["coder=ClaudeCode/opus", "coder=ClaudeCode/opus:high"], ["coder=sol", "coder=Codex/sol:high"], ["coder=Codx/sol", "coder=Codx/sol"]]) {
     assert.equal((await (await spliced({ value })).sent()).crew, crew);
   }
 });
@@ -384,7 +470,7 @@ test("a droid that isn't a mix has no AIs to pick", async () => {
 });
 
 test("Splice is only held back by the AIs it uses", async () => {
-  const { start, open, press, words } = await spliced({ checks: checked({ ClaudeCode: "Claude is signed out" }) });
+  const { page, start, open, press, words } = await spliced({ checks: checked({ ClaudeCode: "Claude is signed out" }) });
   assert.equal(start.disabled, false);
   await open();
   await press("ais", 0);
@@ -393,6 +479,13 @@ test("Splice is only held back by the AIs it uses", async () => {
   assert.equal(words.textContent, "Claude is signed out");
   await press("ais", 1);
   assert.equal(start.disabled, false);
+
+  await press("ais", 0);
+  page.answers.checks = checked();
+  page.hear({ type: "focus" });  // you signed in, and came back to the open picker
+  await page.settle();
+  assert.equal(start.disabled, false);
+  assert.doesNotMatch(words.textContent, /signed out/);
 });
 
 test("Splice shows the limit that matters most of the AIs it uses", async () => {
@@ -424,8 +517,7 @@ test("Splice says so when no limit can be read", async () => {
 
 test("a later runbook shows the crew that the run has", async () => {
   const { page } = await spliced({ value: "coder=ClaudeCode/sonnet:low", locked: true });
-  const says = page.$("droids").querySelectorAll("p").find((one) => one.id === "droid-details-Splice").textContent;
-  assert.match(says, /coder: sonnet, low effort.*1 changed for this run/);
+  assert.match(wordsOf(page, "Splice"), /coder: sonnet, low effort.*1 changed for this run/);
   assert.equal(page.$("droid-bay").querySelector(".press").hidden, true);
 });
 
@@ -460,6 +552,7 @@ test("a crew that the runbook set gives, or that a run has, beats what was kept"
   assert.equal((await (await spliced({ kept: KEPT, value: "planner=ClaudeCode/opus:high" })).sent()).crew, "planner=ClaudeCode/opus:high");
   const { page } = await spliced({ kept: KEPT, locked: true });  // the run has the usual one
   assert.doesNotMatch(page.$("droid-says").textContent, /changed/);
+  assert.doesNotMatch(wordsOf(page, "Codex"), /changed/);  // that one isn't in the run
 });
 
 test("kept picks that can't be read are left out", async () => {
@@ -470,8 +563,34 @@ test("it says so when picks can't be saved", async () => {
   const { page, open, press, sent } = await spliced({ "keep-crew": noAnswer });
   await open();
   await press("ais", 0);
-  assert.match(page.$("trouble").textContent, /couldn't be saved/);
+  const says = () => page.$("trouble").textContent;
+  assert.match(says(), /couldn't be saved/);
+  page.$("trouble").dataset.from = "looking";  // as it is after the panel has been away
+  await press("ais", 1);
+  await page.second();
+  assert.match(says(), /couldn't be saved/);
+  page.answers["keep-crew"] = () => null;
+  await press("ais", 0);
+  assert.equal(says(), "");
   assert.equal((await sent()).crew, "planner=ClaudeCode/opus:high");
+});
+
+test("limits that come after the droids have gone are ignored", async () => {
+  const { waiting, answer } = later();
+  const { page } = await spliced({ limits: answer });
+  page.answers = answers({ about: runbook(null, 2) });
+  await page.second();
+  for (const one of waiting) one.give({ limits: [{ name: "Week", used: 50, resets: null }] });
+  await page.settle();  // it would fail here, looking for the droid's name
+  assert.equal(page.$("droids").hidden, true);
+});
+
+test("without a crew box the hologram doesn't say to press the medallion", async () => {
+  const about = runbook(["Codex", "Grok"]);
+  about.droids.choices[0].crew = [{ value: "coder", name: "coder", description: "", model: "sol", effort: "low", reviews: "", ai: "" }];
+  about.droids.choices[0].details = { title: "Codex", maker: "", rows: [], note: "Its usual team." };
+  const { page } = await opened({ about });
+  assert.match(wordsOf(page, "Codex"), /Its usual team\.$/);
 });
 
 test("the medallion can't be pressed without a crew, or while a run has it", async () => {

@@ -729,7 +729,8 @@ gives no answer, because you are offline, say, the panel says nothing and Plan f
 
 **Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI, then
 one of its models. A role starts on that AI's usual model. Splice starts from Claude Code's
-usual crew. Only the AIs it is using can hold **Run** back. It has one bar, for the highest
+usual crew. Only the AIs its roles have can hold **Run** back, and that includes Lens
+Temper's, even with its reviews off. It has one bar, for the highest
 limit of any of them, with its name and how long the limit is for. A 5-hour percentage counts
 five times as much as a weekly or monthly one, so 30% of 5 hours comes before 50% of a week.
 A limit at 90% or more comes before any that isn't, and between those the highest wins.

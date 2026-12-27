@@ -95,7 +95,7 @@ class CheckSetup:
             *get_ready(work, state, repo, branch, log),
         ]
         if not lens_problems:
-            problems.extend(_team_problems(ctx.parameters, self._claude, log))
+            problems.extend(_crew_problems(ctx.parameters, self._claude, log))
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
         if problems:
@@ -128,7 +128,7 @@ def unknown_models(models: str, wanted: Sequence[str]) -> list[str]:
     return ai.unknown_models(wanted) if ai else []
 
 
-def _team_problems(parameters: Mapping[str, str], claude: Sequence[str],
+def _crew_problems(parameters: Mapping[str, str], claude: Sequence[str],
                    log: RunLog) -> list[str]:
     """What stops the AIs that do the work, or the models that were set. The log says which
     will be used."""

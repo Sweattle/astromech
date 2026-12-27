@@ -31,12 +31,14 @@ from astromech.cli import EXIT_USAGE, main
 from astromech.models import Choice, CrewRole, Details, Model
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
+from astromech.panel.crews import Crews
 from astromech.panel.driver import Commands
 from astromech.panel.limits import (
-    READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
+    DROIDS, READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
 )
 from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
+from samples.cli.bounded_team.modellist import EFFORTS
 from samples.cli.bounded_team.roles import MODELS
 
 pytestmark = pytest.mark.io
@@ -541,9 +543,15 @@ def test_every_ai_the_panel_knows_has_a_droid_and_so_does_splice() -> None:
     droids = re.search(r"^  const DROIDS = \{.*?^  \};", script, re.M | re.S)
     assert droids is not None
     names = set(re.findall(r"^    (\w+): \{", droids[0], re.M))
-    assert names == {*READERS, SPLICE}
+    assert names == DROIDS
     for name in names:
         assert (PANEL / "parts" / f"droid-{name}.webp").is_file()
+
+
+def test_the_page_and_the_build_team_have_the_same_efforts() -> None:
+    script = (PANEL / "modelpicker.js").read_text(encoding="utf-8")
+    [levels] = re.findall(r"^  const LEVELS = (\[.*?\]);", script, re.M)
+    assert json.loads(levels) == list(EFFORTS)
 
 
 def test_a_droids_details_reach_the_page(tmp_path: Path) -> None:
@@ -664,7 +672,7 @@ def _with_models(tmp_path: Path, *found: Model) -> tuple[Driver, list[str]]:
     def models() -> list[Model]:
         asked.append("Codex")
         if not found:
-            raise OSError("it isn't installed")
+            raise RuntimeError("a runbook can raise anything")
         return list(found)
 
     role = CrewRole("coder", "Coder", "Writes the code", "sol", "medium", "")
@@ -691,10 +699,35 @@ def test_a_droids_models_are_asked_for_once(tmp_path: Path) -> None:
 
 
 def test_a_droid_that_cannot_say_which_models_it_has_is_no_trouble(tmp_path: Path) -> None:
-    driver, _ = _with_models(tmp_path)
-    assert Board(driver).models("Codex") == {"models": []}
+    driver, asked = _with_models(tmp_path)
+    board = Board(driver)
+    for _ in range(2):
+        assert board.models("Codex") == {"models": []}
+    assert asked == ["Codex"]  # its silence is remembered too
     driver._fields = ()
     assert Board(driver).models("Codex") == {"models": []}
+
+
+def test_the_crew_is_of_the_same_run_as_the_droid(tmp_path: Path) -> None:
+    driver, _ = _with_models(tmp_path)
+
+    def shown(parameters: dict[str, str], remember: bool = True) -> tuple[str, str]:
+        driver._fields = (replace(driver._fields[0], value="Grok", remember=remember),)
+        driver._read_status = lambda run_id: {
+            "run": {"parameters": parameters}, "stages": [], "outcome": "succeeded",
+            "stage": None, "resource_id": "demo", "message": ""}
+        droids = driver.droids()
+        assert droids is not None
+        return droids["value"], droids["crew"]
+
+    changed = {"models": "Codex", "crew": "coder=sol:low"}
+    assert shown(changed) == ("Codex", "coder=sol:low")  # the run that is showing
+    driver._run_id = None
+    driver._recent_runs = lambda most: ["6"]
+    assert shown(changed) == ("Codex", "coder=sol:low")  # the last job's
+    assert shown(changed, remember=False) == ("Grok", "")
+    gone = {"models": "Gone", "crew": "coder=old:low"}  # it can't be picked now
+    assert shown(gone) == ("Grok", "")
 
 
 def test_picks_are_kept_for_the_next_panel(tmp_path: Path) -> None:
@@ -710,11 +743,32 @@ def test_picks_are_kept_for_the_next_panel(tmp_path: Path) -> None:
     assert kept() == {"Codex": "coder=sol:low", SPLICE: "coder=Codex/sol:low"}
     Board(driver, crews=path).keep_crew("Codex", "")
     assert kept() == {SPLICE: "coder=Codex/sol:low"}
+    path.write_text('{"Splice": "coder=Grok/grok:low"}', encoding="utf-8-sig")  # as Notepad may
+    assert kept() == {SPLICE: "coder=Grok/grok:low"}
     for broken in ("not JSON", "[]", '{"Splice": 1}'):
         path.write_text(broken, encoding="utf-8")
         assert kept() == {}
     Board(driver).keep_crew("Codex", "coder=sol:low")  # with nowhere to keep them
     assert Board(driver).about()["droids"]["kept"] == {}
+
+
+@pytest.mark.parametrize("broken", ["read_text", "write_text"])
+def test_picks_that_cannot_be_saved_leave_the_others_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str,
+) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise PermissionError("another program has it open")
+
+    crews = Crews(tmp_path / "droid-crews.json")
+    crews.keep("Codex", "coder=sol:low")
+    with monkeypatch.context() as for_now:
+        for_now.setattr(Path, broken, fail)
+        with pytest.raises(PermissionError):
+            crews.keep("Grok", "coder=grok:low")
+        if broken == "read_text":
+            assert crews.all() == {}
+    assert crews.all() == {"Codex": "coder=sol:low"}
+    assert [file.name for file in tmp_path.iterdir()] == ["droid-crews.json"]
 
 
 def test_splice_is_a_mix_of_the_others() -> None:
@@ -1050,6 +1104,15 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     assert server.board.driver.now()["run_id"] == "7"
     assert _ask(server, "POST", "/new", press, Origin=f"http://127.0.0.1:{port}")[0] == 200
     assert server.board.driver.now()["run_id"] is None
+
+
+def test_the_page_can_keep_a_droids_picks(
+    server: PanelServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept: list[tuple[str, str]] = []
+    monkeypatch.setattr(server.board, "keep_crew", lambda droid, crew: kept.append((droid, crew)))
+    assert _ask(server, "POST", "/keep-crew", {"droid": "Codex", "crew": "coder=sol:low"})[0] == 200
+    assert kept == [("Codex", "coder=sol:low")]
 
 
 @pytest.mark.parametrize("path, body", [

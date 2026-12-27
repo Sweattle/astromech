@@ -141,7 +141,7 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
     setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearTimeout: (id) => page.timers.delete(id),
     setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    ResizeObserver: class { observe() {} }, DOMMatrix: class {},
+    ResizeObserver: class { observe() {} unobserve() {} }, DOMMatrix: class {},
     Image: class { async decode() { throw new Error("there are no pictures"); } },
     AudioContext: class { async resume() {} },
     async fetch(address, { method = "GET", headers = {}, body } = {}) {

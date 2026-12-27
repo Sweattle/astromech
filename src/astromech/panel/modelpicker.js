@@ -6,24 +6,29 @@
 
 const ModelPicker = (() => {
   const LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"];
-  const ONE = new RegExp(`^([\\w-]+)=(\\S+?)(?:[:-](${LEVELS.join("|")}))?$`);
+  const ONE = /^([\w-]+)=(\S*?[^\s:])(?::([a-z]+))?$/i;
+  const GEMINI = "Gemini";  // the names of its models can end with the effort
 
   // Each role of a mix says which AI its usual model is from.
   const mixes = (choice) => Boolean(choice.crew?.some((role) => role.ai));
   const usualOf = (role, choice) => ({ ai: role.ai || choice.value, model: role.model, effort: role.effort });
   const roleOf = (choice, name) => choice.crew?.find((role) => role.value === name);
 
-  // Reads what the parameter holds, or gives null if that isn't something the picker writes.
-  // `ais` are the ones that a mix can have.
+  // Reads what the parameter holds, the way the runbook does. It gives null for what that would
+  // refuse, so the text is sent as it is and the run says why. `ais` are those a mix can have.
   function read(text, choice, ais) {
     const set = new Map();
     for (const part of text.split(",").map((one) => one.trim().replace(/\s*=\s*/, "=")).filter(Boolean)) {
       const [, name, wanted, effort] = ONE.exec(part) ?? [];
       const role = roleOf(choice, name);
-      if (!role || set.has(name)) return null;
+      if (!role || set.has(name) || (effort && !LEVELS.includes(effort))) return null;
       const named = ais.find((one) => wanted.startsWith(`${one.value}/`));
+      if (!named && ais.length && wanted.includes("/")) return null;
       const from = usualOf(named && roleOf(named, name) || role, named ?? choice);
-      set.set(name, { ai: from.ai, model: named ? wanted.slice(named.value.length + 1) : wanted, effort: effort ?? from.effort });
+      let model = named ? wanted.slice(named.value.length + 1) : wanted;
+      const ending = from.ai === GEMINI ? LEVELS.find((level) => model.endsWith(`-${level}`)) : undefined;
+      if (ending) model = model.slice(0, -ending.length - 1);
+      set.set(name, { ai: from.ai, model, effort: effort ?? ending ?? from.effort });
     }
     return set;
   }
@@ -39,6 +44,7 @@ const ModelPicker = (() => {
     let sets = new Map();     // AI -> role -> what was set, so going back to an AI keeps it
     let unread = null;        // what the box held, if it can't be read
     let filled = false;       // a variable fills the box if it is left empty
+    let locked = false;       // a run has the crew
     let at = 0;               // which role
     let roles = null;
 
@@ -61,7 +67,8 @@ const ModelPicker = (() => {
     // name in that droid's details, for before the list has come.
     function models(value, of = ai) {
       const list = lists.get(value) ?? [], maker = choiceOf(value);
-      const names = new Map(maker.crew.map((role, number) => [role.model, maker.details.rows[number]?.[1]]));
+      const names = new Map(maker.crew.map((role) => (
+        [role.model, maker.details.rows.find(([who]) => who === role.name)?.[1]])));
       const others = [...maker.crew, ...of.crew.map((role) => uses(role, of)).filter((one) => one.ai === value)]
         .map(({ model }) => model).filter((model) => !list.some((one) => one.value === model));
       return [...list, ...[...new Set(others)].map((model) => (
@@ -79,7 +86,10 @@ const ModelPicker = (() => {
           .then((said) => {
             lists.set(value, said);
             asking.delete(value);
-            if ($("models").open && uses(crew()[at]).ai === value) showRole();  // it was picked before it had said
+            if ($("models").open) {  // the AI was picked before it had said
+              showCrew();
+              if (uses(crew()[at]).ai === value) showItsModels();
+            }
             changed();  // it has names
           }));
       }
@@ -111,6 +121,16 @@ const ModelPicker = (() => {
       play("click");
       change();
       keep(ai.value, written());
+      changed();
+    }
+
+    // What to say of a droid's crew. If it is `fixed` it can't be changed here.
+    const CANT_READ = "Its crew can't be read.";
+    function noteOf(choice, fixed) {
+      if (choice === ai && unread !== null) return fixed ? CANT_READ : `${CANT_READ} Press the medallion to see why.`;
+      const changes = mine(choice).size;
+      if (fixed) return changes ? `${changes} changed for this run.` : choice.details.note;
+      return `${changes ? `${changes} changed` : "Its usual models"}. Press the medallion to change them.`;
     }
 
     // -- what it shows ---------------------------------------------------- //
@@ -161,7 +181,6 @@ const ModelPicker = (() => {
       $("use-newer").hidden = !newer;
       if (newer) $("use-newer").textContent = `Use ${newer.name}`;
       $("usual").disabled = mine().size === 0 && unread === null;
-      changed();
     }
 
     // A mix has a key for each AI. Pressing one gives the role that AI's usual model for it.
@@ -199,15 +218,15 @@ const ModelPicker = (() => {
       const role = crew()[at], now = uses(role);
       const levels = find(now).efforts.map((value) => ({ value }));
       const buttons = levels.map(({ value }) => radio("", element("i", ""), element("span", value)));
-      const light = (effort) => buttons.forEach((button, number) => {
+      const lightUpTo = (effort) => buttons.forEach((button, number) => {
         const lit = number <= levels.findIndex(({ value }) => value === effort);
         button.firstElementChild.className = !lit ? "" : number < 3 ? "green" : number < 4 ? "yellow" : "red";
       });
       $("efforts").replaceChildren(...buttons);
-      light(now.effort);
+      lightUpTo(now.effort);
       radios(buttons, levels, now.effort, (value) => {
         edit(() => give(role, { ...uses(role), effort: value }));
-        light(value);
+        lightUpTo(value);
         showCrew();
       });
     }
@@ -321,23 +340,24 @@ const ModelPicker = (() => {
           [mix.value, inUse(mix).map((value) => known[value]).filter(Boolean).join(" ")]));
         return { ...known, ...Object.fromEntries(mixed.filter(([, problem]) => problem)) };
       },
-      get changes() { return unread === null ? mine().size : 1; },
+      // What the picked one's crew has that isn't usual, in words, or nothing.
+      get news() { return unread !== null ? CANT_READ : mine().size ? `${mine().size} changed.` : ""; },
+      // What stops the AIs has changed.
+      problemsChanged() { if ($("models").open) showWords(); },
       // What the hologram says of this droid: the models its roles have now, not only the
-      // usual ones, and how to change them unless a run has them.
-      details(choice, locked) {
-        if (!choice.crew?.length) return choice.details;
-        const changes = mine(choice).size;
+      // usual ones. While they are `fixed`, what was picked for another droid isn't used.
+      details(choice, fixed) {
+        if (!choice.crew?.length || (fixed && choice !== ai)) return choice.details;
         const rows = choice.crew.map((role) => {
           const now = uses(role, choice);
           return [role.name, find(now, choice).name, `${now.effort} effort`];
         });
-        if (locked) return { ...choice.details, rows, note: changes ? `${changes} changed for this run.` : choice.details.note };
-        return { ...choice.details, rows, note: `${changes ? `${changes} changed` : "Its usual models"}. Press the medallion to change them.` };
+        return { ...choice.details, rows, note: noteOf(choice, fixed) };
       },
       async open() {
         const wanted = ai;
         await Promise.all(inUse().map(learn));
-        if (ai !== wanted || $("models").open) return;
+        if (locked || ai !== wanted || $("models").open) return;  // the lists can take seconds
         draw();
         $("models").showModal();
         light($("models"));
@@ -353,7 +373,10 @@ const ModelPicker = (() => {
         unread = take(text, ai) ? null : text;
         changed();
       },
-      set disabled(state) { if (state && $("models").open) $("models").close(); },
+      set disabled(state) {
+        locked = state;
+        if (locked && $("models").open) $("models").close();
+      },
     };
   }
 

@@ -278,8 +278,9 @@ function build() {
   const crewField = models && about.fields.find((field) => field.name === "crew");
   droid = null;
   crewLoaded = false;
+  limitsFor = null;
+  if (crew !== null) crew.disabled = true;  // if it's open, it is about the last page
   if (about.droids) {
-    limitsFor = null;
     problems = {};  // they were another runbook's
     addDroids(models ? { ...about.droids, value: models.value } : about.droids);
     if (models) boxes.set("models", hold);
@@ -288,10 +289,10 @@ function build() {
       ask, play, changed: showCrew, light: (dialog) => hold.light(dialog), problems: () => problems, keep: keepCrew,
     });
     crewLoaded = true;
-    const given = crewField ? crewField.value || null : about.droids.crew ?? "";  // a later runbook has the run's
-    crew.load(about.droids.choices, droid, given, crewField?.by_variable, about.droids.kept);
     if (crewField) boxes.set("crew", crew);
-    hold.pressable = boxes.has("crew") && crew.usable;
+    const { choices, kept, crew: ran } = about.droids;
+    if (crewField) crew.load(choices, droid, crewField.value || null, crewField.by_variable, kept);
+    else crew.load(choices, droid, ran ?? "");  // a later runbook has the run's
   }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
@@ -521,10 +522,7 @@ function addDroids(droids) {
 function showDroid(choice) {
   droid = choice?.value ?? null;
   described = choice?.description ?? "";
-  if (crewLoaded) {
-    crew.show(droid);
-    hold.pressable = boxes.has("crew") && crew.usable;
-  }
+  if (crewLoaded) crew.show(droid);
   showDroidWords();
   startChecks();
   if (now) showButtons();
@@ -534,6 +532,7 @@ function showDroid(choice) {
 function showCrew() {
   if (!crewLoaded) return;  // the names came for a runbook that has gone
   hold.problems = crew.withMixes(problems);
+  hold.pressable = boxes.has("crew") && crew.usable;
   hold.retell();
   showDroidWords();
   if (whoseLimits() !== limitsFor) askLimits();
@@ -543,13 +542,16 @@ function showCrew() {
 // Saves a droid's picks for the next time the panel opens, one after another so the last wins.
 let keeping = Promise.resolve();
 function keepCrew(value, text) {
-  keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text }))
-    .catch(() => trouble("Your picks work for now, but they couldn't be saved for next time."));
+  keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text })).then(
+    () => { if ($("trouble").dataset.from === "keeping") trouble(null); },
+    () => {
+      trouble("Your picks work for now, but they couldn't be saved for next time.");
+      $("trouble").dataset.from = "keeping";
+    });
 }
 
 function showDroidWords() {
-  const changes = crewLoaded ? crew.changes : 0;
-  $("droid-says").textContent = hold.held || (changes ? `${described} ${changes} changed.` : described);
+  $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
   $("droid-says").classList.toggle("held", hold.held !== "");
 }
 
@@ -573,6 +575,7 @@ async function lookAtChecks(question) {
   if (known) {
     problems = known.problems;
     hold.problems = crew.withMixes(problems);
+    crew.problemsChanged();
     showDroidWords();
     if (now) showButtons();
   }

@@ -23,13 +23,12 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #crew-ai { display: block; font-size: 26px; line-height: 1.1; }
 #crew, #efforts, #crew-says { border: 3px solid #0000; border-image: url(parts/board.webp) 32 fill / 13px / 0 stretch; }
 #crew { display: grid; gap: 4px; padding: 8px; }
-.crew-tile {
-  display: grid; grid-template-columns: minmax(0, 1fr) 176px; gap: 10px; align-items: center; height: 62px; padding: 0 14px; border: 0; text-align: left; line-height: 1.2; color: #0e0d0c;
-  background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%;
-}
-.crew-tile:hover, .crew-tile:focus-visible { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
-.crew-tile[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
-.crew-tile[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
+/* Lit tiles, which Splice's keys for the AIs are too */
+.crew-tile, .ai-key { border: 0; text-align: left; color: #0e0d0c; background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%; }
+:is(.crew-tile, .ai-key):is(:hover, :focus-visible) { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
+:is(.crew-tile, .ai-key)[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
+:is(.crew-tile, .ai-key)[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
+.crew-tile { display: grid; grid-template-columns: minmax(0, 1fr) 176px; gap: 10px; align-items: center; height: 62px; padding: 0 14px; line-height: 1.2; }
 .crew-tile:has(> img) { grid-template-columns: 44px minmax(0, 1fr) 156px; padding-left: 8px; }  /* Splice: whose model it is */
 .crew-tile > img { width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
 .crew-tile > b { font-size: 20px; }
@@ -45,14 +44,9 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #models #role-name { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: 0; text-transform: none; color: var(--text); }
 /* Splice's keys: an AI for the role */
 #ais { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
-#ais[hidden] { display: none; }
-.ai-key { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 0 8px; border: 0; text-align: left; line-height: 1.05; color: #0e0d0c;
-  background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%; }
+.ai-key { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 0 8px; line-height: 1.05; }
 .ai-key img { flex: none; width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
 .ai-key b { font-size: 17px; }
-.ai-key:is(:hover, :focus-visible) { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
-.ai-key[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
-.ai-key[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
 #model-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
 #older { flex-direction: row-reverse; margin: -6px 0; padding: 10px 0; color: #c9c5ba; }
 #older input:hover, #older input:focus-visible { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }

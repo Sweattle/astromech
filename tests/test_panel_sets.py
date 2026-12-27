@@ -19,7 +19,7 @@ from astromech.panel.sets import list_sets, load_set
 
 RUNBOOK = '''
 from pathlib import Path
-from astromech.models import Parameter, Stage
+from astromech.models import Choice, Parameter, Stage
 from astromech.runner import Runbook, StageOutput
 
 class Step:
@@ -46,6 +46,9 @@ askagain = Runbook("askagain", [
     (Stage("open"), Ask("opened")), (Stage("again"), Idle("never")),
     (Stage("merge", gated=True), Step("merged"))], parameters=PARAMETERS)
 change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
+plan = Runbook("plan", [(Stage("look"), Step("looked"))], parameters=[
+    Parameter("models", "Which AI.", choices=(Choice("ClaudeCode"), Choice("Codex"))),
+    Parameter("crew", "Its models.")])
 '''
 
 SET: dict[str, Any] = {
@@ -600,6 +603,36 @@ def test_values_can_be_given_when_it_opens(open_panel: Open, folder: Path) -> No
     about = board.about()
     assert (about["fields"][1]["value"], about["resource"]) == ("plan.txt", "mine")
     assert board.now()["run_id"] is None
+
+
+@pytest.mark.parametrize("in_set", [True, False])
+def test_picks_are_kept_beside_the_sqlite_file(
+    open_panel: Open, tmp_path: Path, folder: Path, in_set: bool,
+) -> None:
+    board = open_panel(f"--set={_write(folder)}" if in_set
+                       else f"--runbook=set_demo_{tmp_path.name}:plan",
+                       f"--sqlite-path={tmp_path / 'store' / 'runs.db'}")
+    board.keep_crew("Codex", "coder=sol:low")
+    assert json.loads((tmp_path / "store" / "droid-crews.json").read_text(encoding="utf-8")) == {
+        "Codex": "coder=sol:low"}
+
+
+@pytest.mark.parametrize("given,crew", [("", "coder=sol:low"), ("coder=sol:max", "coder=sol:max")])
+def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch, given: str, crew: str,
+) -> None:
+    check, _ = SET["runbooks"]
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo",
+            "parameters": {"models": "Codex", **({"crew": given} if given else {})}}
+    board = open_panel(f"--set={_write(folder, runbooks=[check, plan])}")
+    board.use(_page(board), "Test")
+    board.keep_crew("Codex", "coder=sol:low")
+    board.keep_crew("ClaudeCode", "coder=opus:low")
+    started: list[object] = []
+    monkeypatch.setattr(board, "start", lambda page, values, resource: started.append(values))
+    board._move_on(_page(board), [{"state": "succeeded", "run_id": "1", "your_turn": False},
+                                  {"state": "ready", "run_id": None}])
+    assert started == [{"models": "Codex", "crew": crew}]
 
 
 def test_what_the_command_refuses(
