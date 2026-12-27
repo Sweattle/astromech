@@ -16,11 +16,13 @@ const DroidHologram = (() => {
     return [0.5 + 0.455 * bend(Math.cos(angle)), 0.5 + 0.445 * bend(Math.sin(angle))];
   });
   // In the plate's own pixels, of which it is 274 across: the lens, how big the hologram is,
-  // and how far it stands from the lens. With the bay out it stands clear of the bay's keys.
-  const PLATE = 274, LENS = { x: 60.5, y: 20.5 }, SIZE = { wide: 440, tall: 336 };
-  const AWAY = { x: 100, y: 4 }, PAST_THE_BAY = 200, UNDER_THE_KEYS = 196;
+  // and how far it stands from the lens. It is clear of the keys, the medallion and the bay.
+  const PLATE = 274, LENS = { x: 213.5, y: 20.5 }, SIZE = { wide: 440, tall: 336 };
+  const AWAY = { x: 47, y: 4 }, UNDER_THE_KEYS = 196;
   const READABLE = 0.9, BIGGEST = 1.8;  // the words get no smaller than this, if there is room
-  const EDGE = 8;                       // what it leaves free at the window's edge
+  const SMALLEST = 0.65;                // and than this, sooner than cover the medallion
+  const BEAM = 48;                      // how much of the beam shows before a dialog beside the lens
+  const EDGE = 8;                      // what it leaves free at the window's edge
 
   // The lens. It turns in its socket to face the hologram, and --on (0 to 1) lights it.
   const PROJECTOR = `<svg viewBox="0 0 50 50">
@@ -164,7 +166,11 @@ const DroidHologram = (() => {
     let showing = null;        // whose picture is up, or was last
     let open = 0, since = 0, last = 0, frame = 0;
     let scale = 1, size = 1, lens = { x: 0, y: 0 };
+    let side = 1;              // 1 when it is to the right of the lens, and -1 to the left
     let drawnAt = -1, dip = 0;
+    let aim = null, lit = 0;   // the dialog the lens lights instead, and how much of the way there
+    let dialog = null;         // the same, until its light is out
+    let box = null;            // where it is, or was: once it's closed it is nowhere
     const scan = scanLines();
 
     // -- on and off ------------------------------------------------------- //
@@ -188,30 +194,37 @@ const DroidHologram = (() => {
     function wake() {
       const next = wanted();
       if (next !== null) prepare(next);
-      if (frame || (open === 0 && !pictures.get(next))) return;
+      if (frame || (open === 0 && !dialog && !pictures.get(next))) return;
       last = performance.now();
       frame = requestAnimationFrame(draw);
     }
 
     function clear() {
       cancelAnimationFrame(frame);
-      frame = open = 0;
+      frame = open = lit = 0;
+      dialog?.style.setProperty("--lit", 0);
+      dialog = aim;
       plate.style.setProperty("--on", 0);
       float.style.visibility = beam.style.visibility = "hidden";
     }
 
-    const keyAt = (event) => event.target.closest?.(".switch")?.dataset.value ?? null;
+    // A dialog that closes may leave the pointer on a key it hasn't moved to. That isn't
+    // pointing at it, until the pointer has gone and come back.
+    let over = null, uncovered = false;
+    addEventListener("pointermove", () => { uncovered = false; }, { passive: true });
     keys.addEventListener("pointerover", (event) => {
       if (event.pointerType === "touch") return;  // a finger doesn't point, and would leave it on
-      const next = keyAt(event);
-      if (next === pointed) return;
-      pointed = next;
-      if (next !== null) dismissed = false;
+      const next = event.target.closest?.(".switch, .press") ?? null;
+      if (next === over) return;
+      over = next;
+      pointed = next?.dataset.value ?? null;
+      if (next !== null && !aim && !uncovered) dismissed = false;
       wake();
     });
-    keys.addEventListener("pointerleave", () => { pointed = null; wake(); });
+    keys.addEventListener("pointerleave", () => { over = pointed = null; wake(); });
     keys.addEventListener("focusin", ({ target }) => {
-      focused = target.matches(".switch:focus-visible") ? target.dataset.value : null;
+      // A dialog that closes gives the focus back, which isn't asking for this.
+      focused = !aim && target.matches(".switch:focus-visible, .press:focus-visible") ? target.dataset.value : null;
       if (focused !== null) dismissed = false;
       wake();
     });
@@ -219,12 +232,12 @@ const DroidHologram = (() => {
     function dismiss() { dismissed = true; wake(); }
     keys.addEventListener("click", dismiss);  // you have chosen, and want to see the droid
     addEventListener("keydown", (event) => { if (event.key === "Escape") dismiss(); });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); });
-    for (const moved of ["resize", "scroll"]) {
-      addEventListener(moved, () => { if (open > 0) wake(); }, { capture: true, passive: true });
-    }
-    calm.addEventListener("change", () => { if (open > 0) wake(); });
-    new ResizeObserver(() => { if (open > 0) wake(); }).observe(plate);  // it may be hidden
+    document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); else again(); });
+    function again() { if (open > 0 || dialog) wake(); }
+    for (const moved of ["resize", "scroll"]) addEventListener(moved, again, { capture: true, passive: true });
+    calm.addEventListener("change", again);
+    const sized = new ResizeObserver(again);
+    sized.observe(plate);  // it may be hidden
 
     // -- where everything is ---------------------------------------------- //
 
@@ -234,13 +247,22 @@ const DroidHologram = (() => {
       scale = at.width / PLATE;
       lens = { x: at.left + LENS.x * scale, y: at.top + LENS.y * scale };
       size = Math.min(BIGGEST, Math.max(READABLE, scale), (innerWidth - 2 * EDGE) / SIZE.wide, (innerHeight - 2 * EDGE) / SIZE.tall);
-      const wide = SIZE.wide * size, tall = SIZE.tall * size;
-      const bayOut = !keys.querySelector(".all").hidden;
-      let left = lens.x + (bayOut ? PAST_THE_BAY : AWAY.x) * scale, top = lens.y + AWAY.y * scale;
+      let wide = SIZE.wide * size, tall = SIZE.tall * size;
+      let left = lens.x + AWAY.x * scale, top = lens.y + AWAY.y * scale;
+      side = 1;
       if (left + wide > innerWidth - EDGE) {  // no room beside the keys: under them, or over
-        const under = at.top + UNDER_THE_KEYS * scale;
-        top = under + tall <= innerHeight - EDGE || at.top < tall ? under : at.top - tall;
-        left = innerWidth - EDGE - wide;
+        const under = at.top + UNDER_THE_KEYS * scale, room = at.left - 2 * EDGE;
+        const fits = under + tall <= innerHeight - EDGE;
+        if (!fits && at.top < tall && room >= SIZE.wide * SMALLEST) {  // nor there: the other side
+          size = Math.min(size, room / SIZE.wide);
+          wide = SIZE.wide * size;
+          tall = SIZE.tall * size;
+          left = at.left - EDGE - wide;
+          side = -1;
+        } else {
+          top = fits || at.top < tall ? under : at.top - tall;
+          left = innerWidth - EDGE - wide;
+        }
       }
       left = Math.max(EDGE, left);
       top = Math.max(EDGE, Math.min(top, innerHeight - EDGE - tall));
@@ -286,7 +308,14 @@ const DroidHologram = (() => {
       pen.setTransform(dots, 0, 0, dots, 0, 0);
       pen.clearRect(0, 0, innerWidth, innerHeight);
       if (shine <= 0) return;
-      const at = corners.map((corner) => corner.getBoundingClientRect());
+      // It swings from the hologram's corners to the dialog's.
+      const over = lit * lit * (3 - 2 * lit);
+      const at = corners.map((corner, n) => {
+        const { x, y } = corner.getBoundingClientRect();
+        if (!dialog) return { x, y };
+        const to = { x: n === 1 || n === 2 ? box.right : box.left, y: n > 1 ? box.bottom : box.top };
+        return { x: x + (to.x - x) * over, y: y + (to.y - y) * over };
+      });
       const point = (u, v) => {
         const top = { x: at[0].x + (at[1].x - at[0].x) * u, y: at[0].y + (at[1].y - at[0].y) * u };
         const low = { x: at[3].x + (at[2].x - at[3].x) * u, y: at[3].y + (at[2].y - at[3].y) * u };
@@ -308,7 +337,7 @@ const DroidHologram = (() => {
         pen.fillStyle = fade; pen.beginPath(); pen.moveTo(lens.x, lens.y); pen.lineTo(a.x, a.y); pen.lineTo(b.x, b.y); pen.fill();
       });
       pen.fillStyle = "#cfe6ff";
-      for (const mote of calm.matches ? [] : motes) {
+      for (const mote of calm.matches || dialog ? [] : motes) {
         const along = (mote.along + seconds * mote.fast) % 1, to = point(mote.u * 0.4, mote.v);
         pen.globalAlpha = shine * 0.6 * Math.sin(along * Math.PI);
         pen.fillRect(lens.x + (to.x - lens.x) * along, lens.y + (to.y - lens.y) * along, 1.6, 1.6);
@@ -332,31 +361,57 @@ const DroidHologram = (() => {
     function draw(now) {
       frame = 0;
       const next = wanted(), target = next !== null && pictures.get(next) ? 1 : 0;
-      const passed = Math.min(50, now - last) / 1000;
+      const passed = Math.max(0, Math.min(50, now - last)) / 1000;  // a frame's time can be from before it was asked for
       last = now;
       if (target && (open === 0 || next !== showing)) { since = now; drawnAt = -1; showing = next; }
       // Leaving halfway turns it round from where it is.
       if (calm.matches) open = target;
       else open = target ? Math.min(1, open + passed / 0.42) : Math.max(0, open - passed / 0.2);
-      if (open === 0 || !pictures.get(showing) || !plate.clientWidth) {
+      if (calm.matches) lit = aim ? 1 : 0;
+      else lit = aim ? Math.min(1, lit + passed / 0.4) : Math.max(0, lit - passed / 0.25);
+      if (!pictures.get(showing)) open = 0;
+      // No time has gone by on the first frame, so what is only starting is still at nothing.
+      if ((open === 0 && lit === 0 && !target && !aim) || !plate.clientWidth) {
         clear();
         return;
       }
       put();
+      if (aim) clearOfLens(aim);
+      if (dialog) shineOn(dialog);
       const seconds = calm.matches ? 1.7 : now / 1000;
       const lensOn = Math.min(1, open / 0.25), out = Math.max(0, (open - 0.15) / 0.85), eased = 1 - (1 - out) ** 3;
       const flicker = calm.matches || now - since > 520 ? 1 : [0.5, 1, 0.35, 0.9, 0.6, 1][Math.floor((now - since) / 87)] ?? 1;
       const steady = calm.matches ? 1 : 1 - dip - some(0.05);
-      plate.style.setProperty("--on", lensOn);
+      plate.style.setProperty("--on", Math.max(lensOn, lit));
       beam.style.visibility = "visible";
       float.style.visibility = eased > 0 ? "visible" : "hidden";
       float.style.opacity = Math.min(1, eased * 1.4) * flicker * steady;
       const sway = (much, speed) => calm.matches ? 0 : Math.sin(seconds * speed) * much;
       // It leans back into the distance: the side by the lens is nearest
-      float.style.transform = `perspective(${1000 * size}px) translateY(${sway(3, 1.3)}px) scale(${0.04 + 0.96 * eased}) rotateY(${13 + 40 * (1 - eased) + sway(2.5, 0.8)}deg) rotateX(${4 + sway(1.2, 0.6)}deg)`;
+      float.style.transform = `perspective(${1000 * size}px) translateY(${sway(3, 1.3)}px) scale(${0.04 + 0.96 * eased}) rotateY(${side * (13 + 40 * (1 - eased)) + sway(2.5, 0.8)}deg) rotateX(${4 + sway(1.2, 0.6)}deg)`;
       if (eased > 0) drawHolo(seconds);
-      drawBeam(lensOn * flicker * steady, seconds);
-      if (!calm.matches) frame = requestAnimationFrame(draw);
+      drawBeam(Math.max(lensOn * flicker * steady, lit), seconds);
+      // On a dialog the light keeps still: there is something to read there.
+      const still = open === 0 && aim && lit === 1;
+      if (!calm.matches && !still) frame = requestAnimationFrame(draw);
+    }
+
+    // A dialog in the middle may cover the lens. It goes to the right of it, if it fits there.
+    function clearOfLens(one) {
+      const wide = one.offsetWidth, middle = (innerWidth - wide) / 2, beside = lens.x + BEAM * scale;
+      const covered = Math.abs(lens.y - innerHeight / 2) < one.offsetHeight / 2 + LENS.y * scale;
+      const moves = covered && beside > middle && beside + wide <= innerWidth - 2 * EDGE;
+      one.style.setProperty("--aside", `${moves ? beside - middle : 0}px`);
+    }
+
+    // Lights the dialog's rim, most on the side the lens is on. The dialog's own styles draw it.
+    function shineOn(one) {
+      if (aim) box = one.getBoundingClientRect();
+      const x = lens.x - (box.left + box.width / 2), y = lens.y - (box.top + box.height / 2);
+      const long = Math.max(1, Math.hypot(x, y));
+      one.style.setProperty("--lit", lit);
+      one.style.setProperty("--lit-x", `${x / long * 14}px`);
+      one.style.setProperty("--lit-y", `${y / long * 14}px`);
     }
 
     function know(all) {
@@ -388,6 +443,19 @@ const DroidHologram = (() => {
       say(all) { know(all); wake(); },
       // While the medallion or a plate moves, that is what to look at.
       set moving(state) { moving = state; wake(); },
+      // Turns the light to an open dialog, or with null, off again.
+      light(one) {
+        if (dialog) sized.unobserve(dialog);
+        aim = one;
+        uncovered = !one;
+        if (one) {
+          dialog = one;
+          sized.observe(one);
+          put();
+          clearOfLens(one);  // before it is first seen
+        }
+        wake();
+      },
     };
   }
 

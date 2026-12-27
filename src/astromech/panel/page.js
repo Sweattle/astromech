@@ -283,7 +283,9 @@ function build() {
   }
   const crewField = models && about.fields.find((field) => field.name === "crew");
   if (crewField) {
-    crew ??= ModelPicker.on({ ask, play, changed: showDroidWords });
+    crew ??= ModelPicker.on({
+      ask, play, changed: () => { showDroidWords(); hold.retell(); }, light: (dialog) => hold.light(dialog),
+    });
     crew.load(about.droids.choices, droid, crewField.value, crewField.by_variable);
     boxes.set("crew", crew);
   }
@@ -502,7 +504,10 @@ let checksAsked = 0;   // tells one question about the droids from the next
 function addDroids(droids) {
   if (hold === null) {
     const hologram = DroidHologram.on($("droids"), $("droid-bay"));
-    hold = DroidHold.on($("droid-bay"), { changed: showDroid, play, quiet, hologram, pressed: () => crew.open() });
+    hold = DroidHold.on($("droid-bay"), {
+      changed: showDroid, play, quiet, hologram, pressed: () => crew.open(),
+      details: (choice, locked) => boxes.has("crew") ? crew.details(choice, locked) : choice.details,
+    });
     getSounds().catch(() => {});  // it works without them
   }
   hold.load(droids);
@@ -660,7 +665,7 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
 }
 
 // The Droid hold's sounds, and how loud each is. They are only for what you press.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, servo: 0.68 };
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 async function getSounds() {
@@ -671,14 +676,17 @@ async function getSounds() {
   }));
 }
 
+// Gives how many milliseconds it takes to be heard, for a movement that keeps time with it.
 function play(name) {
-  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return;
+  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return 0;
+  if (navigator.userActivation?.hasBeenActive === false) return 0;  // it would wait, and sound at your first press
   wakeSpeaker();
   playing.get(name)?.stop();
   const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name) });
   sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
   sound.start();
   playing.set(name, sound);
+  return speaker.state === "running" ? Math.min(60, (speaker.outputLatency || 0) * 1000) : 0;
 }
 
 function quiet() {

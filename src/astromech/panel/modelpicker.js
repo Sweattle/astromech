@@ -21,7 +21,8 @@ const ModelPicker = (() => {
 
   // What comes back is used the way a box is. `ask` gets an AI's models from the server,
   // `play` makes a sound, and `changed` is called when a role gets another model or effort.
-  function on({ ask, play, changed }) {
+  // `light` is given the dialog while it is open, and null once it isn't.
+  function on({ ask, play, changed, light }) {
     const lists = new Map();  // AI -> the models it has, once it has said
     let choices = [];
     let ai = null;            // the choice whose crew is showing
@@ -32,21 +33,23 @@ const ModelPicker = (() => {
     let roles = null;
 
     const crew = () => ai?.crew ?? [];
-    const mine = () => sets.get(ai?.value) ?? new Map();
-    const uses = (role) => mine().get(role.value) ?? { model: role.model, effort: role.effort };
+    const mine = (of = ai) => sets.get(of?.value) ?? new Map();
+    const uses = (role, of = ai) => mine(of).get(role.value) ?? { model: role.model, effort: role.effort };
     // The role whose work others judge. It should have another model than they do.
     const judged = () => crew().find((role) => crew().some((one) => one.reviews === role.value));
     const usual = (role, { model, effort }) => model === role.model && effort === role.effort;
 
-    // The AI's own list, and any other model that a role has.
-    function models() {
-      const list = lists.get(ai.value) ?? [];
-      const others = crew().flatMap((role) => [role.model, uses(role).model])
+    // The AI's own list, and any other model that a role has. The usual ones have a name in
+    // the droid's details, for before the list has come.
+    function models(of = ai) {
+      const list = lists.get(of.value) ?? [];
+      const names = new Map(of.crew.map((role, number) => [role.model, of.details.rows[number]?.[1]]));
+      const others = of.crew.flatMap((role) => [role.model, uses(role, of).model])
         .filter((model) => !list.some((one) => one.value === model));
       return [...list, ...[...new Set(others)].map((model) => (
-        { value: model, name: model, description: "", efforts: LEVELS.slice(0, 3), newer: "" }))];
+        { value: model, name: names.get(model) ?? model, description: "", efforts: LEVELS.slice(0, 3), newer: "" }))];
     }
-    const find = (model) => models().find((one) => one.value === model);
+    const find = (model, of = ai) => models(of).find((one) => one.value === model);
 
     // An AI's tool can take seconds to say, so it is asked as soon as the AI is picked.
     const asking = new Map();
@@ -55,7 +58,7 @@ const ModelPicker = (() => {
       if (!asking.has(value)) {
         asking.set(value, ask(`models?of=${encodeURIComponent(value)}`)
           .then(({ models: said }) => said, () => [])  // no answer: it says so
-          .then((said) => { lists.set(value, said); asking.delete(value); }));
+          .then((said) => { lists.set(value, said); asking.delete(value); changed(); }));  // it has names
       }
       return asking.get(value);
     }
@@ -202,6 +205,27 @@ const ModelPicker = (() => {
       roles.focus();
     });
     $("models-done").addEventListener("click", () => { play("click"); $("models").close(); });
+    $("models").addEventListener("close", () => light(null));  // however it was closed
+    // A press that begins and ends off the plate puts it away.
+    const off = ({ target, clientX: x, clientY: y }) => {
+      const at = $("models").getBoundingClientRect();
+      return target === $("models") && (x < at.left || x > at.right || y < at.top || y > at.bottom);
+    };
+    let began = false;
+    $("models").addEventListener("pointerdown", (event) => { began = off(event); });
+    $("models").addEventListener("click", (event) => {
+      if (began && off(event)) $("models").close();
+    });
+    // Tab goes round inside it, not out to the browser's own buttons.
+    $("models").addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const all = [...$("models").querySelectorAll("button, input")]
+        .filter((one) => !one.disabled && one.tabIndex >= 0 && one.offsetWidth);
+      const [last, first] = event.shiftKey ? [all[0], all.at(-1)] : [all.at(-1), all[0]];
+      if (document.activeElement !== last) return;
+      event.preventDefault();
+      first.focus();
+    });
 
     return {
       // The AIs, the picked one, and what the box starts with.
@@ -223,12 +247,25 @@ const ModelPicker = (() => {
       },
       get usable() { return crew().length > 0; },
       get changes() { return unread === null ? mine().size : 1; },
+      // What the hologram says of this droid: the models its roles have now, not only the
+      // usual ones, and how to change them unless a run has them.
+      details(choice, locked) {
+        if (!choice.crew?.length) return choice.details;
+        const changes = mine(choice).size;
+        const rows = choice.crew.map((role) => {
+          const { model, effort } = uses(role, choice);
+          return [role.name, find(model, choice).name, `${effort} effort`];
+        });
+        if (locked) return { ...choice.details, rows, note: changes ? `${changes} changed for this run.` : choice.details.note };
+        return { ...choice.details, rows, note: `${changes ? `${changes} changed` : "Its usual models"}. Press the medallion to change them.` };
+      },
       async open() {
         const wanted = ai;
         await learn(wanted.value);
         if (ai !== wanted || $("models").open) return;
         draw();
         $("models").showModal();
+        light($("models"));
         roles.focus();
       },
       get value() {

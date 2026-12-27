@@ -286,6 +286,19 @@ test("pressing the medallion picks a model for a role, and the run gets it", asy
   assert.equal(await sent(), "planner=quick:low, coder=new:high");
 });
 
+test("the hologram says which models are set, not only the usual ones", async () => {
+  const { page, open, press, face } = await crewed();
+  const says = () => page.$("droids").querySelectorAll("p").find((one) => one.id === "droid-details-Codex").textContent;
+  // Its list hasn't come yet, so these have no names.
+  assert.match(says(), /planner: new, high effort\. coder: old, medium effort.*Its usual models\. Press the medallion/);
+  assert.equal(face.dataset.value, "Codex");  // pointing at it shows the same
+  await open();
+  press("model-list", 1);
+  assert.match(says(), /planner: QUICK, low effort\. coder: OLD, medium effort.*1 changed\. Press the medallion/);
+  page.$("usual").click();
+  assert.match(says(), /planner: NEW, high effort.*Its usual models/);
+});
+
 test("what is usual isn't sent", async () => {
   const { page, open, press, sent, says } = await crewed({ value: "coder = new:high" });
   await open();

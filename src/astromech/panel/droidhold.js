@@ -101,8 +101,9 @@ const DroidHold = (() => {
   // box is, and `held` says why a run can't start with what is showing.
   // `changed` is told what is showing. `play` makes a sound, and `quiet` stops them.
   // `hologram` is droidhologram.js's, which says more about the droid you point at.
-  // `pressed` is called when the medallion is, while `pressable` is on.
-  function on(place, { changed, play, quiet, hologram, pressed }) {
+  // `pressed` is called when the medallion is, while `pressable` is on. `details` gives what
+  // the hologram says of a droid, and `retell` is for when that has changed.
+  function on(place, { changed, play, quiet, hologram, pressed, details }) {
     place.innerHTML = INSIDE;
     const part = (name) => place.querySelector(name);
     const well = part(".well"), carrier = part(".carrier"), crossbar = part(".crossbar");
@@ -146,7 +147,8 @@ const DroidHold = (() => {
     // Not while it is locked: a run that has its droid doesn't wait for this.
     const problemOf = (value) => locked ? "" : problems[value] ?? "";
     const held = () => shown === SPLICE.value ? SPLICE.description : problemOf(shown);
-    const told = () => [...known.values()].map((choice) => ({ ...choice, problem: problemOf(choice.value) }));
+    const told = () => [...known.values()].map((choice) => (
+      { ...choice, details: details(choice, locked), problem: problemOf(choice.value) }));
 
     function show(next) {
       if (known.has(next) && !near.includes(next)) near = pair([next, shown, ...near]);
@@ -154,6 +156,7 @@ const DroidHold = (() => {
       if (next !== SPLICE.value) picked = next;
       showKeys();
       if (!turning) seat();
+      showFace();
       changed(known.get(next));
     }
 
@@ -224,7 +227,42 @@ const DroidHold = (() => {
     // place isn't lost, and `busy` holds its press back.
     function showFace() {
       face.hidden = open || !pressable;
+      if (face.hidden || locked) push(0);
+      face.dataset.value = shown ?? "";  // whose hologram shows when it's pointed at
       face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""} models`);
+      face.setAttribute("aria-describedby", `droid-details-${shown}`);
+    }
+
+    // Pointed at, the medallion comes out a little on its pistons, and pressing it pushes it
+    // back in. Each movement is [milliseconds, how much of the way]. Coming out keeps time with
+    // its sound: it takes up the slack, a catch lets go at 72, and it meets its stop at 180.
+    const RAISED = 5;  // hundredths of the hold's width. Turning over takes it out 25
+    const LIFT = [[0, 0], [62, 0.08], [72, 0.14], [125, 0.82], [180, 1.07], [235, 0.97], [300, 1]];
+    const DROP = [[0, 0], [70, 0.6], [130, 1]];
+    let out = 0, goal = 0, pushing = 0;
+    function push(to) {
+      if (to === goal) return;
+      const from = out, rising = to > from, steps = rising ? LIFT : DROP;
+      goal = to;
+      cancelAnimationFrame(pushing);
+      const late = rising ? play("lift") : 0;  // until it is heard
+      const began = performance.now() + late;
+      const put = (share) => {
+        out = from + (to - from) * share;
+        yoke.style.transform = `translateZ(${out}cqw)`;
+        if (!busy) light();
+      };
+      if (calm.matches) {
+        put(1);
+        return;
+      }
+      pushing = requestAnimationFrame(function follow(now) {
+        const gone = Math.max(0, now - began), next = steps.findIndex(([ms]) => ms > gone);
+        if (next < 0) { put(1); return; }
+        const [before, low] = steps[next - 1], [after, high] = steps[next];
+        put(low + (high - low) * (gone - before) / (after - before));
+        pushing = requestAnimationFrame(follow);
+      });
     }
 
     function eye(lit) {
@@ -408,8 +446,13 @@ const DroidHold = (() => {
     face.addEventListener("click", () => {
       if (busy || locked) return;
       play("click");
+      push(0);
       pressed();
     });
+    for (const [heard, to] of [["pointerenter", RAISED], ["pointerleave", 0], ["pointerdown", 0], ["blur", 0]]) {
+      face.addEventListener(heard, () => { if (!locked) push(to); });
+    }
+    face.addEventListener("focus", () => { if (!locked && face.matches(":focus-visible")) push(RAISED); });
     // Beside the medallion the arrow keys pick, as they do for any radio button. In the bay
     // they only move, because picking puts the bay away.
     place.addEventListener("keydown", (event) => {
@@ -630,6 +673,8 @@ const DroidHold = (() => {
         if (held() !== before) tell();
       },
       set disabled(state) { lock(Boolean(state)); },
+      retell() { hologram.say(told()); },
+      light(dialog) { hologram.light(dialog); },
       set pressable(state) {
         pressable = state;
         showFace();

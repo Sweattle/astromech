@@ -96,13 +96,10 @@
 #droid-bay .side.splice::after { inset: 15.8% 49.5% 64.2% 30.5%; background: radial-gradient(#ffb082, #ff2412aa 29%, #ff120037 55%, transparent 72%); mix-blend-mode: screen; opacity: var(--optic, 0); }
 #droid-bay .reed { position: absolute; left: 47.8%; top: calc(50% - 1.825cqw); width: 4.4%; height: 3.65cqw; border-block: .36cqw solid #ad916d; backface-visibility: hidden; background: repeating-linear-gradient(90deg, #241c15 0 12%, #9d805d 19%, #d1b087 23%, #5a4934 33%); }
 
-/* The button over it. Light falls on the medallion when it's pointed at, and pressing it
-   pushes it into the plate. */
-#droid-bay .press { position: absolute; z-index: 3; left: 39.5%; top: 15.1%; width: 44.8%; aspect-ratio: 1; border-radius: 50%; mix-blend-mode: screen; opacity: 0; background: radial-gradient(circle at 42% 30%, #ffdca8cc, #ff9a3a66 45%, #ff8a1a22 72%); }
-#droid-bay .press:is(:hover, :focus-visible):enabled { opacity: .75; outline: none; }
-#droid-bay .press:active:enabled { opacity: .3; }
-#droid-bay .well:has(.press:active:enabled) .yoke { transform: translateZ(-1.6cqw); }
-@media (forced-colors: active) { #droid-bay .press:focus-visible { opacity: 1; outline: 2px solid !important; } }
+/* The button over it can't be seen: droidhold.js moves the medallion instead. */
+#droid-bay .press { position: absolute; z-index: 3; left: 39.5%; top: 15.1%; width: 44.8%; aspect-ratio: 1; border-radius: 50%; }
+#droid-bay .press:focus-visible { outline: none; }
+@media (forced-colors: active) { #droid-bay .press:focus-visible { outline: 2px solid; } }
 
 /* The bolts that hold a plate in place */
 #droid-bay .bolts { position: absolute; inset: 0; pointer-events: none; }
@@ -139,15 +136,15 @@
 #droid-bay.locked .latch::before { background: #4a1510; box-shadow: none; }
 
 /* The projector in the plate, and the hologram: droidhologram.js. --on (0 to 1) lights it. */
-#droids .projector { position: absolute; left: 50px; top: 10px; width: 21px; height: 21px; pointer-events: none; }
+#droids .projector { position: absolute; left: 203px; top: 10px; width: 21px; height: 21px; pointer-events: none; }
 #droids .projector svg { display: block; width: 100%; height: 100%; overflow: visible; }
 #droids .projector .ball { transform: translate(calc(var(--on, 0) * 2.4px), calc(var(--on, 0) * 1.6px)); }
 #droids .projector .eye { transform: translate(calc(var(--on, 0) * 2px), calc(var(--on, 0) * 1.4px)); }
 #droids .projector .lit { opacity: var(--on, 0); }
 /* The blue it throws on the plate */
-#droids .cast { position: absolute; inset: 0; pointer-events: none; opacity: var(--on, 0); mix-blend-mode: screen; background: radial-gradient(circle at 60px 20px, #69a8ff99, #2a6cff33 60px, #2a6cff00 190px); clip-path: polygon(9% 0, 91% 0, 100% 7%, 100% 93%, 91% 100%, 9% 100%, 0 93%, 0 7%); }
+#droids .cast { position: absolute; inset: 0; pointer-events: none; opacity: var(--on, 0); mix-blend-mode: screen; background: radial-gradient(circle at 213px 20px, #69a8ff99, #2a6cff33 60px, #2a6cff00 190px); clip-path: polygon(9% 0, 91% 0, 100% 7%, 100% 93%, 91% 100%, 9% 100%, 0 93%, 0 7%); }
 /* Both are over the panel and under any dialog, and presses go through them. */
-.droid-beam, .droid-float { position: fixed; z-index: 5; left: 0; top: 0; pointer-events: none; visibility: hidden; }
+.droid-beam, .droid-float { position: fixed; z-index: 6; left: 0; top: 0; pointer-events: none; visibility: hidden; }
 .droid-beam { width: 100vw; height: 100vh; mix-blend-mode: screen; filter: blur(3.5px); }
 .droid-float canvas { display: block; width: 100%; height: 100%; }
 /* Its corners, to work out where the light goes */

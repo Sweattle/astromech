@@ -711,8 +711,8 @@ choose **Run**. The two keys swap between the droids you used last, and the **Dr
 latch brings out the rest. With the keyboard, use Tab and the arrow keys, Space or Enter to
 pick, and Escape to put the bay away. During a run the latch says **Locked**.
 
-Point at a key, or reach it with the keyboard, and a hologram shows which model that droid
-uses for each role. These are its usual models, not ones you have set. Escape turns it off.
+Point at a key or the medallion, or reach it with the keyboard, and a hologram shows which
+model that droid uses for each role, with any you have changed. Escape turns it off.
 
 **Press the medallion** to choose the [model and effort of each role](#each-roles-model).
 Press a role, then its model. You see the newest of each model, and **Older versions** has
