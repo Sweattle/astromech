@@ -1,46 +1,98 @@
 :root {
   color-scheme: dark;
-  --back: #14171c;
-  --panel: #1c2027;
-  --text: #dde2ea;
-  --quiet: #98a2b3;
-  --edge: #303641;
-  --accent: #7db0ff;
+  --text: #ecebe6;
+  --quiet: #b4b3ad;
+  --label-font: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
-  margin: 0; height: 100vh; display: flex; flex-direction: column;
-  background: var(--back); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  margin: 0; padding: clamp(4px, 1vw, 10px); height: 100vh; height: 100dvh; display: flex;
+  background: #0d1116; color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
+}
+.chassis {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px;
+  padding: clamp(12px, 2vw, 24px); border: 0 solid;
+  border-image: url(parts/frame-gunmetal.webp) 220 fill / clamp(28px, 4vw, 54px) / 0 stretch;
+}
+.plate {
+  flex: none; padding: 12px clamp(16px, 3vw, 26px); border: 2px solid transparent; border-radius: 14px;
+  background: #2c353e padding-box; box-shadow: 0 2px 5px #0006;
+  border-image: url(parts/plate.webp) 80 fill / 28px / 0 stretch;
 }
 header {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
-  padding: 10px 16px; background: var(--panel);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
 }
-h1 { margin: 0; font-size: 17px; }
-#log-name { color: var(--quiet); overflow-wrap: anywhere; }
-#state { font-weight: 600; color: var(--accent); }
+h1 {
+  margin: 0; padding: 0 28px; border: 0 solid;
+  border-image: url(parts/nameplate.webp) 0 60 fill / 0 23px / 0 stretch;
+  color: #e6ddcc; font: 400 17px/36px var(--label-font); font-stretch: 85%;
+  letter-spacing: .1em; text-transform: uppercase; text-shadow: 0 1px 2px #000;
+}
+#log-name { flex: 1 1 12rem; min-width: 0; color: var(--quiet); overflow-wrap: anywhere; }
+#state {
+  padding: 0 7px; border: 7px solid transparent;
+  border-image: url(parts/readout.webp) 18 fill / 7px / 0 stretch;
+  color: #ffd9a8; font: 600 13px/1.4 Consolas, monospace;
+  text-shadow: 0 0 6px #ffc56b66; white-space: nowrap;
+}
 #find { margin-left: auto; }
-nav {
-  display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px;
-  background: var(--panel); border-bottom: 1px solid var(--edge);
+#streams {
+  display: flex; flex-wrap: wrap; gap: 8px; max-height: 32vh; overflow-y: auto;
+  margin: 4px -4px -4px; padding: 4px;
 }
-button {
-  padding: 4px 12px; font: inherit; color: inherit; cursor: pointer;
-  background: var(--back); border: 1px solid var(--edge); border-radius: 6px;
+#streams > button { max-width: 100%; overflow-wrap: anywhere; }
+
+/* Like the panel keys: resting, lit, and pushed in. */
+:where(button.plain, #streams > button, #files > button) {
+  min-height: 37px; padding: 6px clamp(8px, 2vw, 17px) 7px; border: 0; border-radius: 6px;
+  color: #1b150c; cursor: pointer; font: 600 15px/1.2 var(--label-font);
+  font-stretch: 85%; letter-spacing: .03em;
+  background: #a99d84 url(parts/key.webp) 0 0 / 100% 300% no-repeat;
 }
-button[aria-pressed="true"], #live { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+:where(button.plain, #streams > button, #files > button):is(:hover:enabled, :focus-visible, [aria-pressed="true"], .main) {
+  background-position: 0 50%;
+}
+:where(button.plain, #streams > button, #files > button)[aria-pressed="true"] {
+  box-shadow: 0 0 8px #ffc56b99;
+}
+:where(button.plain, #streams > button, #files > button):active:enabled {
+  padding-block: 7px 6px; background-position: 0 100%;
+}
+:focus-visible { outline: 2px solid #7db0ff; outline-offset: 1px; }
+:where(button.plain, #streams > button, #files > button):focus-visible {
+  outline-color: #ffc56b; outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :where(#streams, #files) > button[aria-pressed="true"] { text-decoration: underline; }
+}
 .count { margin-left: 6px; opacity: .75; font-variant-numeric: tabular-nums; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-main { flex: 1; min-height: 0; display: flex; }
+
+.screen {
+  position: relative; flex: 1; min-height: 0; display: flex; border: 14px solid transparent;
+  background: #181818 padding-box;
+  border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch;
+}
 #river { flex: 1; min-width: 0; }
 #river .line-numbers { text-align: left; padding-left: 14px; white-space: pre; }
 #changes { flex: 1; min-width: 0; display: flex; }
-#files { width: 300px; overflow-y: auto; padding: 8px; border-right: 1px solid var(--edge); }
-#files button { display: block; width: 100%; margin-bottom: 4px; text-align: left; overflow-wrap: anywhere; }
+#streams, #files { scrollbar-color: #8b8a86 #202020; }
+#files {
+  flex: 0 0 min(300px, 36%); min-width: 0; overflow-y: auto; padding: 8px;
+  border-right: 1px solid #48433b; box-shadow: inset -3px 0 7px #0008;
+}
+#files > button { display: block; width: 100%; margin-bottom: 8px; text-align: left; overflow-wrap: anywhere; }
 #side { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-#about { margin: 0; padding: 6px 12px; color: var(--quiet); border-bottom: 1px solid var(--edge); }
+#about {
+  margin: 0; padding: 6px 12px; color: var(--quiet); overflow-wrap: anywhere;
+  border-bottom: 1px solid #48433b;
+}
 #diff { flex: 1; min-height: 0; }
+#empty {
+  position: absolute; inset: 0; display: grid; place-content: center; margin: 0;
+  text-align: center; color: var(--quiet); pointer-events: none;
+}
+#live { position: absolute; right: min(120px, 28%); bottom: 12px; z-index: 5; }
 
 /* Who said it */
 .speaker-0 { color: #7db0ff !important; font-weight: 600; }
@@ -56,6 +108,3 @@ main { flex: 1; min-height: 0; display: flex; }
 .bar-added { background: #2ee66b; }
 .bar-warning { background: #e6b95c; }
 .bar-error { background: #ff3b3b; }
-
-#empty { position: absolute; top: 45%; width: 100%; margin: 0; text-align: center; color: var(--quiet); pointer-events: none; }
-#live { position: absolute; right: 120px; bottom: 20px; z-index: 5; }
