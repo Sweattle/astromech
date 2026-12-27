@@ -6,3 +6,5 @@
 - Test a rule with a unit test. Use real git, programs or the network only if that is what you are testing, and mark it `io`.
 - Never call a real AI, GitHub or Azure from a test.
 - If a test fails, find out why before changing it. Don't loosen an assertion, add a retry or lower the coverage gate to get a pass.
+
+See the [Droid hold badge roster](docs/droid-hold-badges.md) for UI badge palettes.
