@@ -84,6 +84,15 @@ def _parts(event: Any) -> list[str] | None:
                     for change in item["changes"]]
     if kind == "item.started":
         return []  # it comes again, complete
+    if kind == "assistant.message":  # Copilot
+        return [str(event["data"].get("content") or "")]
+    if kind == "tool.execution_start":
+        data = event["data"]
+        return [f"> {data['toolName']}", json.dumps(data.get("arguments") or {})]
+    if kind == "tool.execution_complete":
+        data = event["data"]
+        return [f"{'<' if data.get('success') else 'FAILED'} "
+                f"{json.dumps(data.get('result') or data.get('error') or {})}"]
     return None
 
 

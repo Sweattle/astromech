@@ -41,15 +41,30 @@ _ARTWORK = {
 }
 
 # Each CLI's own stream, kept beside the log as <run id>.<name>.cli
-_CLIS = ("claude-code", "codex", "grok", "gemini")
+_CLIS = ("claude-code", "codex", "grok", "gemini", "copilot")
 
 
 class ScompServer(LocalPageServer):
-    """Watches one log."""
+    """Watches one log, or whichever one `log` names each time it is asked.
 
-    def __init__(self, log: Path, port: int = 0) -> None:
+    With a `secret`, the page is only at /<secret>/, so another program on this
+    computer can't read it by finding the port."""
+
+    def __init__(
+        self, log: Path | Callable[[], Path], port: int = 0, secret: str = "",
+    ) -> None:
         super().__init__(port, _Handler)
-        self.log = log
+        self._log = log
+        self.prefix = f"/{secret}" if secret else ""
+
+    @property
+    def log(self) -> Path:
+        return self._log if isinstance(self._log, Path) else self._log()
+
+    @property
+    def page_url(self) -> str:
+        """The address that shows the page."""
+        return f"{self.url}{self.prefix[1:]}/" if self.prefix else self.url
 
 
 class _Handler(LocalPageHandler):
@@ -63,15 +78,18 @@ class _Handler(LocalPageHandler):
         if self.refuse_other_hosts():
             return
         address = urlsplit(self.path)
-        if address.path in _PAGES:
-            name, kind = _PAGES[address.path]
+        path = address.path.removeprefix(self.server.prefix)
+        if self.server.prefix and not address.path.startswith(f"{self.server.prefix}/"):
+            path = ""
+        if path in _PAGES:
+            name, kind = _PAGES[path]
             self.send(200, kind, (_HERE / name).read_bytes())
-        elif address.path in _ARTWORK:
-            self.send(200, "image/webp", _ARTWORK[address.path].read_bytes())
-        elif address.path == "/lines":
+        elif path in _ARTWORK:
+            self.send(200, "image/webp", _ARTWORK[path].read_bytes())
+        elif path == "/lines":
             self._send_lines(self.server.log, parse_qs(address.query).get("from", ["0"])[0])
-        elif address.path.startswith("/cli/") and address.path[5:] in _CLIS:
-            beside = self.server.log.with_suffix(f".{address.path[5:]}.cli")
+        elif path.startswith("/cli/") and path[5:] in _CLIS:
+            beside = self.server.log.with_suffix(f".{path[5:]}.cli")
             self._send_lines(beside, parse_qs(address.query).get("from", ["0"])[0])
         else:
             self.send(404, "text/plain", b"Not found")

@@ -20,7 +20,7 @@ from typing import Any
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, AgentStopped, BadAnswer, Role
+from .agent import CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, AgentStopped, BadAnswer, Role
 from .answers import list_in, tidy
 from .roles import MODELS, RETRIES, SPLICE, crew, team_by_ai, terms
 from .runlog import Level, RunLog, Speaker
@@ -81,6 +81,16 @@ _NOTES = {
         "- It is agy itself that holds them to this. There is no operating-system sandbox "
         "behind it",
         "- agy only repeats which model was asked for, and doesn't say what it cost",
+    ),
+    COPILOT: (
+        "- They have only file tools: no commands, web, MCP servers or subagents. Only the "
+        "Coder can change files, and Copilot is told to refuse changes outside the work copy",
+        "- Copilot's own tools enforce this; there is no operating-system sandbox behind it",
+        "- Custom instructions, automatically discovered plugins and memory are left out. "
+        "Copilot's own settings and hooks still apply",
+        "- Copilot Fusion selects the models and reasoning itself. Its Standard, High or Max "
+        "choice is fixed in this contract; the separate effort setting does not apply to Fusion",
+        "- Copilot reports tokens, not a dollar cost. Fusion can use several models per call",
     ),
 }
 

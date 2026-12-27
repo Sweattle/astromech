@@ -23,8 +23,7 @@ const ALL = "All";
 const RUN = "Run";  // Astromech's own output
 const LEVELS = { 2: "warning", 3: "error" };
 
-let flyout = null;  // the log's own window, while it is open
-const $ = (id) => document.getElementById(id) ?? flyout?.document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 const buttons = { start: $("start"), approve: $("approve"), "carry-on": $("carry-on"), pause: $("pause"), "keep-going": $("keep-going"), new: $("new") };
 const MIDDLE = ["start", "carry-on", "pause", "keep-going"];  // these share the middle of the port
 
@@ -1633,49 +1632,24 @@ $("picker").addEventListener("keydown", (event) => {
 });
 $("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets",
   (name) => press("pick", { name })));
-// Puts the log in a small window that stays on top, so it and the panel can both
-// be seen. A browser that can't do that opens it over the panel instead.
-async function flyOut() {
-  const side = $("log-side");
-  flyout = await documentPictureInPicture.requestWindow({
-    width: 640, height: 720,
-    disallowReturnToOpener: true,  // hides a button that looks like maximise but closes it
-  });
-  for (const sheet of document.querySelectorAll("link[rel=stylesheet]")) {
-    const copy = flyout.document.createElement("link");
-    copy.rel = "stylesheet";
-    copy.href = sheet.href;
-    copy.addEventListener("load", () => { $("log").scrollTop = $("log").scrollHeight; });
-    flyout.document.head.append(copy);
-  }
-  flyout.document.title = "Scomp Trace";
-  flyout.document.body.className = "flyout";
-  flyout.document.body.append(side);
-  side.open = true;
-  $("pop").textContent = "Click to put back";
-  flyout.addEventListener("pagehide", () => {
-    $("pop").textContent = "Click to pop out";
-    side.open = false;
-    document.body.append(side);
-    flyout = null;
-  });
-}
-
+// Scomp Trace opens in a window of its own. A browser that won't open one shows
+// the plain log over the panel instead.
 $("open-log").addEventListener("click", async () => {
-  if (flyout) {
-    flyout.close();
+  // Opened now, while the browser still counts this as the click's doing.
+  const trace = window.open("", "scomp-trace", "popup,width=1000,height=720");
+  if (!trace) {
+    $("log-side").showModal();
+    $("log").scrollTop = $("log").scrollHeight;
     return;
   }
-  if ("documentPictureInPicture" in window) {
-    try {
-      await flyOut();
-      return;
-    } catch {
-      flyout = null;  // the browser said no
-    }
+  try {
+    const { url } = await ask("scomp", {});
+    trace.location.replace(url);
+    trace.focus();
+  } catch (error) {
+    trace.close();
+    trouble(error.answered ? error.message : "The panel isn't answering.");
   }
-  $("log-side").showModal();
-  $("log").scrollTop = $("log").scrollHeight;
 });
 $("close-log").addEventListener("click", () => $("log-side").close());
 

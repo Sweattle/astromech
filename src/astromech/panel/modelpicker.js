@@ -188,7 +188,8 @@ const ModelPicker = (() => {
 
     function showWords() {
       const role = crew()[at], now = uses(role), model = find(now), worker = judged();
-      const alike = crew().filter((one) => one.reviews === worker?.value && uses(one).model === uses(worker).model);
+      const fusion = ai.value === "Copilot" && worker && uses(worker).model.startsWith("fusion-");
+      const alike = fusion ? [] : crew().filter((one) => one.reviews === worker?.value && uses(one).model === uses(worker).model);
       const newer = model.newer && find({ ...now, model: model.newer });
       $("crew-words").textContent = unread.has(ai.value) ? `This can't be read, so a run would stop: ${unread.get(ai.value)}`
         : mixes(ai) && problems()[now.ai] ? problems()[now.ai]

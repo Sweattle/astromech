@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import agent, codex, gemini, grok
+from . import agent, codex, copilot, gemini, grok
 from .agent import (
-    CLAUDE_CODE, CODEX, GEMINI, GROK, NEW_TOKENS, AgentStopped, Call, Role, ask_claude, count,
+    CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, NEW_TOKENS, AgentStopped, Call, Role, ask_claude, count,
     log_tokens, problems_in,
 )
 from .agentlog import EXPLAIN, KEEP_POSTED
@@ -58,12 +58,16 @@ VENDORS = {
         lambda wanted: []),  # it has no list
     CODEX: Vendor(
         _counted("Codex", codex.ask), lambda claude: codex.problems(), codex.unknown_models),
+    COPILOT: Vendor(
+        _counted("Copilot", copilot.ask), lambda claude: problems_in(copilot.not_ready),
+        copilot.unknown_models),
     GROK: Vendor(
         _counted("Grok", grok.ask), lambda claude: problems_in(grok.not_ready),
         grok.unknown_models),
     GEMINI: Vendor(
         _counted("Gemini", gemini.ask), lambda claude: problems_in(gemini.not_ready),
         gemini.unknown_models),
+
 }
 
 

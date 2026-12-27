@@ -586,6 +586,9 @@ class Board:
             return {"log": "", "lines": [], "after": (0, 0), "restarted": log_name != ""}
         return self.driver.lines(log_name, after)
 
+    def trace_log(self) -> Path | None:
+        return self._drivers[self._at].trace_log() if self._drivers else None
+
     # -- the picker ----------------------------------------------------- #
 
     def sets(self) -> dict[str, Any]:
