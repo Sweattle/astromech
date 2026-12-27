@@ -30,6 +30,7 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["io: starts programs or uses the network (leave these out with -m 'not io')"]
 
 # Only `coverage run` reads these; plain `pytest` measures nothing. Left out by
