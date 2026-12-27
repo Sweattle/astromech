@@ -200,6 +200,47 @@ const Hologram = (() => {
     return canvas;
   }
 
+  function speckle(pen, dashes, wide, tall) {  // noise() over a whole picture, somewhere new each time
+    for (let y = -some(256); y < tall; y += 512) {
+      for (let x = -some(256); x < wide; x += 768) pen.drawImage(dashes, x, y, 768, 512);
+    }
+  }
+
+  // The lines a picture made of light is shown in. Each lands a little to one side. Now and
+  // then a band of them tears, and a dark bar rolls down through it. Make one for each canvas
+  // and ask it once a frame: it remembers what is going on. For each line it gives where it is,
+  // how far aside, how bright, and whether it drops out. `lit` and `gap` are how high a line
+  // and the dark gap under it are.
+  // `dot` is how many of the picture's dots go across one of the page's pixels. The numbers
+  // here are for the library's picture: `size` is how much bigger to make them, and `spread`
+  // how much taller still the tear and the bar are.
+  function scanLines() {
+    const slip = [];
+    let tear = 0, tearFor = 0;
+    return ({ tall, seconds, dot, size = 1, spread = 1 }) => {
+      const moving = !calm.matches, reach = 34 * size * spread;
+      if (moving && tearFor <= 0 && Math.random() < 0.028) { tear = some(tall); tearFor = 2 + some(5); }
+      const push = either(Math.min(110 * size, tall * 0.3)), bar = (seconds * 0.16 % 1.4 - 0.2) * tall;
+      // Lines three dots of the screen apart: any closer and they blur into thick bars.
+      const pitch = Math.max(4, Math.ceil(3 * dot / devicePixelRatio)), gap = Math.max(1, Math.round(pitch * 0.3));
+      const lines = [];
+      for (let y = 0, at = 0; y < tall; y += pitch, at++) {
+        let aside = 0, bright = 1, dropped = false;
+        if (moving) {
+          slip[at] = (slip[at] ?? 0) * 0.4 + either(3.2 * size);
+          aside = slip[at] + 2.2 * size * Math.sin(y / size * 0.045 + seconds * 5);
+          const near = Math.abs(y - tear);
+          if (tearFor > 0 && near < reach) aside += push * (1 - near / reach) + either(16 * size);
+          bright = Math.min(1, 0.5 + Math.abs(y - bar) / (92 * size * spread)) * (0.86 + some(0.14));
+          dropped = tall > 200 && Math.random() < 0.008;
+        }
+        lines.push({ y, aside, bright, dropped });
+      }
+      tearFor--;
+      return { lit: pitch - gap, gap, lines };
+    };
+  }
+
   // -- putting it together ------------------------------------------------ //
 
   function on(canvas) {
@@ -210,41 +251,24 @@ const Hologram = (() => {
     let shown = null;    // the picture as light, and where it goes
     let since = 0;       // when it came on
     let timer = 0;
-    let tear = 0, tearFor = 0, dip = 0;
+    let dip = 0;
+    const scan = scanLines();
 
-    // Each line of the picture lands a little to one side. Now and then a band of
-    // them tears, and a dark bar rolls down through it.
     function lay(seconds) {
-      const { light, frame, slip } = shown, ink = frame.getContext("2d"), tall = light.height;
-      const moving = !calm.matches;
-      if (moving && tearFor <= 0 && Math.random() < 0.028) { tear = some(tall); tearFor = 2 + some(5); }
-      const push = either(Math.min(110, tall * 0.3)), bar = (seconds * 0.16 % 1.4 - 0.2) * tall;
-      // Lines three dots of the screen apart: any closer and they blur into thick bars.
-      const pitch = Math.max(4, Math.ceil(3 * WIDE / (canvas.clientWidth * devicePixelRatio)));
-      const gap = Math.max(1, Math.round(pitch * 0.3)), lit = pitch - gap;
+      const { light, frame } = shown, ink = frame.getContext("2d"), tall = light.height;
+      const { lit, gap, lines } = scan({ tall, seconds, dot: WIDE / canvas.clientWidth });
       ink.globalCompositeOperation = "source-over";
       ink.clearRect(0, 0, frame.width, tall);
-      for (let y = 0; y < tall; y += pitch) {
-        let aside = 0, bright = 1;
-        if (moving) {
-          slip[y] = slip[y] * 0.4 + either(3.2);
-          aside = slip[y] + 2.2 * Math.sin(y * 0.045 + seconds * 5);
-          const near = Math.abs(y - tear);
-          if (tearFor > 0 && near < 34) aside += push * (1 - near / 34) + either(16);
-          if (tall > 200 && Math.random() < 0.008) continue;  // a line drops out
-          bright = Math.min(1, 0.5 + Math.abs(y - bar) / 92) * (0.86 + some(0.14));
-        }
+      for (const { y, aside, bright, dropped } of lines) {
+        if (dropped) continue;
         ink.globalAlpha = bright;
         ink.drawImage(light, 0, y, light.width, lit, MARGIN + aside, y, light.width, lit);
         ink.globalAlpha = bright * 0.3;  // the dark gap between two lines still shows a little
         ink.drawImage(light, 0, y + lit, light.width, gap, MARGIN + aside, y + lit, light.width, gap);
       }
-      tearFor--;
       ink.globalAlpha = 0.5;
       ink.globalCompositeOperation = "source-atop";
-      for (let y = -some(256); y < tall; y += 512) {
-        for (let x = -some(256); x < frame.width; x += 768) ink.drawImage(kept.noise, x, y, 768, 512);
-      }
+      speckle(ink, kept.noise, frame.width, tall);
     }
 
     function comingOn(now) {  // it flickers on
@@ -317,13 +341,12 @@ const Hologram = (() => {
         const left = Math.round((WIDE - light.width) / 2);
         const top = FOOT - (picture ? 0 : NAME.lift) - light.height;
         if (!shown) since = performance.now();
-        shown = { light, left, top, frame: sheet(light.width + 2 * MARGIN, light.height),
-          slip: new Float32Array(light.height), streams: streams(light, left, top) };
+        shown = { light, left, top, frame: sheet(light.width + 2 * MARGIN, light.height), streams: streams(light, left, top) };
         run();
         return picture !== null;
       },
     };
   }
 
-  return { on, sheet, asLight, noise };  // droidhologram.js uses the last three
+  return { on, sheet, asLight, noise, speckle, scanLines };  // droidhologram.js uses all but the first
 })();

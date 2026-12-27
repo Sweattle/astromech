@@ -11,12 +11,15 @@ from typing import Any
 
 import pytest
 
+from astromech import processtree
 from astromech.operations import PreIssuanceFailure
+from astromech.panel.limits import find_grok
 from samples.cli.bounded_team import agent, grok
-from samples.cli.bounded_team.agent import GROK, AgentStopped, NoAnswer, Role, as_typed, ask
+from samples.cli.bounded_team.agent import GROK, AgentStopped, NoAnswer, Role, as_typed
 from samples.cli.bounded_team.roles import CREWS, ROLE_MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
+from samples.cli.bounded_team.vendors import ask
 from tests.test_bounded_team_build import (
     DONE, FILE, GOOD_CODE, MET, PASS, REJECT, WAITING, BuildRun,
 )
@@ -437,7 +440,7 @@ def test_a_tool_that_hangs_is_ended_with_what_it_started(
     tool.chmod(0o755)
     began = time.monotonic()
     assert agent.ask_tool([str(tool)], dict(os.environ)) is None
-    assert time.monotonic() - began < 20 and not agent._asking
+    assert time.monotonic() - began < 20 and not processtree._asked
 
 
 def test_a_tool_on_the_path_is_named_without_its_folder(
@@ -448,7 +451,7 @@ def test_a_tool_on_the_path_is_named_without_its_folder(
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     assert as_typed([str(tool)]).strip('"') == str(tool)
     monkeypatch.setenv("PATH", str(tmp_path))
-    found = grok.find()
+    found = find_grok()
     assert found is not None and as_typed(found) == "grok"
 
 
@@ -457,12 +460,12 @@ def test_grok_is_looked_for_where_its_installer_puts_it(
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    assert grok.find() is None
+    assert find_grok() is None
     place = tmp_path / ".grok" / "bin" / ("grok.exe" if os.name == "nt" else "grok")
     place.parent.mkdir(parents=True)
     place.write_text("", encoding="utf-8")
     place.chmod(0o755)
-    found = grok.find()
+    found = find_grok()
     assert found is not None and Path(found[0].lower()) == Path(str(place).lower())
 
 

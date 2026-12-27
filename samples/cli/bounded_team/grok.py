@@ -1,5 +1,5 @@
-"""Asks one AI agent for one answer with Grok, xAI's tool. `agent.py` picks between this
-and the others, by the contract.
+"""Asks one AI agent for one answer with Grok, xAI's tool. `vendors.py` picks between
+this and the others, by the contract.
 
 Grok is not the same as Claude Code, so some things are done another way:
 
@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -26,11 +25,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from astromech.panel.limits import find_grok as find
+
 from .agent import (
-    AgentStopped, BadAnswer, NoAnswer, Role, _check_model, _read, as_typed, ask_tool,
-    clean_environment, run_agent,
+    AgentStopped, NoAnswer, NotStarted, Role, as_typed, ask_tool, check_model,
+    clean_environment, read_event, run_agent, tells_if_not_started,
 )
 from .agentlog import AgentLog
+from .answers import last_object
 from .runlog import RunLog, Speaker
 
 # Grok's names for the tools a role can have.
@@ -54,13 +56,7 @@ _FORMAT = (
 )
 
 
-def find() -> tuple[str, ...] | None:
-    """The grok command, or None. Its installer doesn't always put it on the path."""
-    found = (shutil.which("grok")
-             or shutil.which("grok", path=str(Path.home() / ".grok" / "bin")))
-    return (found,) if found else None
-
-
+@tells_if_not_started
 def not_ready() -> str:
     """What stops Grok from working here and what to do about it, or nothing.
 
@@ -82,7 +78,11 @@ def unknown_models(wanted: Sequence[str]) -> list[str]:
     """The models Grok doesn't list for this person. Asking uses no tokens. If it can't say,
     nothing is wrong yet."""
     grok = find()
-    have = re.findall(r"^\s+[-*] (\S+)", _models(grok) if grok else "", re.MULTILINE)
+    try:
+        said = _models(grok) if grok else ""
+    except NotStarted:
+        said = ""
+    have = re.findall(r"^\s+[-*] (\S+)", said, re.MULTILINE)
     if not have:
         return []
     return [f"Grok has no model called {model} for you: `grok models` lists those it has"
@@ -105,13 +105,13 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
 
     def add(line: str) -> None:
         nonlocal tools_checked, model_named
-        event = _read(line)
+        event = read_event(line)
         if event.get("type") == "system" and event.get("subtype") == "init":
             _check_tools(event, tools, role)
             tools_checked = True
         _check_used(event, tools, role)
         agent_log.add(line)
-        model_named = _check_model(event, role) or model_named
+        model_named = check_model(event, role) or model_named
         if event.get("type") == "result":
             results.append(event)
 
@@ -138,7 +138,7 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
         raise AgentStopped(f"nothing shows which model answered for the {role.speaker.value}")
     log.write(Speaker.ASTROMECH, f"The {role.speaker.value} finished in "
                                  f"{time.monotonic() - began:.0f}s")
-    return _answer(str(result.get("result")))
+    return last_object(str(result.get("result")))
 
 
 def _command(grok: Sequence[str], role: Role, tools: set[str], folder: Path) -> list[str]:
@@ -186,20 +186,6 @@ def _check_used(event: Mapping[str, Any], tools: set[str], role: Role) -> None:
                 and block.get("name") not in {*tools, _COMES_WITH_LIST_DIR}):
             raise AgentStopped(f"the {role.speaker.value} used a tool it shouldn't have: "
                                f"{block.get('name')}")
-
-
-def _answer(said: str) -> dict[str, Any]:
-    """The JSON object that its last message ends with. It can say something first, and
-    may use a code fence all the same."""
-    said = said.strip().removesuffix("```")
-    for brace in re.finditer("{", said):
-        try:
-            answer = json.loads(said[brace.start():])
-        except ValueError:
-            continue
-        if isinstance(answer, dict):
-            return answer
-    raise BadAnswer("there was no answer in the format asked for")
 
 
 def _models(grok: Sequence[str]) -> str:

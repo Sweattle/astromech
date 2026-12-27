@@ -17,13 +17,11 @@ from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from . import codex, gemini, grok
-from .agent import (
-    CLAUDE_CODE, CODEX, GEMINI, GROK, clean_environment, not_ready, problems_in,
-)
+from .agent import CLAUDE_CODE, clean_environment
 from .candidate import set_aside
 from .roles import CREWS, crew
 from .runlog import Level, RunLog, Speaker
+from .vendors import vendor
 
 # The parameters that all three runbooks have.
 WORK = Parameter("work", "The agents' own copy of the project", required=True)
@@ -113,22 +111,15 @@ class CheckSetup:
 def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
     """What stops the AI that does the work, whichever that is. If none is named, it is
     Claude Code."""
-    if models == CODEX:
-        return codex.problems()
-    if models == GROK:
-        return problems_in(grok.not_ready)
-    if models == GEMINI:
-        return problems_in(gemini.not_ready)
-    if models in ("", CLAUDE_CODE):
-        return problems_in(lambda: not_ready(claude))
+    if ai := vendor(models):
+        return ai.problems(claude)
     return [f"there is no AI called {models}: pick {' or '.join(CREWS)}"]
 
 
 def unknown_models(models: str, wanted: Sequence[str]) -> list[str]:
     """The models this person doesn't have, by the AI's own list. Claude Code has no list."""
-    return (codex.unknown_models(wanted) if models == CODEX else
-            grok.unknown_models(wanted) if models == GROK else
-            gemini.unknown_models(wanted) if models == GEMINI else [])
+    ai = vendor(models)
+    return ai.unknown_models(wanted) if ai else []
 
 
 def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:

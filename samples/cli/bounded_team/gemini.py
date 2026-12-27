@@ -1,5 +1,5 @@
 """Asks one AI agent for one answer with Gemini, through agy, Google's Antigravity tool.
-`agent.py` picks between this and the others, by the contract.
+`vendors.py` picks between this and the others, by the contract.
 
 agy is not the same as Claude Code, so some things are done another way:
 
@@ -32,13 +32,13 @@ from typing import Any
 from astromech.panel.limits import find_gemini as find
 
 from .agent import (
-    AgentStopped, BadAnswer, NoAnswer, Role, _read, as_typed, ask_tool, clean_environment,
-    run_agent,
+    AgentStopped, BadAnswer, NoAnswer, NotStarted, Role, as_typed, ask_tool, clean_environment,
+    read_event, run_agent, tells_if_not_started,
 )
+from .answers import last_object
 from .candidate import all_files
-from .codex import _Watch
-from .grok import _answer
 from .runlog import Level, RunLog, Speaker
+from .worklog import WorkLog
 
 # agy's names for the tools a role can have.
 _TOOLS = {"Read": ("view_file",), "Write": ("write_to_file",),
@@ -62,6 +62,7 @@ _RULES = (
 )
 
 
+@tells_if_not_started
 def not_ready() -> str:
     """What stops Gemini from working here and what to do about it, or nothing.
 
@@ -84,7 +85,10 @@ def unknown_models(wanted: Sequence[str]) -> list[str]:
     """The models agy doesn't list for this person. Asking uses no tokens. If it can't say,
     nothing is wrong yet."""
     agy = find()
-    done = _says(agy, "models") if agy else None
+    try:
+        done = _says(agy, "models") if agy else None
+    except NotStarted:
+        done = None
     have = re.findall(r"^(\S+)\t", done.stdout, re.MULTILINE) if done else []
     if not have:
         return []
@@ -104,12 +108,12 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
         raise AgentStopped(f"could not start the {role.speaker.value}: agy isn't installed")
     folder = folder.resolve()
     edits = "Edit" in role.tools
-    watch = _Watch(log, role.speaker, folder, edits)
+    work = WorkLog(log, role.speaker, folder, edits)
     final: dict[str, Any] = {}
     said: list[str] = []
 
     def add(line: str) -> None:
-        event = _read(line)
+        event = read_event(line)
         step = event.get("step_update")
         if isinstance(event.get("result"), dict):
             final.update(event["result"])
@@ -117,12 +121,12 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
         elif isinstance(step, dict) and step.get("step_type") == "agent_response":
             said.append(str(step.get("text_delta") or ""))
             if step.get("state") == "DONE":
-                watch._add_item({"type": "agent_message", "text": "".join(said)})
+                work.says("".join(said))
                 said.clear()
         elif isinstance(step, dict) and step.get("step_type") == "tool":
             _check_tool(step, role, folder, log)
             if edits and step.get("state") == "DONE" and step.get("tool_name") not in _HARMLESS:
-                watch._add_item({"type": "file_change"})
+                work.show_changes()
 
     began = time.monotonic()
     prompt = f"{prompt}\n\n{_where(folder)}"
@@ -139,7 +143,7 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
             # agy ends its turn there. It is asked again, and told why.
             raise BadAnswer("agy ended the call when it refused a tool something outside the "
                             f"folder: {json.dumps(refused)}")
-        answer = _answer(str(final.get("response") or ""))
+        answer = last_object(str(final.get("response") or ""))
     log.write(Speaker.ASTROMECH, f"The {role.speaker.value} finished in "
                                  f"{time.monotonic() - began:.0f}s")
     return answer

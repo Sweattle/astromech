@@ -725,9 +725,9 @@ gives no answer, because you are offline, say, the panel says nothing and Plan f
 
 The bars are your own limits with the AI you picked, for the last 5 hours and for
 the week, and each light is 5%. If the AI's tool gives only one of them, there is one
-bar: not every account has both. Grok has one limit, for the month. The
-panel asks the tool every few minutes, which uses no tokens. A limit the panel can't read
-says "Not available", and so do both if the tool gives neither.
+bar: not every account has both. Grok has one limit, for the week or the month, depending
+on your plan. The panel asks the tool every few minutes, which uses no tokens. A limit the
+panel can't read says "Not available", and so do both if the tool gives neither.
 
 A runbook of your own gets these too:
 
@@ -747,10 +747,11 @@ A runbook of your own gets these too:
   which it uses without being asked. `--store azure` is refused.
 - **The address it prints holds a key.** Anyone with it who can use this computer
   can start and approve runs, so keep it to yourself. It changes every time you start
-  the panel. The page keeps the key for that tab only and takes it out of the address
-  bar, so you can refresh, but your browser's history may still hold the link you first
-  opened. A new tab, or a tab from before a restart, says it isn't connected: open the
-  full link from the window where you started Astromech, or start it again.
+  the panel. The page keeps the key in its own tab and takes it out of the address
+  bar, so you can refresh. A duplicate of the tab gets the key too, and your browser's
+  history may still hold the link you first opened. A new tab, or a tab from before a
+  restart, says it isn't connected: open the full link from the window where you started
+  Astromech, or start it again.
 - **Approve records your user name.** As with `astromech approve`, that is a pause,
   not proof of who you are.
 - **If a run needs a look** (its outcome is unknown) and the stage can be undone,

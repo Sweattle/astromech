@@ -52,16 +52,15 @@
 /* The keys: --paint is a key's colour and --lit the same when it is on, --ink and --glow its emblem's */
 #droid-bay .quick { position: absolute; left: 10%; top: 12.85%; width: 23%; height: 42%; display: grid; grid-template-rows: 1fr 1fr; }
 #droid-bay .rack {
-  position: absolute; left: 5%; top: 10%; width: 90%; height: 45%; padding: 3cqw 0 0; display: grid; grid-template: 1fr 1fr / repeat(2, 34%); justify-content: center; border-radius: 2cqw;
+  position: absolute; left: 5%; top: 10%; width: 90%; height: 45%; padding: 3cqw 0 0; display: grid; grid-template: 1fr 1fr / repeat(var(--columns), var(--cell)); justify-content: center; border-radius: 2cqw;
   background: linear-gradient(135deg, #ffffff0b, #04090f88), url(parts/droid-steel.webp) center / 55% auto; box-shadow: inset 0 0 0 .35cqw #8b8071, 0 .7cqw 1cqw #111, inset 0 0 2cqw #111;
 }
-#droid-bay .rack.five { grid-template-columns: repeat(3, 29%); }
 #droid-bay .switch { position: relative; display: flex; flex-direction: column; align-items: center; }
-/* The last row is in the middle when it isn't full. */
-#droid-bay .rack:not(.five) .switch:nth-child(odd):last-child, #droid-bay .rack.five .switch:nth-child(n+4) { left: 50%; }
+/* droidhold.js says how the bay's keys are laid out, here and in 3D: --columns, --cell and --cap,
+   and each key's --aside, which puts the last row in the middle when it isn't full. */
+#droid-bay .rack .switch { left: calc(var(--aside) * 100%); }
 #droid-bay .key { position: relative; display: grid; place-items: center; width: 72%; aspect-ratio: 1; border-radius: 12%; background: url(parts/switch-off.webp) center / 100% 100%; box-shadow: 0 .6cqw .7cqw #0009; }
-#droid-bay .rack .key { width: 55%; }
-#droid-bay .rack.five .key { width: 62%; }
+#droid-bay .rack .key { width: var(--cap); }
 #droid-bay .plastic { position: absolute; inset: 9%; display: grid; place-items: center; border-radius: 10%; background: var(--paint) url(parts/switch-off.webp) center / 121% 121%; background-blend-mode: multiply; box-shadow: inset 0 0 .65cqw #0006; transition: transform 65ms; }
 #droid-bay .plastic svg { width: 64%; height: 64%; fill: var(--ink); }
 #droid-bay .switch:hover:enabled .plastic { transform: translateY(-.1cqw); }

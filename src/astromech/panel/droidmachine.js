@@ -7,6 +7,7 @@ const DroidMachine = (() => {
   // Lengths are in units of 1/450 of the hold's width. x goes right, y down and z towards you.
   // The opening is 410 x 271 of them, and its middle is 0, 0, 0.
   const WIDE = 450, OPENING = { wide: 410, tall: 271 };
+  const PLATES_APART = 300;  // from the middle of one plate to the middle of the other
   const SHARPEST = 860;  // pixels across. More can't be seen, and costs time
   const SHADOWS = 1024;
   const IRON = [0.24, 0.25, 0.26], BLACK = [0.065, 0.066, 0.069], BRONZE = [0.55, 0.44, 0.32];
@@ -145,7 +146,7 @@ const DroidMachine = (() => {
     return new Float32Array(corners);
   }
 
-  // `look` says how things are: what is picked, which keys are out, and the moving parts.
+  // `look` says how things are: what is picked, which keys are out and where, and the moving parts.
   // `changed` is called when the 3D is ready to use, and if it stops working.
   // Without WebGL 2 there is nothing to use, and this gives null.
   function on(well, droids, look, changed) {
@@ -389,17 +390,10 @@ const DroidMachine = (() => {
       medallion(plate, seen, unit);
     }
 
-    // Five sit three over two. Fewer sit in pairs, with an odd one in the middle.
-    function bayPlate(at, { all, shown }) {
+    // droidhold.js says where each key goes, as it lays out the buttons that take the presses.
+    function bayPlate(at, { all, shown, spots, apart }) {
       const plate = plateAt(at);
-      all.forEach((button, i) => {
-        if (all.length > 4) {
-          keycap(plate, button, i < 3 ? (i - 1) * 117 : (i - 3.5) * 117, i < 3 ? -78 : 41, 73, shown);
-          return;
-        }
-        const alone = i === all.length - 1 && all.length % 2;
-        keycap(plate, button, alone ? 0 : i % 2 ? 70 : -70, Math.floor(i / 2) * 119 - 78, 73, shown);
-      });
+      all.forEach((button, i) => keycap(plate, button, spots[i].across * apart, spots[i].row * 119 - 78, 73, shown));
     }
 
     function hydraulicArm(join, side) {
@@ -547,7 +541,7 @@ const DroidMachine = (() => {
       const slide = pose.m42 / Math.cos(tilt);
       const recess = (pose.m43 - slide * Math.sin(tilt)) * unit;
       const at = WORLD.translate(0, -recess * 0.11, recess).rotate(tilt * 180 / Math.PI, 0, 0)
-        .translate(0, slide * 300 / (well.clientHeight * 0.524), 0);
+        .translate(0, slide * PLATES_APART / (well.clientHeight * seen.pitch / 100), 0);
       parts = [];
       // The edge of the opening, for the shadow it throws on what moves behind it
       block(WORLD.translate(0, -184, 7), 620, 96, 18, 1, IRON);
@@ -555,7 +549,7 @@ const DroidMachine = (() => {
       mechanism(at, recess);
       lockingBolts(seen.bolt, unit);
       if (seen.near) homePlate(at, seen, unit);
-      if (seen.all) bayPlate(at.translate(0, -300, 0), seen);
+      if (seen.all) bayPlate(at.translate(0, -PLATES_APART, 0), seen);
       pass(true, 0);
       pass(false, seen.optic);
     }

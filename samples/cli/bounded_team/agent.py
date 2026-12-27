@@ -1,8 +1,8 @@
 """Asks one AI agent for one answer, in a fixed format.
 
-Every call is a fresh process that remembers nothing from any other. It is Claude
-Code or, for a role that says so, Codex, Grok or Gemini: see codex.py, grok.py and
-gemini.py for what those do differently.
+Every call is a fresh process that remembers nothing from any other. Here are Claude Code
+and what every AI needs. codex.py, grok.py and gemini.py have the others, and vendors.py
+picks between them.
 What the agent does goes into the live log as it happens.
 
 Two things can go wrong, and they are kept apart:
@@ -14,25 +14,30 @@ Two things can go wrong, and they are kept apart:
 
 from __future__ import annotations
 
-import atexit
+import functools
 import json
 import os
+import queue
+import re
 import shutil
-import signal
 import subprocess
-import sys
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import Future, wait
 from contextlib import suppress
 from dataclasses import dataclass
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec
+
+from astromech.processtree import ProcessTree, StopSignals, ask_program
 
 from . import usage as tokens_used
-from .agentlog import EXPLAIN, KEEP_POSTED, AgentLog
+from .agentlog import AgentLog
 from .runlog import RunLog, Speaker
+
+P = ParamSpec("P")
 
 # Claude Code signs some of its own notices with this instead of a model name.
 _NOT_A_MODEL = "<synthetic>"
@@ -47,16 +52,15 @@ _COUNTS = (
 
 
 _ANSWER_SECONDS = 60  # for a tool to answer about itself
-# The panel asks now and then, and may have no window of its own.
-_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-_asking: set[subprocess.Popen[str]] = set()  # the tools that haven't answered yet
+_LOOK_SECONDS = 0.2  # how often a wait stops to see whether it should go on
+_LAST_WORDS_SECONDS = 2  # for output that is still on its way when an agent has ended
+_working: set[ProcessTree] = set()  # the agents, on any thread
 
 # The AIs that can do the work, as a runbook's `models` parameter and the contract say it.
 CLAUDE_CODE = "ClaudeCode"
 CODEX = "Codex"
 GROK = "Grok"
 GEMINI = "Gemini"
-_NAMES = {CLAUDE_CODE: "Claude Code", CODEX: "Codex", GROK: "Grok", GEMINI: "Gemini"}
 
 
 class BadAnswer(Exception):
@@ -75,6 +79,14 @@ class NoAnswer(Exception):
                          f"then run `{command}` to see what it says")
 
 
+class NotStarted(Exception):
+    """The AI's tool could not be started. That has nothing to do with the network."""
+
+    def __init__(self, program: str, reason: str) -> None:
+        super().__init__(f"could not start {program}: {reason}. Install it again, or pick "
+                         "another AI")
+
+
 @dataclass(frozen=True)
 class Role:
     """One kind of agent: who it is, and the limits it works under."""
@@ -89,41 +101,30 @@ class Role:
     progress: bool = True
 
 
-def ask(
-    role: Role,
-    prompt: str,
-    answer_format: Mapping[str, Any],
-    *,
-    folder: Path,
-    log: RunLog,
-    attempt: int | None = None,
-    spent: Callable[[float], None] = lambda dollars: None,
-    used: Callable[[int], None] = lambda tokens: None,
-    claude: Sequence[str] = ("claude",),
-) -> dict[str, Any]:
-    """Run the agent in `folder` and return its answer.
+@dataclass(frozen=True)
+class Call:
+    """One question for one agent. See `vendors.ask`."""
 
-    `answer_format` is a JSON Schema. It controls the shape of the answer, not
-    whether the answer makes sense: the caller must check that itself.
+    role: Role
+    prompt: str
+    answer_format: Mapping[str, Any]
+    folder: Path
+    log: RunLog
+    attempt: int | None
+    spent: Callable[[float], None]
+    used: Callable[[int], None]
+    claude: Sequence[str]
 
-    However the call ends, the log gets the tokens it used and, in Build, which
-    attempt it was. `spent` is told what it cost, if Claude Code says, and `used` how
-    many tokens any other AI used, without what it had read before.
-    """
-    if role.progress:
-        prompt = f"{prompt}\n\n{EXPLAIN if 'Edit' in role.tools else KEEP_POSTED}"
-    if role.models == CODEX:
-        return _ask_codex(role, prompt, answer_format, folder, log, attempt, used)
-    if role.models in (GROK, GEMINI):
-        return _ask_counted(role, prompt, answer_format, folder, log, attempt, used)
-    if role.models != CLAUDE_CODE:
-        raise AgentStopped(f"there is no AI called {role.models}")
+
+def ask_claude(call: Call) -> dict[str, Any]:
+    """Ask Claude Code. It says what it cost, so `spent` is told and not `used`."""
+    role, folder, log = call.role, call.folder, call.log
     command = [
-        *claude, "-p",
+        *(_found(call.claude) or call.claude), "-p",
         "--model", role.model, "--effort", role.effort,
         "--tools", ",".join(role.tools),
         "--max-budget-usd", str(role.dollars),
-        "--json-schema", json.dumps(answer_format),
+        "--json-schema", json.dumps(call.answer_format),
         "--output-format", "stream-json", "--verbose",
         # Leave out this person's own settings, plugins and saved sessions, so
         # every run gets the same agent.
@@ -135,12 +136,12 @@ def ask(
         command += ["--permission-mode", "acceptEdits"]
     results: list[dict[str, Any]] = []
     try:
-        model_named = _run(command, prompt, role, folder, log, results)
+        model_named = _run(command, call.prompt, role, folder, log, results)
     finally:
-        _log_tokens(log, role, attempt, results[-1] if results else None)
+        log_tokens(call, "Claude Code", results[-1] if results else None)
         cost = results[-1].get("total_cost_usd") if results else None
         if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
-            spent(cost)
+            call.spent(cost)
     result = results[-1]
 
     if result.get("is_error"):
@@ -162,71 +163,26 @@ def ask(
     return answer
 
 
-def _ask_codex(
-    role: Role, prompt: str, answer_format: Mapping[str, Any], folder: Path, log: RunLog,
-    attempt: int | None, used: Callable[[int], None],
-) -> dict[str, Any]:
-    from . import codex  # it uses this module
-
-    counted: dict[str, Any] = {}
-    try:
-        answer, usage, problem = codex.ask(role, prompt, answer_format, folder=folder, log=log)
-        # Its input count holds what it had read before too.
-        everything, before = usage.get("input_tokens"), usage.get("cached_input_tokens")
-        kept = usage.get("cache_write_input_tokens")
-        if type(everything) is int and type(before) is int:
-            counted["input_tokens"] = everything - before - (kept if type(kept) is int else 0)
-        counted |= {"cache_read_input_tokens": before,
-                    "cache_creation_input_tokens": kept,
-                    "output_tokens": usage.get("output_tokens")}
-    finally:
-        _log_tokens(log, role, attempt, {"usage": counted})
-    used(_count(counted, _NEW))
-    if answer is None:
-        raise BadAnswer(problem)
-    return answer
-
-
-def _ask_counted(
-    role: Role, prompt: str, answer_format: Mapping[str, Any], folder: Path, log: RunLog,
-    attempt: int | None, used: Callable[[int], None],
-) -> dict[str, Any]:
-    from . import gemini, grok  # they use this module
-
-    ask_it = gemini.ask if role.models == GEMINI else grok.ask
-    results: list[dict[str, Any]] = []
-    try:
-        return ask_it(role, prompt, answer_format, folder=folder, log=log, results=results)
-    finally:  # a call that failed has used tokens too
-        result = results[-1] if results else {}
-        _log_tokens(log, role, attempt, result)
-        usage = result.get("usage")
-        if isinstance(usage, dict) and (new := _count(usage, _NEW)):
-            used(new)
-
-
 # What counts as new: everything but what came from the cache.
-_NEW = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
+NEW_TOKENS = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
 
 
-def _count(usage: Mapping[str, Any], names: Sequence[str]) -> int:
+def count(usage: Mapping[str, Any], names: Sequence[str]) -> int:
     counts = [usage.get(name) for name in names]
     return sum(one for one in counts if type(one) is int and one > 0)
 
 
-def _log_tokens(
-    log: RunLog, role: Role, attempt: int | None,
-    result: Mapping[str, Any] | None,
-) -> None:
+def log_tokens(call: Call, ai: str, result: Mapping[str, Any] | None) -> None:
     """Write down the tokens a call used, for the log and the panel. In the log, a
     count we don't have is never a 0."""
+    log, role = call.log, call.role
     usage = result.get("usage") if result else None
     if not isinstance(usage, dict):
         usage = {}
-    cached = _count(usage, ["cache_read_input_tokens"])
-    if new := _count(usage, _NEW):
+    cached = count(usage, ["cache_read_input_tokens"])
+    if new := count(usage, NEW_TOKENS):
         tokens_used.add(log, role.speaker, new=new, cached=cached,
-                        read=cached + _count(usage, _NEW[:2]))
+                        read=cached + count(usage, NEW_TOKENS[:2]))
     counts: list[str] = []
     missing = 0
     for label, key in _COUNTS:
@@ -237,9 +193,9 @@ def _log_tokens(
         else:
             counts.append(f"{label} not reported")
             missing += 1
-    tokens = (f"{_NAMES[role.models]} reported no token counts" if missing == len(_COUNTS)
+    tokens = (f"{ai} reported no token counts" if missing == len(_COUNTS)
               else ", ".join(counts))
-    which = "" if attempt is None else f", attempt {attempt}"
+    which = "" if call.attempt is None else f", attempt {call.attempt}"
     log.write(Speaker.ASTROMECH,
               f"Tokens for the {role.speaker.value} ({role.model}){which}: {tokens}")
 
@@ -259,8 +215,8 @@ def _run(
     def add(line: str) -> None:
         nonlocal model_named
         agent_log.add(line)
-        event = _read(line)
-        model_named = _check_model(event, role) or model_named
+        event = read_event(line)
+        model_named = check_model(event, role) or model_named
         if event.get("type") == "result":
             results.append(event)
 
@@ -276,45 +232,44 @@ def run_agent(
     add: Callable[[str], None], environment: Mapping[str, str],
 ) -> str:
     """Run the command to its end, giving `add` each line it prints as it arrives.
-    Returns the last thing it said about what went wrong, usually nothing."""
+    Returns the last thing it said about what went wrong, usually nothing.
+
+    However this ends, so does everything the agent started: a helper left working could
+    change files after they were checked."""
     name = role.speaker.value
+    if problem := unsafe_for_cmd(command):
+        raise AgentStopped(f"could not start the {name}: {problem}")
     out_of_time = threading.Event()
 
-    with tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryFile() as errors, StopSignals() as signals:
         try:
-            process = subprocess.Popen(
-                command, cwd=folder, env=environment,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-                text=True, encoding="utf-8", errors="replace",
-                start_new_session=True)  # so `_end` can find all of it. Ignored on Windows
-        except OSError as error:
+            tree = ProcessTree(command, cwd=folder, env=environment,
+                               stdin=subprocess.PIPE, stderr=errors)
+        except (OSError, ValueError) as error:
             raise AgentStopped(f"could not start the {name}: {error}") from error
 
         def stop() -> None:
             out_of_time.set()
-            _end(process)
+            tree.kill()
 
         timer = threading.Timer(role.minutes * 60, stop)
-        timer.start()
         try:
-            assert process.stdin is not None and process.stdout is not None
-            try:
-                if not role.progress and isinstance(process.stdin, TextIOWrapper):
-                    process.stdin.reconfigure(newline="\n")
-                process.stdin.write(prompt)
-                process.stdin.close()
-            except OSError:
-                pass  # it has already ended; the reason is worked out below
-            for line in process.stdout:
-                if out_of_time.is_set():
-                    break  # too late to count
+            _working.add(tree)
+            timer.start()
+            lines = _talk(tree, prompt, None if role.progress else "\n")
+            while not out_of_time.is_set():
+                signals.check()
+                try:
+                    line = lines.get(timeout=_LOOK_SECONDS)
+                except queue.Empty:
+                    continue
+                if line is None or out_of_time.is_set():
+                    break  # it has ended, or this is too late to count
                 add(line)
-            process.wait()
         finally:
             timer.cancel()
-            if process.poll() is None:
-                _end(process)
-                process.wait()
+            tree.kill()
+            _working.discard(tree)
 
         if out_of_time.is_set():
             raise AgentStopped(f"the {name} ran past its {role.minutes:g} minutes")
@@ -323,21 +278,73 @@ def run_agent(
     return said[-1] if said else ""
 
 
-def _end(process: subprocess.Popen[str]) -> None:
-    """End the agent and everything it started. Ending only the first process can leave
-    the others working, and changing files. (Astromech's own ProcessTree can't be given a
-    prompt.)"""
-    with suppress(OSError):
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=False, creationflags=_NO_WINDOW)
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    process.kill()  # in case that didn't work
+def _talk(tree: ProcessTree, prompt: str, newline: str | None) -> queue.Queue[str | None]:
+    """Give the agent its prompt, and collect the lines it prints. None comes after the last.
+
+    Threads do the waiting, as nothing could cut it short: not the time limit, if something
+    out of reach holds the output open, and not a signal."""
+    process = tree.process
+    assert process.stdin is not None and process.stdout is not None
+    to_it, from_it = process.stdin, process.stdout
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def write() -> None:
+        with (suppress(OSError),  # it has already ended; the caller works out why
+              TextIOWrapper(to_it, "utf-8", "replace", newline=newline) as text):
+            text.write(prompt)
+
+    def read() -> None:
+        with TextIOWrapper(from_it, "utf-8", "replace") as text:
+            for line in text:
+                lines.put(line)
+
+    reader = threading.Thread(target=read, daemon=True)
+
+    def finish() -> None:
+        process.wait()
+        # What it left running can hold the output open. Its last words get a moment.
+        reader.join(_LAST_WORDS_SECONDS)
+        tree.kill()
+        reader.join(_LAST_WORDS_SECONDS)
+        lines.put(None)
+
+    reader.start()
+    for work in (write, finish):
+        threading.Thread(target=work, daemon=True).start()
+    return lines
 
 
-def _read(line: str) -> dict[str, Any]:
+def wait_for(calls: Collection[Future[Any]], signals: StopSignals) -> None:
+    """Wait for calls made on other threads. Only the main thread hears that it must stop, so
+    it ends their agents too."""
+    try:
+        while wait(calls, timeout=_LOOK_SECONDS).not_done:
+            signals.check()
+    except BaseException:
+        while wait(calls, timeout=_LOOK_SECONDS).not_done:
+            for tree in list(_working):  # again and again: a call may just be starting one
+                tree.kill()
+        raise
+
+
+def unsafe_for_cmd(command: Sequence[str]) -> str:
+    """Why this command can't be given to a .cmd file, or nothing.
+
+    Windows runs one with cmd.exe, which reads the line its own way first. It would take
+    part of an argument for another command, or for the name of a setting."""
+    if os.name != "nt" or Path(command[0]).suffix.lower() not in (".cmd", ".bat"):
+        return ""
+    line = subprocess.list2cmdline(command)
+    outside = line.split('"')[::2]  # cmd.exe counts every quote, even \\"
+    # One .cmd file that calls another doubles each ^, even between quotes.
+    if (re.search(r"[%!^\r\n]", line) or line.count('"') % 2
+            or re.search("[&|<>]", " ".join(outside))):
+        return (f"{command[0]} is a .cmd file, which can't safely be given what it needs: "
+                "install the .exe version, or use folders without & % ! or ^ in their names")
+    return ""
+
+
+def read_event(line: str) -> dict[str, Any]:
     """One line of the agent's output, or nothing if it can't be read."""
     try:
         event = json.loads(line)
@@ -346,7 +353,7 @@ def _read(line: str) -> dict[str, Any]:
     return event if isinstance(event, dict) else {}
 
 
-def _check_model(event: Mapping[str, Any], role: Role) -> bool:
+def check_model(event: Mapping[str, Any], role: Role) -> bool:
     """Whether this names the model that was asked for. Stop if it names another."""
     message = event.get("message")
     if event.get("type") != "assistant" or not isinstance(message, dict):
@@ -357,15 +364,36 @@ def _check_model(event: Mapping[str, Any], role: Role) -> bool:
     return bool(model == role.model)
 
 
+def _found(claude: Sequence[str]) -> list[str] | None:
+    """The command with the whole path of its program, or None. Windows only looks for an .exe
+    by itself, and npm installs a .cmd file."""
+    found = shutil.which(claude[0])
+    return [os.path.abspath(found), *claude[1:]] if found else None
+
+
+def tells_if_not_started(check: Callable[P, str]) -> Callable[P, str]:
+    """For a check of a tool. One that can't be started is a sure problem, unlike one that
+    doesn't answer."""
+    @functools.wraps(check)
+    def checked(*args: P.args, **kwargs: P.kwargs) -> str:
+        try:
+            return check(*args, **kwargs)
+        except NotStarted as error:
+            return str(error)
+    return checked
+
+
+@tells_if_not_started
 def not_ready(claude: Sequence[str] = ("claude",)) -> str:
     """What stops Claude Code from working here and what to do about it, or nothing.
 
     Raises:
         NoAnswer: It didn't say.
     """
-    if shutil.which(claude[0]) is None:
+    command = _found(claude)
+    if command is None:
         return "Claude Code isn't installed: install it and sign in, or pick another AI"
-    done = ask_tool([*claude, "auth", "status"], clean_environment())
+    done = ask_tool([*command, "auth", "status"], clean_environment())
     try:
         signed_in = json.loads(done.stdout)["loggedIn"] if done else None
     except (ValueError, TypeError, KeyError):
@@ -387,33 +415,19 @@ def problems_in(check: Callable[[], str]) -> list[str]:
 def ask_tool(
     command: Sequence[str], environment: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str] | None:
-    """Ask an AI's tool about itself. No model is asked. None if it didn't answer."""
+    """Ask an AI's tool about itself. No model is asked. None if it didn't answer.
+
+    Raises:
+        NotStarted: It could not be started, so it was never asked.
+    """
+    if problem := unsafe_for_cmd(command):
+        raise NotStarted(command[0], problem)
     try:
-        process = subprocess.Popen(
-            command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-            start_new_session=True, creationflags=_NO_WINDOW)
-    except OSError:
-        return None
-    _asking.add(process)
-    try:
-        said, errors = process.communicate(timeout=_ANSWER_SECONDS)
+        return ask_program(command, env=environment, seconds=_ANSWER_SECONDS)
+    except (OSError, ValueError) as error:
+        raise NotStarted(command[0], str(error)) from error
     except subprocess.TimeoutExpired:
-        # All of it: what a .cmd file started would go on, and keep us waiting too.
-        _end(process)
-        with suppress(subprocess.TimeoutExpired):
-            process.communicate(timeout=5)
         return None
-    finally:
-        _asking.discard(process)
-    return subprocess.CompletedProcess(command, process.returncode, said, errors)
-
-
-@atexit.register
-def _stop_asking() -> None:
-    """The panel can close while a tool is still thinking. Don't leave it behind."""
-    for process in list(_asking):
-        _end(process)
 
 
 def as_typed(command: Sequence[str]) -> str:

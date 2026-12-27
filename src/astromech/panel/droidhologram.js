@@ -4,10 +4,9 @@
 "use strict";
 
 const DroidHologram = (() => {
-  const { sheet, asLight, noise } = Hologram;
+  const { sheet, asLight, noise, speckle, scanLines } = Hologram;
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const some = (most) => Math.random() * most;
-  const either = (most) => (Math.random() - 0.5) * most;
 
   const WIDE = 760, TALL = 580, FINE = 2;  // drawn at twice the size, so it stays smooth
   const FONT = 'Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif';
@@ -165,8 +164,8 @@ const DroidHologram = (() => {
     let showing = null;        // whose picture is up, or was last
     let open = 0, since = 0, last = 0, frame = 0;
     let scale = 1, size = 1, lens = { x: 0, y: 0 };
-    let drawnAt = -1, dip = 0, tear = 0, tearFor = 0;
-    const slip = [];
+    let drawnAt = -1, dip = 0;
+    const scan = scanLines();
 
     // -- on and off ------------------------------------------------------- //
 
@@ -253,46 +252,32 @@ const DroidHologram = (() => {
 
     // -- drawing ---------------------------------------------------------- //
 
-    // The same steps and numbers as lay() and draw() in hologram.js, sized for this one.
-    // The one change: its gaps and bar are dark, not see-through, as there is a plate behind.
+    // Its lines slip and tear as the library's do, in hologram.js, but there is a plate behind
+    // this one. So its gaps, its bar and a line that drops out are dark, not see-through.
     function drawHolo(seconds) {
       const lively = !calm.matches;
       if (lively && seconds - drawnAt < 0.055 && seconds >= drawnAt) return;
       drawnAt = seconds;
       const { light, shapes, glow } = pictures.get(showing);
       const pen = holo.getContext("2d"), wide = holo.width, tall = holo.height;
-      const dot = wide / holo.clientWidth, k = dot * 279 / 900;  // its numbers are for 900 across, shown at 279
+      const dot = wide / holo.clientWidth, size = dot * 279 / 900;  // the library's is 900 across, shown at 279
       dip = lively ? Math.random() < 0.035 ? 0.35 : dip * 0.5 : 0;
-      if (lively && tearFor <= 0 && Math.random() < 0.028) { tear = some(tall); tearFor = 2 + some(5); }
-      const push = either(110 * k), bar = (seconds * 0.16 % 1.4 - 0.2) * tall;
-      const pitch = Math.max(4, Math.ceil(3 * dot / devicePixelRatio)), gap = Math.max(1, Math.round(pitch * 0.3)), lit = pitch - gap;
-      const reach = 34 * k * 1.6, dark = [];
+      const { lit, gap, lines } = scan({ tall, seconds, dot, size, spread: 1.6 }), dark = [];
       pen.globalCompositeOperation = "source-over"; pen.globalAlpha = 1;
       pen.clearRect(0, 0, wide, tall);
-      for (let y = 0, line = 0; y < tall; y += pitch, line++) {
-        let aside = 0, bright = 1;
-        if (lively) {
-          slip[line] = (slip[line] ?? 0) * 0.4 + either(3.2 * k);
-          aside = slip[line] + 2.2 * k * Math.sin(y / k * 0.045 + seconds * 5);
-          const near = Math.abs(y - tear);
-          if (tearFor > 0 && near < reach) aside += push * (1 - near / reach) + either(16 * k);
-          bright = Math.min(1, 0.5 + Math.abs(y - bar) / (92 * k * 1.6)) * (0.86 + some(0.14));
-          if (Math.random() < 0.008) bright = 0.25;  // a line drops out
-        }
-        pen.drawImage(light, 0, y, wide, pitch, aside, y, wide, pitch);
-        dark.push([y, lit, 1 - bright], [y + lit, gap, 1 - bright * 0.45]);
+      for (const { y, aside, bright, dropped } of lines) {
+        const much = dropped ? 0.25 : bright;
+        pen.drawImage(light, 0, y, wide, lit + gap, aside, y, wide, lit + gap);
+        dark.push([y, lit, 1 - much], [y + lit, gap, 1 - much * 0.45]);
       }
-      tearFor--;
       pen.globalCompositeOperation = "source-atop";
       pen.fillStyle = "#041536";
       for (const [y, high, much] of dark) { pen.globalAlpha = much * 0.8; pen.fillRect(0, y, wide, high); }
       pen.globalAlpha = 0.3;
-      for (let y = -some(256); y < tall; y += 512) {
-        for (let x = -some(256); x < wide; x += 768) pen.drawImage(dashes, x, y, 768, 512);
-      }
+      speckle(pen, dashes, wide, tall);
       pen.globalCompositeOperation = "lighter";
       pen.globalAlpha = 0.55; pen.drawImage(glow, 0, 0);               // light round everything bright
-      pen.globalAlpha = 0.13; pen.drawImage(shapes, -9 * k * 1.4, 0);  // a ghost of it
+      pen.globalAlpha = 0.13; pen.drawImage(shapes, -9 * size * 1.4, 0);  // a ghost of it
       pen.globalCompositeOperation = "source-over"; pen.globalAlpha = 1;
     }
 

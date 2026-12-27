@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 
 from samples.cli.bounded_team import gemini
-from samples.cli.bounded_team.agent import GEMINI, AgentStopped, BadAnswer, Role, ask
+from samples.cli.bounded_team.agent import GEMINI, AgentStopped, BadAnswer, Role
 from samples.cli.bounded_team.roles import CREWS, ROLE_MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
+from samples.cli.bounded_team.vendors import ask
 from tests.test_bounded_team_build import DONE, FILE, GOOD_CODE, MET, PASS, BuildRun
 from tests.test_bounded_team_contract import GOOD, Bench
 

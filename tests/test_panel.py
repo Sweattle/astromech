@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -658,23 +661,20 @@ def test_splice_is_only_on_the_page() -> None:
     assert splice not in [choice.value for choice in MODELS.choices]
 
 
-def _function(script: str, starts: str) -> str:
-    """Return the page's code from `starts` to the line that closes it."""
-    [code] = re.findall(rf"^{re.escape(starts)}.*?^\}}", script, re.M | re.S)
-    return str(code)
+def test_the_page_does_what_it_should() -> None:
+    """Runs the page's own scripts. What each part of this tries is in panel_page.js."""
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("Node isn't installed, so nothing tested the panel's page")
+        pytest.skip("needs Node, to run the panel's page: https://nodejs.org")
+    ran = subprocess.run([node, str(Path(__file__).with_name("panel_page.js"))],
+                         capture_output=True, encoding="utf-8", timeout=60)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
-def test_a_run_cannot_start_while_splice_shows(open_panel: Open, tmp_path: Path) -> None:
-    hold = (PANEL / "droidhold.js").read_text(encoding="utf-8")
-    assert "get value() { return shown === SPLICE.value ? null : picked; }" in hold
-    assert "const held = () => shown === SPLICE.value ? SPLICE.description : problemOf(shown);" in hold
-    assert 'const problemOf = (value) => locked ? "" : problems[value] ?? "";' in hold
-    page = (PANEL / "page.js").read_text(encoding="utf-8")
-    assert 'buttons.start.disabled ||= heldBack() !== "";' in _function(page, "function showButtons()")
-    submit = _function(page, '$("form").addEventListener("submit"')
-    assert 0 < submit.index("if (heldBack()) return;") < submit.index('press("start"')
-
-    driver = open_panel(name="picks")  # and the runner says no to an AI it doesn't have
+def test_the_runner_refuses_splice(open_panel: Open, tmp_path: Path) -> None:
+    driver = open_panel(name="picks")
     driver.start({"models": "Splice"}, "demo")
     message = _wait(driver, "ready")["message"]
     assert message.endswith("was not started: models must be One or Two, not 'Splice'")
@@ -912,29 +912,6 @@ def test_nothing_else_can_share_the_panels_port(server: PanelServer) -> None:
             other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         with pytest.raises(OSError):
             other.bind(("127.0.0.1", server.server_port))
-
-
-def test_the_key_stays_in_the_tab_and_leaves_the_address_bar() -> None:
-    page = (PANEL / "page.js").read_text(encoding="utf-8")
-    take = _function(page, "function takeKey()")
-    assert (take.index("sessionStorage.setItem(KEPT_AS, given)")
-            < take.index("history.replaceState(null, "))
-    assert "localStorage" not in page and "document.cookie" not in page
-    # Nothing else reads the address, and a new link in the same tab is noticed.
-    scripts = "".join(file.read_text(encoding="utf-8") for file in PANEL.glob("*.js"))
-    assert scripts.count("location.hash") == take.count("location.hash") == 1
-    assert "location.reload();" in _function(page, 'addEventListener("hashchange"')
-
-
-def test_only_a_refused_key_disconnects_the_page() -> None:
-    page = (PANEL / "page.js").read_text(encoding="utf-8")
-    ask = _function(page, "async function ask(path, body)")
-    assert ask.index("if (!key) throw notConnected();") < ask.index("await fetch(")
-    # An older question's refusal must not throw away a newer key.
-    assert "if (answer.status === 403) {\n    if (key === sent) dropKey();" in ask
-    assert page.count("dropKey();") == 1
-    look = _function(page, "async function keepLooking()")
-    assert "if (key || !error.refused) setTimeout(keepLooking, EVERY_MS);" in look
 
 
 # The web server

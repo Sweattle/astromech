@@ -44,8 +44,8 @@ let stageShown = null;    // the port turns when this changes
 let twist = 0;
 let pictureOf = null;     // the address the small monitor has a picture of
 
-// The key comes in the link, after the #. It is kept for this tab only: local storage
-// and cookies would outlive the tab, and every port shares a cookie.
+// The key comes in the link, after the #. It is kept in this tab, and a duplicate of the tab
+// gets a copy. Local storage and cookies would outlive the tab, and every port shares a cookie.
 function takeKey() {
   const given = location.hash.slice(1);
   try {
@@ -475,7 +475,9 @@ let hold = null;       // the hold's own part, once a runbook has needed it
 let droid = null;      // the picked AI
 let limitsFor = null;  // whose limits are showing
 let described = "";    // what the server says of the droid that is showing
+const CHECKS_AGAIN_MS = 1000;
 let checksTimer = 0;
+let checksAsked = 0;   // tells one question about the droids from the next
 
 // After this `hold` is used the way a box is, on the runbook that asks.
 function addDroids(droids) {
@@ -491,7 +493,7 @@ function showDroid(choice) {
   droid = hold.value === null ? null : choice?.value ?? null;  // Splice has no limits
   described = choice?.description ?? "";
   showDroidWords();
-  askChecks();
+  startChecks();
   if (droid !== null) {
     askLimits();
   } else {
@@ -509,22 +511,29 @@ function showDroidWords() {
 // Why a run can't start with what is picked, if it can't.
 const heldBack = () => boxes.get("models")?.held ?? "";
 
-// Whether each droid can be used here. The server finds out in the background, so while it
-// does this looks again. No answer means nothing is known to be wrong.
-async function askChecks(again = true) {
+// Whether each droid can be used here. This has the server find out, which it does in the
+// background, and then looks until it is done.
+const startChecks = () => lookAtChecks("checks?ask=1");
+
+// Only the newest question's answer counts. Without an answer, what was known still stands,
+// and the same question is asked again for as long as this tab is connected.
+async function lookAtChecks(question) {
   clearTimeout(checksTimer);
+  const mine = ++checksAsked;
   if (!about?.droids) return;
   const page = about.page;
-  let known = { problems: {}, asking: false };
-  try { known = await ask(again ? "checks?ask=1" : "checks"); } catch { /* the run itself finds out */ }
-  if (about?.page !== page) return;  // it is drawn again, which asks again
-  hold.problems = known.problems;
-  showDroidWords();
-  if (now) showButtons();
-  clearTimeout(checksTimer);
-  if (known.asking) checksTimer = setTimeout(() => askChecks(false), 1000);
+  let known = null;
+  try { known = await ask(question); } catch { /* it is asked again below */ }
+  if (mine !== checksAsked || about.page !== page) return;
+  if (known) {
+    hold.problems = known.problems;
+    showDroidWords();
+    if (now) showButtons();
+  }
+  const next = !known ? question : known.asking ? "checks" : null;
+  if (next !== null && key) checksTimer = setTimeout(lookAtChecks, CHECKS_AGAIN_MS, next);
 }
-addEventListener("focus", () => askChecks());  // you may have just signed in
+addEventListener("focus", startChecks);  // you may have just signed in
 
 async function askLimits() {
   if (droid === null) return;
@@ -1543,7 +1552,7 @@ setInterval(() => {
 setInterval(() => {
   if (document.hidden) return;
   askLimits();
-  askChecks();
+  startChecks();
 }, LIMITS_EVERY_MS);
 
 const pen = $("snow").getContext("2d");

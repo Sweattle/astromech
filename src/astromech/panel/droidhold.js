@@ -52,6 +52,10 @@ const DroidHold = (() => {
   <p class="unseen" role="status"></p>`;
 
   const PITCH = 52.4;    // how far apart the two plates are, as a percentage of the hold's height
+  // How the bay's keys are laid out: how wide a key's place is, as a percentage of the rack, and
+  // its cap, as a percentage of that. `apart` is the same place's width in droidmachine.js's units.
+  const PAIRS = { columns: 2, cell: 34, cap: 55, apart: 140 }, THREES = { columns: 3, cell: 29, cap: 62, apart: 117 };
+  const layoutFor = (count) => count > 4 ? THREES : PAIRS;
   const FLIP_MS = 960, SLIDE_MS = 1110, UNBOLT_MS = 155, BOLT_MS = 108;
   const EYE_REST = 0.43;
   // Splice's eye flickers as it comes on: [milliseconds, how bright].
@@ -69,6 +73,26 @@ const DroidHold = (() => {
     path.setAttribute("fill-rule", "evenodd");
     picture.append(path);
     return picture;
+  }
+
+  // Where each key goes: its row, how far that row is moved aside to be in the middle, and how
+  // far the key is from the middle. Both are in places, so 1 is a whole key along.
+  function spotsOf(count, columns) {
+    return Array.from({ length: count }, (_, at) => {
+      const row = Math.floor(at / columns), aside = Math.max(0, (row + 1) * columns - count) / 2;
+      return { row, aside, across: at % columns + aside - (columns - 1) / 2 };
+    });
+  }
+
+  // Which key an arrow goes to. Left and Right take them in turn. Up and Down go to the key
+  // nearest below or above. All of them go round at the end.
+  function arrowFrom(spots, from, arrow) {
+    const along = { ArrowRight: 1, ArrowLeft: -1 }[arrow];
+    if (along) return (from + along + spots.length) % spots.length;
+    const rows = spots.at(-1).row + 1, row = (spots[from].row + (arrow === "ArrowDown" ? 1 : -1) + rows) % rows;
+    if (row === spots[from].row) return from;
+    const away = (at) => spots[at].row === row ? Math.abs(spots[at].across - spots[from].across) : Infinity;
+    return spots.reduce((best, _, at) => away(at) < away(best) ? at : best, 0);
   }
 
   // Draws a hold in `place`. Make one and keep it: `load` gives it other droids, so a page
@@ -94,6 +118,7 @@ const DroidHold = (() => {
     bay.style.transform = `translateY(-${PITCH}%)`;
 
     let known = new Map();  // value -> its choice, with Splice last
+    let layout = PAIRS, baySpots = [];  // how the bay's keys are laid out, and where each one is
     let problems = {};      // value -> what stops that one from being used, and what to do
     let picked = null;      // the AI that does the work
     let shown = null;       // whose medallion is out: the same, unless it is Splice's
@@ -185,8 +210,9 @@ const DroidHold = (() => {
     }
 
     function showLatch() {
-      const words = locked ? "Locked" : open ? "Back" : "";  // its picture says "Droid Bay"
-      latch.setAttribute("aria-label", words || "Open the Droid Bay");
+      // Its picture says "Droid Bay", so only these two states need words on it.
+      const [words, name] = locked ? ["Locked", "Locked: Droid Bay"] : open ? ["Back", "Back from the Droid Bay"] : ["", "Open the Droid Bay"];
+      latch.setAttribute("aria-label", name);
       latch.firstElementChild.textContent = words;
       latch.classList.toggle("worded", words !== "");
     }
@@ -375,13 +401,11 @@ const DroidHold = (() => {
         return;
       }
       const group = event.target.closest(".quick, .rack");
-      const across = group === rack ? columns() : 1;
-      const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: across, ArrowUp: -across }[event.key];
-      if (!group || !step) return;
+      if (!group || !/^Arrow(Left|Right|Up|Down)$/.test(event.key)) return;
       event.preventDefault();
       if (busy || locked) return;
-      const all = [...group.children], from = all.indexOf(event.target);
-      const next = all[(from + step + all.length * across) % all.length];
+      const all = [...group.children], spots = group === rack ? baySpots : spotsOf(all.length, 1);
+      const next = all[arrowFrom(spots, all.indexOf(event.target), event.key)];
       if (group === quick && next.dataset.value !== shown) flip(next.dataset.value);
       for (const button of all) button.tabIndex = button === next ? 0 : -1;
       next.focus();
@@ -402,8 +426,6 @@ const DroidHold = (() => {
       ring.style.height = `${at.height / all.height * 100}%`;
     });
     well.addEventListener("focusout", () => { ring.hidden = true; });
-
-    const columns = () => known.size > 4 ? 3 : 2;
 
     // -- light, where there is no 3D --------------------------------------- //
 
@@ -536,7 +558,7 @@ const DroidHold = (() => {
     }
 
     machine = DroidMachine.on(well, DROIDS, () => ({
-      shown, faces, optic, carrier, coin, yoke, bolt: bolts[0],
+      shown, faces, optic, carrier, coin, yoke, bolt: bolts[0], pitch: PITCH, spots: baySpots, apart: layout.apart,
       near: home.hidden ? null : [...quick.children], all: bay.hidden ? null : [...rack.children],
     }), () => {
       well.classList.toggle("machined", Boolean(machine?.ready));
@@ -556,10 +578,17 @@ const DroidHold = (() => {
         cutShort();
         open = false;
         known = new Map([...choices, SPLICE].map((choice) => [choice.value, choice]));
+        problems = {};  // they were another runbook's
         near = pair(near);
         hologram.load(told());
-        rack.replaceChildren(...[...known.keys()].map(key));
-        rack.classList.toggle("five", known.size > 4);
+        const keys = [...known.keys()].map(key);
+        layout = layoutFor(keys.length);
+        baySpots = spotsOf(keys.length, layout.columns);
+        rack.style.setProperty("--columns", layout.columns);
+        rack.style.setProperty("--cell", `${layout.cell}%`);
+        rack.style.setProperty("--cap", `${layout.cap}%`);
+        keys.forEach((button, at) => button.style.setProperty("--aside", baySpots[at].aside));
+        rack.replaceChildren(...keys);
         quick.replaceChildren();
         said.textContent = "";
         lock(false);

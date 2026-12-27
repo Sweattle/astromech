@@ -12,14 +12,16 @@ from pathlib import Path
 from typing import Any
 
 from astromech.operations import PreIssuanceFailure
+from astromech.processtree import StopSignals
 from astromech.runner import StageContext, StageOutput
 
 from . import setupcheck
-from .agent import CLAUDE_CODE, AgentStopped, BadAnswer, Role, ask
+from .agent import CLAUDE_CODE, AgentStopped, BadAnswer, Role, wait_for
 from .answers import list_in, tidy
 from .contract import _stop_if, as_markdown, write_whole
 from .roles import RETRIES, crew
 from .runlog import Level, RunLog, Speaker
+from .vendors import ask
 
 _LENSES = {
     "implementation": Speaker.IMPLEMENTATION_LENS,
@@ -118,12 +120,13 @@ class LensTemper:
         common["template_revision"] = _revision(template)
         prompts = {lens: _prompt(template, folder, lens, common) for lens in _LENSES}
 
-        with ThreadPoolExecutor(max_workers=len(_LENSES)) as pool:
+        with StopSignals() as signals, ThreadPoolExecutor(max_workers=len(_LENSES)) as pool:
             reviews = {
                 lens: pool.submit(self._review, replace(reviewer, speaker=speaker, progress=False),
                                   prompts[lens], work, log)
                 for lens, speaker in _LENSES.items()
             }
+            wait_for(reviews.values(), signals)
         problems = setupcheck.git_problems(work, branch)
         answers = {}
         for lens, finished in reviews.items():

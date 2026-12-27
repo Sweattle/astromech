@@ -20,13 +20,14 @@ from typing import Any
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, AgentStopped, BadAnswer, Role, ask
+from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, AgentStopped, BadAnswer, Role
 from .answers import list_in, tidy
 from .roles import RETRIES, crew, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
     git_ignores, git_problems, head_commit, open_log, path_parameter, read_job, text_parameter,
 )
+from .vendors import ask
 
 _TEXTS = {"type": "array", "items": {"type": "string"}}
 ANSWER_FORMAT: dict[str, Any] = {

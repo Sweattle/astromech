@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -20,6 +19,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from ..processtree import ProcessTree, ask_program
 
 _KEEP_SECONDS = 60  # an answer is used again for this long
 _WAIT_SECONDS = 30
@@ -93,23 +94,25 @@ def _codex_says(
 ) -> dict[str, Any]:
     """Ask Codex's own server, which is started for this one question. Empty if it ends
     without an answer."""
-    with subprocess.Popen(
-            [*codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=_environment("OPENAI", "CODEX"), cwd=tempfile.gettempdir(),
-            text=True, encoding="utf-8", errors="replace", **_no_window()) as process:
-        assert process.stdin is not None and process.stdout is not None
-        too_long = threading.Timer(_WAIT_SECONDS, process.kill)
-        too_long.start()
+    # All of it is ended: `codex` can be a .cmd file, and the server is what that starts.
+    tree = ProcessTree([*codex, "app-server"], cwd=Path(tempfile.gettempdir()),
+                       env=_environment("OPENAI", "CODEX"), stdin=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, hidden=True)
+    with tree.process as process:
+        too_long = threading.Timer(_WAIT_SECONDS, tree.kill)
         try:
+            too_long.start()
+            assert process.stdin is not None and process.stdout is not None
+
             def send(message: dict[str, Any]) -> None:
                 assert process.stdin is not None
-                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.write(json.dumps(message).encode() + b"\n")
                 process.stdin.flush()
 
             send({"id": 1, "method": "initialize",
                   "params": {"clientInfo": {"name": "astromech", "version": "1"}}})
             for line in process.stdout:
-                said = json.loads(line)
+                said = json.loads(line.decode("utf-8", "replace"))
                 if said.get("id") == 1:
                     send({"method": "initialized"})
                     send({"id": 2, "method": method, **({"params": params} if params else {})})
@@ -118,8 +121,14 @@ def _codex_says(
                     return result
         finally:
             too_long.cancel()
-            process.kill()
+            tree.kill()
     return {}
+
+
+def _says(command: Sequence[str], environment: Mapping[str, str]) -> Any:
+    """The JSON that a tool answers one question with."""
+    return json.loads(ask_program(command, env=environment, seconds=_WAIT_SECONDS,
+                                  cwd=Path(tempfile.gettempdir())).stdout)
 
 
 def from_codex(said: Mapping[str, Any]) -> list[Limit]:
@@ -149,13 +158,10 @@ def _read_claude() -> list[Limit]:
 
 def ask_claude(claude: Sequence[str]) -> list[Limit]:
     """`/usage` is answered by Claude Code itself: no model is asked."""
-    done = subprocess.run(
-        [*claude, "-p", "/usage", "--output-format", "json", "--tools", "",
-         "--strict-mcp-config", "--no-session-persistence"],
-        env=_environment("CLAUDE", "ANTHROPIC"), cwd=tempfile.gettempdir(),
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
-    return from_claude(json.loads(done.stdout)["result"], datetime.now())
+    said = _says([*claude, "-p", "/usage", "--output-format", "json", "--tools", "",
+                  "--strict-mcp-config", "--no-session-persistence"],
+                 _environment("CLAUDE", "ANTHROPIC"))
+    return from_claude(said["result"], datetime.now())
 
 
 def from_claude(said: str, now: datetime) -> list[Limit]:
@@ -203,12 +209,8 @@ def _read_grok() -> list[Limit]:
 
 
 def ask_grok(grok: Sequence[str]) -> list[Limit]:
-    done = subprocess.run(
-        [*grok, "usage", "--json"],
-        env=_environment("GROK", "XAI") | {"GROK_DISABLE_AUTOUPDATER": "1"},
-        cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
-    return from_grok(json.loads(done.stdout))
+    return from_grok(_says([*grok, "usage", "--json"],
+                           _environment("GROK", "XAI") | {"GROK_DISABLE_AUTOUPDATER": "1"}))
 
 
 def from_grok(said: Mapping[str, Any]) -> list[Limit]:
@@ -235,11 +237,9 @@ def _read_gemini() -> list[Limit]:
 
 
 def ask_gemini(agy: Sequence[str]) -> list[Limit]:
-    done = subprocess.run(
-        [*agy, "usage", "--json"], env=_environment("AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE"),
-        cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
-    return from_gemini(json.loads(done.stdout)["command"]["data"])
+    said = _says([*agy, "usage", "--json"],
+                 _environment("AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE"))
+    return from_gemini(said["command"]["data"])
 
 
 def from_gemini(said: Mapping[str, Any]) -> list[Limit]:
@@ -260,12 +260,6 @@ def _environment(*without: str) -> dict[str, str]:
     """Without settings that change who is signed in, as the desktop apps set."""
     return {name: value for name, value in os.environ.items()
             if name in ("CODEX_HOME", "GROK_HOME") or not name.startswith(without)}
-
-
-def _no_window() -> dict[str, Any]:
-    if sys.platform == "win32":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
-    return {}
 
 
 # The AIs the panel has a droid for, by the value a runbook's `models` parameter has.

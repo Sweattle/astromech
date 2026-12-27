@@ -231,6 +231,13 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 
 # Start
 
+def test_asking_what_stops_the_ai_does_not_count_as_looking(bench: Bench) -> None:
+    assert bench.build.ai_problems(()) == []
+    assert bench.path not in stages._ready
+    bench.run(Start())
+    assert bench.path in stages._ready
+
+
 def test_start_begins_work_when_everything_is_ready(bench: Bench) -> None:
     Start().act(bench.context)
     assert bench.git.begun_at == "commit-1"
