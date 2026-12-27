@@ -523,12 +523,12 @@ def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) 
     driver = _with_status(tmp_path, outcome="succeeded")
     assert driver.droids() is None
     driver._fields = (Field("models", value="Codex", choices=(
-        Choice("ClaudeCode", "AN-C2"), Choice("Codex", "C0-DX"), Choice("Grok", "GR-0K"),
+        Choice("ClaudeCode", "CC-2"), Choice("Codex", "C0-DX"), Choice("Grok", "GR-0K"),
         Choice("Gemini", "GM-N1"))),)
     droids = driver.droids()
     assert droids is not None and droids["value"] == "Codex"
     assert [choice["name"] for choice in droids["choices"]] == [
-        "AN-C2", "C0-DX", "GR-0K", "GM-N1"]
+        "CC-2", "C0-DX", "GR-0K", "GM-N1"]
     driver._fields = (Field("models", choices=(Choice("Codex"), Choice(SPLICE))),)
     assert driver.droids() is not None
     driver._fields = (Field("models", choices=(Choice("Codex"), Choice("Else"))),)

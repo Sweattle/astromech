@@ -264,7 +264,7 @@ The panel has a button for each, and starts with what the last run had:
 from astromech.models import Choice, Parameter
 
 Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
-    Choice("ClaudeCode", "AN-C2", "Claude Code"),
+    Choice("ClaudeCode", "CC-2", "Claude Code"),
     Choice("Codex", "C0-DX", "Codex"),
     Choice("Grok", "GR-0K", "Grok"),
     Choice("Gemini", "GM-N1", "Gemini"),
@@ -705,7 +705,7 @@ round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
-**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
+**Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
 Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
 which can have a different AI for each role. Pick before you choose **Run**. The two keys swap
 between the droids you used last, and the **Droid Bay** latch brings out the rest. With the

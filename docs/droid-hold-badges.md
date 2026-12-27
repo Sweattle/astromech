@@ -4,7 +4,7 @@ Color references for UI badges.
 
 | Droid | Color direction |
 |---|---|
-| **AN-C2 · Claude Code** | Terracotta `#D97757`, cream `#E5D8BF`, and aged copper `#996344`. |
+| **CC-2 · Claude Code** | Terracotta `#D97757`, cream `#E5D8BF`, and aged copper `#996344`. |
 | **C0-DX · Codex** | Founder-selected cyan (approx. `#00E5F0`) over gunmetal `#30363F`. |
 | **GR-0K · Cursor / Grok** | Graphite `#292D33`, white `#F5F5F2`, amber lens `#E59A2F`, and bronze wear `#9A6B43`. |
 | **QN-LM · Qwen / local models** | Blue-violet `#615CED`, lavender `#A4A2F4`, and muted steel `#69717C`. |

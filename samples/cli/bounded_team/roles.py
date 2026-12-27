@@ -154,7 +154,7 @@ def _place(name: str) -> str:
 # Plan asks for one of them, and writes it in the contract for the other runbooks.
 MODELS = Parameter(
     "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
-        _choice(CLAUDE_CODE, "AN-C2", "Claude Code", "Anthropic", not_ready, claude_models),
+        _choice(CLAUDE_CODE, "CC-2", "Claude Code", "Anthropic", not_ready, claude_models),
         _choice(CODEX, "C0-DX", "Codex", "OpenAI", codex.not_ready, codex.models),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
