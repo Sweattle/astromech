@@ -275,7 +275,10 @@ function build() {
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
   $("droids").hidden = !about.droids;
-  const crewField = models && about.fields.find((field) => field.name === "crew");
+  // If no droid has roles, a parameter called crew is about something else.
+  const haveCrews = Boolean(about.droids?.choices.some((choice) => choice.crew?.length));
+  const crewField = models && haveCrews && about.fields.find((field) => field.name === "crew");
+  crewWithoutBox = haveCrews ? about.droids.crew ?? "" : "";
   droid = null;
   crewLoaded = false;
   limitsFor = null;
@@ -290,9 +293,9 @@ function build() {
     });
     crewLoaded = true;
     if (crewField) boxes.set("crew", crew);
-    const { choices, kept, crew: ran } = about.droids;
+    const { choices, kept } = about.droids;
     if (crewField) crew.load(choices, droid, crewField.value || null, crewField.by_variable, kept);
-    else crew.load(choices, droid, ran ?? "");  // the run's, or what the set gives without a box
+    else crew.load(choices, droid, crewWithoutBox);
   }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
@@ -498,6 +501,7 @@ const LIMITS_EVERY_MS = 300000;
 let hold = null;       // the hold's own part, once a runbook has needed it
 let crew = null;       // the model picker, once a runbook has needed it
 let crewLoaded = false;  // it has this runbook's droids
+let crewWithoutBox = "";  // the crew where it has no box: the run's, or the one that the set hides
 let droid = null;      // the picked one
 let problems = {};     // AI -> what stops it from being used here
 let limitsFor = null;  // whose limits are showing
@@ -524,7 +528,7 @@ function showDroid(choice) {
   described = choice?.description ?? "";
   if (crewLoaded) {
     crew.show(droid);
-    if (!boxes.has("crew")) crew.value = about.droids.crew ?? "";  // the run gets it whoever is picked
+    if (!boxes.has("crew")) crew.value = crewWithoutBox;  // the run gets it whoever is picked
   }
   showDroidWords();
   startChecks();
@@ -547,7 +551,8 @@ let keeping = Promise.resolve();
 function keepCrew(value, text) {
   keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text })).then(
     () => { if ($("trouble").dataset.from === "keeping") trouble(null); },
-    () => {
+    (error) => {
+      if (error.refused) return;  // the page says how to connect again, which comes first
       trouble("Your picks work for now, but they couldn't be saved for next time.");
       $("trouble").dataset.from = "keeping";
     });

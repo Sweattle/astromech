@@ -707,9 +707,10 @@ Round 1 Build stops and asks you, and after Round 2 it gives up.
 
 **Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
 Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
-which can have a different AI for each role. Pick before you choose **Run**. The two keys swap between the droids you used last, and the **Droid Bay**
-latch brings out the rest. With the keyboard, use Tab and the arrow keys, Space or Enter to
-pick, and Escape to put the bay away. During a run the latch says **Locked**.
+which can have a different AI for each role. Pick before you choose **Run**. The two keys swap
+between the droids you used last, and the **Droid Bay** latch brings out the rest. With the
+keyboard, use Tab and the arrow keys, Space or Enter to pick, and Escape to put the bay away.
+During a run the latch says **Locked**.
 
 Point at a key or the medallion, or reach it with the keyboard, and a hologram shows which
 model that droid uses for each role, with any you have changed. Escape turns it off.
@@ -719,8 +720,9 @@ Press a role, then its model. You see the newest of each model, and **Older vers
 the rest. The words under the hold count what you changed, **Back to usual** undoes it, and
 each droid keeps its own choices. They are saved as you make them, in `droid-crews.json`
 beside the SQLite file, so they are there the next time you open the panel. A crew that a
-runbook set gives comes first. During a run it can't be pressed. The lists come from the AIs' own tools, which uses no tokens. Claude Code can't
-list its models, so those come with Astromech.
+runbook set gives comes first. During a run it can't be pressed. The lists come from the AIs'
+own tools, which uses no tokens. Claude Code can't list its models, so those come with
+Astromech.
 
 If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
 say so and what to do, and **Run** stays off while that droid is picked. Sign in, come back to

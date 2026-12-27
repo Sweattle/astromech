@@ -19,7 +19,7 @@ from astromech.panel.sets import list_sets, load_set
 
 RUNBOOK = '''
 from pathlib import Path
-from astromech.models import Choice, Parameter, Stage
+from astromech.models import Choice, CrewRole, Parameter, Stage
 from astromech.runner import Runbook, StageOutput
 
 class Step:
@@ -47,7 +47,9 @@ askagain = Runbook("askagain", [
     (Stage("merge", gated=True), Step("merged"))], parameters=PARAMETERS)
 change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
 plan = Runbook("plan", [(Stage("look"), Step("looked"))], parameters=[
-    Parameter("models", "Which AI.", choices=(Choice("ClaudeCode"), Choice("Codex"))),
+    Parameter("models", "Which AI.", choices=(
+        Choice("ClaudeCode"),
+        Choice("Codex", crew=(CrewRole("coder", "Coder", "Codes", "sol", "high"),)))),
     Parameter("crew", "Its models.")])
 '''
 
@@ -617,13 +619,16 @@ def test_picks_are_kept_beside_the_sqlite_file(
         "Codex": "coder=sol:low"}
 
 
-@pytest.mark.parametrize("given,crew", [("", "coder=sol:low"), ("coder=sol:max", "coder=sol:max")])
+@pytest.mark.parametrize("models,given,crew", [
+    ("Codex", "", "coder=sol:low"), ("Codex", "coder=sol:max", "coder=sol:max"),
+    ("ClaudeCode", "", "")])  # it has no roles here
 def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
-    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch, given: str, crew: str,
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch, models: str, given: str,
+    crew: str,
 ) -> None:
     check, _ = SET["runbooks"]
     plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo",
-            "parameters": {"models": "Codex", **({"crew": given} if given else {})}}
+            "parameters": {"models": models, **({"crew": given} if given else {})}}
     board = open_panel(f"--set={_write(folder, runbooks=[check, plan])}")
     board.use(_page(board), "Test")
     board.keep_crew("Codex", "coder=sol:low")
@@ -632,7 +637,7 @@ def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
     monkeypatch.setattr(board, "start", lambda page, values, resource: started.append(values))
     board._move_on(_page(board), [{"state": "succeeded", "run_id": "1", "your_turn": False},
                                   {"state": "ready", "run_id": None}])
-    assert started == [{"models": "Codex", "crew": crew}]
+    assert started == [{"models": models, "crew": crew}]
 
 
 def test_the_page_knows_the_crew_that_a_set_hides(

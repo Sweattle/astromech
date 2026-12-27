@@ -449,6 +449,27 @@ test("the picker closes when a run starts, and doesn't open over one", async () 
   assert.equal(slow.page.$("models").open, false);
 });
 
+test("the picker doesn't open for a droid that is no longer picked", async () => {
+  const { waiting, answer } = later();
+  const { page, open, latch, keyOf } = await crewed({ models: answer });
+  await open();
+  latch.click();
+  keyOf("ClaudeCode").click();
+  for (const one of waiting) one.give({ models: [model("new")] });
+  await page.settle();
+  assert.equal(page.$("models").open, false);
+});
+
+test("a parameter called crew is an ordinary box if no droid has roles", async () => {
+  const about = runbook();
+  about.droids.crew = "night shift";  // as the last run had
+  about.fields.push({ name: "crew", value: "day shift", description: "Who is on" });
+  const { page, says, submit } = await opened({ about });
+  assert.equal(page.$("fields").querySelectorAll("input").length, 1);
+  assert.doesNotMatch(says.textContent, /can't be read/);
+  assert.equal((await submit()).at(-1).crew, "day shift");
+});
+
 test("the picker closes when the page it is about goes", async () => {
   const { page, open, press } = await crewed();
   await open();
@@ -673,6 +694,18 @@ test("it says so when picks can't be saved", async () => {
   await press("ais", 0);
   assert.equal(says(), "");
   assert.equal((await sent()).crew, "planner=ClaudeCode/opus:high");
+});
+
+test("a save that is refused leaves the words about connecting again", async () => {
+  const refused = () => ({ status: 403, body: { message: "No" } });
+  const { page, open, press } = await spliced({ "keep-crew": refused });
+  await open();
+  page.answers.now = refused;
+  await page.second();
+  const before = page.$("trouble").textContent;
+  assert.match(before, /isn't connected/);
+  await press("ais", 0);
+  assert.equal(page.$("trouble").textContent, before);
 });
 
 test("limits that come after the droids have gone are ignored", async () => {

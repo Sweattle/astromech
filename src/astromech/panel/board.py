@@ -548,7 +548,10 @@ class Board:
                 if all(value.strip() for value in needed):
                     values = {box["name"]: box["value"] for box in about["fields"]}
                     if about["droids"] and values.get("crew") == "":  # as the page fills it
-                        values["crew"] = about["droids"]["kept"].get(values.get("models"), "")
+                        with_crew = {choice["value"] for choice in about["droids"]["choices"]
+                                     if choice["crew"]}
+                        if values.get("models") in with_crew:
+                            values["crew"] = about["droids"]["kept"].get(values["models"], "")
                     self.start(self._page, values, about["resource"])
             except Refused:
                 pass  # Run is there to press, and says what is wrong
