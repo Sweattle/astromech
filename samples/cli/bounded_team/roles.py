@@ -206,6 +206,9 @@ def crew(models: str, changes: str = "") -> Crew:
                 raise PreIssuanceFailure(
                     f"crew: {name}: there is no AI called {ai!r}: pick "
                     f"{', '.join(one for one in CREWS if one != SPLICE)}")
+        elif wanted.partition("/")[0] in CREWS:
+            raise PreIssuanceFailure(
+                f"crew: {name}: only {SPLICE} takes an AI in front of a model")
         changed[place] = _with_model(getattr(CREWS[ai], place), name, wanted)
     return replace(CREWS[models], **changed)
 

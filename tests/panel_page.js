@@ -466,12 +466,22 @@ test("a list that comes while the picker is open is shown everywhere in it", asy
   const { page, open, press } = await spliced({ models: (query) => String(query).includes("ClaudeCode") ? lists.answer() : { models: [] } });
   await open();
   await press("ais", 0);
-  const key = page.$("ais").children[0], tile = page.$("crew").children[0];
+  const key = page.$("ais").children[0], tile = page.$("crew").children[0], row = page.$("model-list").children[0];
+  row.focus();
   for (const one of lists.waiting) one.give({ models: [model("opus", "newest"), model("newest")] });
   await page.settle();
-  assert.equal(page.$("ais").children[0], key);  // it still has the keyboard
+  assert.equal(page.$("ais").children[0], key);
   assert.match(tile.textContent, /OPUS.*older/);
   assert.match(page.$("crew-words").textContent, /OPUS is an older version/);
+
+  const focused = () => page.document.activeElement;
+  assert.notEqual(focused(), row);  // the row is a new one, and the keyboard is on it
+  assert.ok(page.$("model-list").contains(focused()) && focused().tabIndex === 0);
+  for (const name of ["use-newer", "usual"]) {  // these go, or can't be pressed again
+    page.$(name).focus();
+    page.$(name).click();
+    assert.equal(focused(), page.$("crew").children[0], name);
+  }
 });
 
 test("the usual models are there when the AI doesn't say", async () => {
@@ -483,8 +493,9 @@ test("the usual models are there when the AI doesn't say", async () => {
 
 // -- Splice: an AI for each role ------------------------------------------------ //
 
-// Splice starts from Codex's crew, and Claude Code has models of its own.
-async function spliced({ value = "", locked = false, kept, picked = "Splice", ...more } = {}) {
+// Splice starts from Codex's crew, and Claude Code has models of its own. `value` is the crew:
+// what its box holds, or what an earlier runbook's run has (`locked`), or what the set hides.
+async function spliced({ value = "", locked = false, hidden = false, kept, picked = "Splice", ...more } = {}) {
   const about = runbook(["ClaudeCode", "Codex", "Splice"]);
   const usual = { ClaudeCode: ["opus", "sonnet"], Codex: ["sol", "luna"], Splice: ["sol", "luna"] };
   for (const choice of about.droids.choices) {
@@ -493,8 +504,8 @@ async function spliced({ value = "", locked = false, kept, picked = "Splice", ..
       { value: role, name: role, description: "", model: usual[choice.value][at], effort: "high", reviews: "", ai: choice.value === "Splice" ? "Codex" : "" }));
   }
   Object.assign(about.droids, { value: picked, kept });
-  about.fields = locked ? [] : [{ name: "models", value: picked }, { name: "crew", value }];
-  if (locked) about.droids.crew = value;
+  about.fields = locked ? [] : [{ name: "models", value: picked }, ...(hidden ? [] : [{ name: "crew", value }])];
+  if (locked || hidden) about.droids.crew = value;
   const page = openPage({ answers: { ...answers({ about }), models: () => ({ models: [] }), "keep-crew": () => null, ...more } });
   await page.settle();
   return {
@@ -548,11 +559,24 @@ test("Splice is only held back by the AIs it uses", async () => {
   assert.equal(start.disabled, false);
 
   await press("ais", 0);
+  page.answers.checks = checked({ ClaudeCode: "Claude is signed out", Codex: SIGNED_OUT });
+  page.hear({ type: "focus" });
+  await page.settle();
+  assert.equal(start.title, `Claude is signed out. ${SIGNED_OUT}`);
   page.answers.checks = checked();
   page.hear({ type: "focus" });  // you signed in, and came back to the open picker
   await page.settle();
   assert.equal(start.disabled, false);
   assert.doesNotMatch(words.textContent, /signed out/);
+});
+
+test("a crew that the set hides goes to whichever droid is picked", async () => {
+  const { page, start } = await spliced({ value: "coder=ClaudeCode/opus:low", hidden: true, picked: "Codex", checks: checked({ ClaudeCode: "Claude is signed out" }) });
+  page.$("droid-bay").querySelector(".latch").click();
+  page.$("droid-bay").querySelector(".rack").children.find((key) => key.dataset.value === "Splice").click();
+  await page.settle();
+  assert.match(wordsOf(page, "Splice"), /coder: opus, low effort/);
+  assert.equal(start.disabled, true);
 });
 
 test("Splice shows the limit that matters most of the AIs it uses", async () => {

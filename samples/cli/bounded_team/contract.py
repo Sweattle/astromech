@@ -264,7 +264,8 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
     in_dollars, in_tokens = "dollars" in limits, "tokens" in limits
     # In a mixed team only some say what they cost.
     mixed = in_dollars and in_tokens
-    price = "at list price" + (" for Claude Code's part" if mixed else "")
+    claudes = " for Claude Code's part" if mixed else ""
+    price = f"at list price{claudes}"
     tokens = "tokens" + (" for the others'" if mixed else "")
     stops = [*([f"spent ${limits['dollars']:g} {price}"] if in_dollars else []),
              *([f"used {limits['tokens']:,} {tokens}"] if in_tokens else [])]
@@ -294,7 +295,7 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               f"{limits['most_minutes'] / 60:.1f} hours"
               + (f" and ${limits['most_dollars']:g} {price}" if in_dollars else ""),
               "- If you then say yes to Round 2: the same again"
-              + (f", up to ${limits['more_dollars']:g} more"
+              + (f", up to ${limits['more_dollars']:g} more{claudes}"
                  if limits.get("more_dollars") else "")
               + ". There is no Round 3",
               "", "## Pull request", "",

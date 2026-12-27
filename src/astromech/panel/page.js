@@ -522,7 +522,10 @@ function addDroids(droids) {
 function showDroid(choice) {
   droid = choice?.value ?? null;
   described = choice?.description ?? "";
-  if (crewLoaded) crew.show(droid);
+  if (crewLoaded) {
+    crew.show(droid);
+    if (!boxes.has("crew")) crew.value = about.droids.crew ?? "";  // the run gets it whoever is picked
+  }
   showDroidWords();
   startChecks();
   if (now) showButtons();

@@ -162,7 +162,8 @@ const DroidHologram = (() => {
     let choices = new Map();   // value -> what to say of it
     const pictures = new Map();  // value -> its picture as light, once that is made
     const asked = new Map();     // value -> the choice its picture is of, or will be
-    let pointed = null, focused = null;  // whose key the pointer and the keyboard are on
+    let over = null;           // the key the pointer is on. The medallion's stands for whoever is picked
+    let focused = null;        // whose key the keyboard is on
     let dismissed = false, moving = false;
     let showing = null;        // whose picture is up, or was last
     let open = 0, since = 0, last = 0, frame = 0;
@@ -178,7 +179,7 @@ const DroidHologram = (() => {
 
     function wanted() {
       if (dismissed || moving || document.hidden || !plate.clientWidth) return null;
-      return pointed ?? focused;
+      return over?.dataset.value ?? focused;
     }
 
     function prepare(value) {
@@ -211,18 +212,17 @@ const DroidHologram = (() => {
 
     // A dialog that closes may leave the pointer on a key it hasn't moved to. That isn't
     // pointing at it, until the pointer has gone and come back.
-    let over = null, uncovered = false;
+    let uncovered = false;
     addEventListener("pointermove", () => { uncovered = false; }, { passive: true });
     keys.addEventListener("pointerover", (event) => {
       if (event.pointerType === "touch") return;  // a finger doesn't point, and would leave it on
       const next = event.target.closest?.(".switch, .press") ?? null;
       if (next === over) return;
       over = next;
-      pointed = next?.dataset.value ?? null;
       if (next !== null && !aim && !uncovered) dismissed = false;
       wake();
     });
-    keys.addEventListener("pointerleave", () => { over = pointed = null; wake(); });
+    keys.addEventListener("pointerleave", () => { over = null; wake(); });
     keys.addEventListener("focusin", ({ target }) => {
       // A dialog that closes gives the focus back, which isn't asking for this.
       focused = !aim && target.matches(".switch:focus-visible, .press:focus-visible") ? target.dataset.value : null;
@@ -432,7 +432,7 @@ const DroidHologram = (() => {
       // What it can show. It goes out, as the keys are new.
       load(all) {
         clear();
-        pointed = focused = null;
+        over = focused = null;
         know(all);
         for (const [value, choice] of asked) {
           if (choices.get(value) === choice) continue;

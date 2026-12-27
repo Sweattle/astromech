@@ -35,7 +35,8 @@ def test_each_role_gets_its_own_ai() -> None:
 @pytest.mark.parametrize("models,change", [
     (SPLICE, "coder=Splice/gpt-6.2-sol"), (SPLICE, "coder=Other/gpt-6.2-sol"),
     (SPLICE, "coder=Codx/claude-opus-5-6"), (SPLICE, "coder=Splice/claude-opus-5-6"),
-    (SPLICE, "coder=Codex/"), (CLAUDE_CODE, "coder=Codex/gpt-6.2-sol")])
+    (SPLICE, "coder=Codex/"), (CLAUDE_CODE, "coder=Codex/gpt-6.2-sol"),
+    (CLAUDE_CODE, "coder=ClaudeCode/claude-opus-5-6")])
 def test_an_ai_that_makes_no_sense_is_refused(models: str, change: str) -> None:
     with pytest.raises(PreIssuanceFailure, match="crew: coder: "):
         crew(models, change)
@@ -75,6 +76,7 @@ def test_the_owner_reads_who_is_which_ai() -> None:
     assert "- Claude Code is the Code Reviewer and the Release Manager\n" in said
     assert ("once it has spent $15 at list price for Claude Code's part or used 1,500,000 "
             "tokens for the others'") in said
+    assert "the same again, up to $15 more for Claude Code's part. There is no Round 3" in said
     assert "- Coder: gpt-6.2-sol, high effort, up to 30 minutes a call." in said
     assert "- Code Reviewer: claude-opus-5-6, high effort, up to 15 minutes and $3 a call." in said
 

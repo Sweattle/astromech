@@ -645,9 +645,11 @@ def test_the_page_knows_the_crew_that_a_set_hides(
     about = board.about()
     assert [field["name"] for field in about["fields"]] == ["models"]
     assert (about["droids"]["value"], about["droids"]["crew"]) == ("Codex", "coder=sol:low")
-    # The run's own counts, though a variable has changed since.
-    monkeypatch.setattr(board.driver, "now", lambda: {"run_id": "7"})
-    assert board.about()["droids"]["crew"] == ""
+    # A run's own counts, once it has its records.
+    for parameters, crew in ((None, "coder=sol:low"), ({}, "")):
+        run: dict[str, Any] = {"run_id": "7", "parameters": parameters}
+        monkeypatch.setattr(board.driver, "now", lambda run=run: run)
+        assert board.about()["droids"]["crew"] == crew
 
 
 def test_what_the_command_refuses(

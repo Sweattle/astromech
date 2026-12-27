@@ -353,7 +353,7 @@ const ModelPicker = (() => {
       // What stops each droid. A mix is stopped by what stops any AI in it.
       withMixes(known) {
         const mixed = choices.filter(mixes).map((mix) => (
-          [mix.value, inUse(mix).map((value) => known[value]).filter(Boolean).join(" ")]));
+          [mix.value, inUse(mix).map((value) => known[value]).filter(Boolean).join(". ")]));
         return { ...known, ...Object.fromEntries(mixed.filter(([, problem]) => problem)) };
       },
       // What the picked one's crew has that isn't usual, in words, or nothing.

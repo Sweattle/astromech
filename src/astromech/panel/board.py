@@ -415,8 +415,8 @@ class Board:
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
-            if shown["droids"] and "crew" in book.hide and self.driver.now()["run_id"] is None:
-                # It has no box to say so. Once there is a run, its own counts.
+            if shown["droids"] and "crew" in book.hide and self.driver.now()["parameters"] is None:
+                # It has no box to say so. Once a run has its records, its own counts.
                 shown["droids"]["crew"] = self._value(book.parameters["crew"]).text or ""
             shown["fields"] = [field for field in shown["fields"]
                                if field["name"] not in {*book.hide, book.tick.get("parameter")}]
