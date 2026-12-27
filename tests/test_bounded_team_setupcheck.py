@@ -15,6 +15,8 @@ from samples.cli.bounded_team.candidate import begin_work
 from samples.cli.bounded_team.setupcheck import CheckSetup, repo_problems
 from tests.bounded_team import commit, git, make_work_copy
 
+pytestmark = pytest.mark.io
+
 
 def _claude_that_prints(text: str) -> tuple[str, ...]:
     """A command that prints `text`, whatever it is asked."""

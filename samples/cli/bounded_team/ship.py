@@ -86,12 +86,11 @@ class Release(Job):
 
     def begin(self) -> None:
         """At the start of a stage: the accepted code, whoever used the copy since."""
-        self.get_back(self.record.tree)
-        self.same_code()
+        self.same_code(self.get_back(self.record.tree))
 
-    def same_code(self) -> None:
+    def same_code(self, now: str | None = None) -> None:
         """Stop unless the code is exactly what Build accepted."""
-        different = self.leftovers(self.record.tree)
+        different = self.leftovers(self.record.tree, now)
         if different or head_commit(self.work) != self.contract["commit"]:
             self.stop("the code in the work copy is not what Build accepted: "
                       + (", ".join(different) or "it is at another commit"))
@@ -235,7 +234,11 @@ class OpenPullRequest(JobStage):
         if (there and there != record.commit) or any(
                 pr.commit not in ("", record.commit) or not pr.open for pr in found):
             release.stop(f"the branch {branch} has already been used for something else")
-        if on_server(work, release.into) != release.contract["commit"]:
+        now = on_server(work, release.into)
+        if not now:
+            release.say(f"Could not check whether {release.into} has moved since this work "
+                        "began", Level.WARNING)
+        elif now != release.contract["commit"]:
             release.say(f"{release.into} has moved since this work began. The review "
                         "has not seen the two together", Level.WARNING)
 
@@ -316,8 +319,8 @@ def _reviews(built: Record) -> str:
 def _pull_request(release: Release) -> str:
     """The title, then the body.
 
-    Whatever an AI wrote goes in a code block. There it is shown exactly as
-    it is: nothing hidden, nobody notified, no issue closed.
+    Whatever an AI wrote goes in a code block. There its long lines are wrapped,
+    but every word is shown: nothing hidden, nobody notified, no issue closed.
     """
     record, contract = release.record, release.contract
     done = {item["id"]: item for item in record.result["items"]}
@@ -349,13 +352,15 @@ def _fit(text: str, longest: int | None) -> str:
     kept: list[str] = []
     fence = ""  # what closes the code block we are in
     for line in body.splitlines():
-        if _length("\n".join([*kept, line, fence, note])) + len(fence) + 9 > longest:
+        closes = fence  # what would close it after this line
+        if fence:
+            closes = "" if line == fence else fence
+        elif line.startswith("```"):
+            closes = line.removesuffix("text")
+        if _length("\n".join([*kept, line, *filter(None, [closes]), note])) > longest:
             break
         kept.append(line)
-        if fence:
-            fence = "" if line == fence else fence
-        elif line.startswith("```"):
-            fence = line.removesuffix("text")
+        fence = closes
     return "\n".join([f"# {title}", "", *kept, *filter(None, [fence]), note])
 
 

@@ -130,7 +130,7 @@ A pipeline acts on the exit code. Both products use the same codes.
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | Failed. The reason is printed and saved |
+| 1 | Failed. The reason is printed and saved. A stage that is `FAILED` must be reopened before you run again |
 | 2 | Waiting for approval |
 | 3 | Needs a look: the outcome is unknown, or the worker stopped part way |
 | 4 | Busy: another run holds the resource. Nothing was done |
@@ -154,11 +154,16 @@ A pipeline acts on the exit code. Both products use the same codes.
 ```
 pip install --require-hashes -r requirements-dev.txt
 pip install --no-deps -e .
-pytest
+pytest                  # or on several cores at once: pytest -n 8 --maxschedchunk=1
+pytest -m "not io" -n 4 # the fast ones, to run between edits
+coverage run -m pytest; coverage combine; coverage report # what CI requires: 90%
 mypy
 pip-audit --disable-pip -r requirements.txt -r requirements-dev.txt
 Invoke-Pester -Path automation/tests
 ```
+
+To type check and run the fast tests before each commit, turn on the hook once
+with `git config core.hooksPath .githooks`.
 
 Dependencies are pinned with hashes in `requirements.txt` (and
 `requirements-dev.txt`), made from `pyproject.toml` with pip-compile; see the

@@ -269,7 +269,7 @@ read or written when the run starts, nothing is done.
 | `RunOutcome` | `exit_code` | Meaning |
 | --- | --- | --- |
 | `SUCCEEDED` | 0 | Every stage completed. |
-| `FAILED` | 1 | A stage failed (post-condition, provider rejection, pre-issuance rejection, policy drift). |
+| `FAILED` | 1 | A stage failed (post-condition, provider rejection, pre-issuance rejection, policy drift). A re-run retries a pre-issuance rejection. A stage whose ledger record is `FAILED` stops every re-run until it is `reopen`ed. |
 | `WAITING_FOR_APPROVAL` | 2 | Stopped at a gated stage; record an `Approval`, then re-run. |
 | `INDETERMINATE` | 3 | A stage's outcome is unknown. `message` says whether a re-run resumes it or an operator must reconcile and `reopen`. |
 | `LEASE_LOST` | 3 | This worker lost its lease part way and stopped. The run record is left to the new holder. |

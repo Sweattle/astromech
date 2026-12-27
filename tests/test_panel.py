@@ -25,6 +25,8 @@ from astromech.panel.driver import Commands
 from astromech.panel.limits import Limits, from_claude, from_codex
 from astromech.panel.times import Times, read_times
 
+pytestmark = pytest.mark.io
+
 # Its stages leave files behind, because every run is a program of its own.
 # While there is a file named "hold", a stage stays at work: a test decides when it
 # ends, so nothing depends on how fast this computer is.
@@ -32,7 +34,7 @@ RUNBOOK = '''
 import time
 from pathlib import Path
 from astromech.models import Choice, Parameter, Reversibility, Stage
-from astromech.operations import PreIssuanceFailure
+from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import Runbook
 
 class Step:
@@ -46,6 +48,7 @@ class Step:
             time.sleep(0.02)
         if Path("crash").exists(): raise RuntimeError("the network went away")
         if Path("fail").exists(): raise PreIssuanceFailure("it said no")
+        if Path("refuse").exists(): raise ProviderTerminalFailure("quota exceeded")
         Path(self.name).write_text(ctx.parameters.get("who", "nobody"), encoding="utf-8")
 
 class Read(Step):
@@ -151,7 +154,7 @@ def test_a_run_goes_on_without_the_panel_that_started_it(open_panel: Open, tmp_p
     assert "look done" in _log(second)
 
 
-def test_a_failed_run_can_carry_on(open_panel: Open, tmp_path: Path) -> None:
+def test_a_run_that_never_started_its_stage_can_carry_on(open_panel: Open, tmp_path: Path) -> None:
     (tmp_path / "fail").touch()
     driver = open_panel()
     driver.start({"who": "me"}, "demo")
@@ -161,6 +164,31 @@ def test_a_failed_run_can_carry_on(open_panel: Open, tmp_path: Path) -> None:
     (tmp_path / "fail").unlink()
     driver.carry_on(failed["run_id"])
     assert _wait(driver, "waiting")["run_id"] == failed["run_id"]
+
+
+def test_a_failed_stage_has_to_be_reopened_before_the_run_carries_on(
+    open_panel: Open, tmp_path: Path,
+) -> None:
+    (tmp_path / "refuse").touch()
+    driver = open_panel()
+    driver.start({"who": "me"}, "demo")
+    failed = _wait(driver, "failed")
+    run_id = failed["run_id"]
+    assert failed["buttons"] == ["new"]
+    assert "quota exceeded" in failed["message"] and "reopen" in failed["message"]
+    assert "astromech reopen" in failed["command"]
+    with pytest.raises(Refused):
+        driver.carry_on(run_id)
+
+    (tmp_path / "refuse").unlink()
+    [module] = tmp_path.glob("panel_demo_*.py")
+    out = io.StringIO()  # what a person does with the command the page shows
+    assert main(["reopen", f"--runbook={module.stem}:runbook", "--store=sqlite",
+                 f"--run-id={run_id}", "--stage=look", "--by=op", "--reason=quota raised"],
+                environ={}, stdout=out) == 0, out.getvalue()
+    assert driver.now()["buttons"] == ["carry-on", "new"]
+    driver.carry_on(run_id)
+    assert _wait(driver, "waiting")["stage"] == "change"
 
 
 def test_the_runbooks_own_log_says_who_is_talking(open_panel: Open, tmp_path: Path) -> None:
@@ -303,6 +331,26 @@ def test_nobody_can_carry_on_from_the_page_when_the_outcome_is_unknown(tmp_path:
         driver.carry_on("7")
 
 
+def _change(state: str) -> dict[str, Any]:
+    return {"id": "change", "state": state, "approved_by": "ann",
+            "reversibility": "irreversible"}
+
+
+def test_a_failed_stage_that_cant_be_undone_says_to_check_first(tmp_path: Path) -> None:
+    now = _with_status(tmp_path, outcome="failed", stages=[_change("failed")]).now()
+    assert (now["buttons"], now["command"]) == (["new"], "reopen 7 --stage=change")
+    assert "can't be undone, so reopening it also needs --confirm-irreversible" in now["message"]
+
+
+@pytest.mark.parametrize("state", ["intended", "not-started"])
+def test_a_stage_that_is_not_under_way_can_carry_on_even_if_it_cant_be_undone(
+    tmp_path: Path, state: str,
+) -> None:
+    now = _with_status(tmp_path, outcome="indeterminate", stages=[_change(state)]).now()
+    assert (now["buttons"], now["command"]) == (["carry-on", "new"], None)
+    assert "does it again" not in now["message"]
+
+
 def test_a_stage_that_can_be_undone_is_done_again_after_a_crash(
     open_panel: Open, tmp_path: Path,
 ) -> None:
@@ -312,6 +360,7 @@ def test_a_stage_that_can_be_undone_is_done_again_after_a_crash(
     crashed = _wait(driver, "unknown")
     assert (crashed["stage"], crashed["buttons"], crashed["command"]) == (
         "look", ["carry-on", "new"], None)
+    assert '"look" can be undone, so Carry on does it again.' in crashed["message"]
     (tmp_path / "crash").unlink()
     driver.carry_on(crashed["run_id"])
     assert _wait(driver, "waiting")["stage"] == "change"

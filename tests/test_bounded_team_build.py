@@ -19,6 +19,8 @@ from samples.cli.bounded_team.roles import terms
 from samples.cli.bounded_team.verdict import Answer, check_enforcer
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
+pytestmark = pytest.mark.io
+
 DONE, FAILED, WAITING = 0, 1, 2  # Astromech's exit codes
 
 # The pretend repo's one file.

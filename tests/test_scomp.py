@@ -15,6 +15,8 @@ import pytest
 from astromech.cli import EXIT_USAGE, main
 from astromech.scomp import ScompServer, find_log, read_news, watch
 
+pytestmark = pytest.mark.io
+
 
 class RunLog:
     """Writes a log the way a runbook would, in the layout CMTrace uses."""

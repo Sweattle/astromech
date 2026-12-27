@@ -306,7 +306,7 @@ steps.
 
 | You see | What it means | What to do |
 | --- | --- | --- |
-| Exit 1 | A stage failed. The reason is printed | Fix the cause, then run the same run id again |
+| Exit 1 | A stage failed. The reason is printed | Fix the cause. If the stage shows as `FAILED`, reopen it with the command it prints. Then run the same run id again |
 | Exit 2 | Waiting for approval | Run `astromech approve`, then `run` again |
 | Exit 3 | Outcome unknown: a stage started and never reported back | Check the real system. If nothing changed, `astromech reopen --stage <stage> --reason "..." --confirm-irreversible`, then run again |
 | Exit 4 | Another run holds the resource | Wait, then try again |

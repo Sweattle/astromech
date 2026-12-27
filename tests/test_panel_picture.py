@@ -70,6 +70,7 @@ def test_only_https_pages_are_opened(monkeypatch: pytest.MonkeyPatch) -> None:
         assert Pictures().state(address) == "none"
 
 
+@pytest.mark.io
 @pytest.mark.parametrize(("script", "wanted"), [
     (f"open(file, 'wb').write({PNG!r})", PNG),
     ("open(file, 'wb').write(b'<html>')", None),

@@ -208,6 +208,7 @@ def test_a_folder_says_it_is_not_a_set(open_panel: Open, folder: Path) -> None:
 
 # Using one
 
+@pytest.mark.io
 def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: Path) -> None:
     board = open_panel_with_two(open_panel, folder)
     assert board.now()["state"] == "empty" and board.now()["buttons"] == []
@@ -251,6 +252,7 @@ def _with_run(folder: Path, **changes: Any) -> Path:
     ], **changes)
 
 
+@pytest.mark.io
 def test_a_box_can_use_the_run_before_it(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder, environments={}, variables={"Region": "west", "Account": "db"})
     board = open_panel(f"--set={path}")
@@ -273,6 +275,7 @@ def test_a_box_can_use_the_run_before_it(open_panel: Open, folder: Path) -> None
     _wait(board, "waiting")
 
 
+@pytest.mark.io
 def test_a_reopened_panel_goes_on_from_where_the_set_was(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder, environments={}, variables={"Region": "west", "Account": "db"})
     board = open_panel(f"--set={path}")
@@ -300,6 +303,7 @@ def test_a_reopened_panel_goes_on_from_where_the_set_was(open_panel: Open, folde
     assert (fresh["run_id"], fresh["state"]) == (None, "ready")
 
 
+@pytest.mark.io
 def test_one_environment_never_uses_a_run_from_another(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder)
     board = open_panel(f"--set={path}")
@@ -329,6 +333,7 @@ def test_an_unfinished_run_is_not_passed_over_for_an_older_one() -> None:
     assert driver.last_finished(earlier=False) is None
 
 
+@pytest.mark.io
 def test_a_hidden_parameter_gets_no_box_but_is_still_used(open_panel: Open, folder: Path) -> None:
     check = {**SET["runbooks"][0], "hide": ["account", "file", "resource"],
              "parameters": {"account": "$(Account)", "file": "plain.txt"}}
@@ -343,6 +348,7 @@ def test_a_hidden_parameter_gets_no_box_but_is_still_used(open_panel: Open, fold
     assert done["resource"] == "test-db"
 
 
+@pytest.mark.io
 def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     open_panel: Open, folder: Path,
 ) -> None:
@@ -371,6 +377,7 @@ def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     assert now["parameters"]["file"] == now["hidden"]["file"] == f"out/{run}.json"
 
 
+@pytest.mark.io
 def test_a_run_hands_its_fingerprint_to_the_next_runbook(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     ask = {**check, "name": "Ask", "runbook": "MODULE:ask"}
@@ -388,6 +395,7 @@ def test_a_run_hands_its_fingerprint_to_the_next_runbook(open_panel: Open, folde
     assert _wait(board, "waiting")["parameters"]["file"] == "abc123"
 
 
+@pytest.mark.io
 def test_a_run_that_recorded_no_fingerprint_is_said(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     change = {**change, "hide": ["file"],
@@ -401,6 +409,7 @@ def test_a_run_that_recorded_no_fingerprint_is_said(open_panel: Open, folder: Pa
     assert board.now()["needs"] == "Check's last run left no fingerprint"
 
 
+@pytest.mark.io
 def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     path = _write(folder, environments={}, variables={"Region": "west", "Account": "db"}, runbooks=[
@@ -428,6 +437,7 @@ def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path
     assert board.shown(str(path)) == {"text": "Say hello."}  # what is typed doesn't count
 
 
+@pytest.mark.io
 @pytest.mark.parametrize("value", ["$(Region).txt", "west.txt"])
 def test_a_tick_box_gives_the_sets_value_or_nothing(
     open_panel: Open, folder: Path, value: str,
@@ -450,6 +460,7 @@ def test_a_tick_box_gives_the_sets_value_or_nothing(
         assert ready["run_id"] is None and ready["parameters"] is None
 
 
+@pytest.mark.io
 def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Path) -> None:
     path = _write(folder)
     board = open_panel(f"--set={path}")
@@ -482,6 +493,7 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
     _wait(board, "waiting")
 
 
+@pytest.mark.io
 def test_the_next_runbook_waits_if_a_box_is_empty(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     board = open_panel(f"--set={_write(folder, runbooks=[check, {**change, 'parameters': {}}])}")
@@ -493,6 +505,7 @@ def test_the_next_runbook_waits_if_a_box_is_empty(open_panel: Open, folder: Path
     assert (now["state"], now["message"], now["buttons"]) == ("ready", None, ["start"])
 
 
+@pytest.mark.io
 def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     open_panel: Open, folder: Path,
 ) -> None:
@@ -515,6 +528,7 @@ def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     assert shown["address"] == done["link"]["url"] and shown["picture"] is not None
 
 
+@pytest.mark.io
 def test_the_page_shows_while_a_later_stage_waits_and_an_unneeded_stage_stays_dark(
     open_panel: Open, folder: Path,
 ) -> None:

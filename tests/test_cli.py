@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import shlex
 from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -13,10 +15,11 @@ import pytest
 
 from astromech.approvals import ApprovalLog
 from astromech.audit import AuditEmitter, JsonLinesAuditSink
-from astromech.cli import EXIT_USAGE, Services, main
+from astromech.cli import EXIT_USAGE, Services, _for_powershell, main
 from astromech.ledger import OperationLedger
 from astromech.locking import FencedLock
 from astromech.models import OperationState, Reversibility, Stage
+from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runs import RunLog, RunState
 from tests import cli_runbook
 from tests.doubles import (
@@ -167,7 +170,6 @@ def test_a_failed_step_reports_failed_with_its_reason(tmp_path: Path) -> None:
     code, text = _run(env, "--parameter", "prep=ready")
     assert code == 2
     env.cli("approve", "--runbook", RB, "--run-id", "7", "--stage", "apply", "--by", "a")
-    from astromech.operations import ProviderTerminalFailure
     cli_runbook.ERRORS["apply"] = ProviderTerminalFailure("quota exceeded")
     code, text = _run(env, "--parameter", "prep=ready", "--result-file", str(result_file))
     assert code == 1
@@ -180,6 +182,78 @@ def test_a_failed_step_reports_failed_with_its_reason(tmp_path: Path) -> None:
 
     code, text = env.cli("status", "--runbook", RB, "--run-id", "7")
     assert code == 1 and "quota exceeded" in text
+
+
+def test_a_stage_that_failed_says_to_reopen_it_and_that_works() -> None:
+    env = Env()
+    cli_runbook.ERRORS["prep"] = ProviderTerminalFailure("quota exceeded")
+    reopen = f"astromech reopen --runbook={RB} --run-id=7 --stage prep --by <your name>"
+    code, text = _run(env)
+    assert code == 1 and reopen in text and "--confirm-irreversible" not in text
+
+    cli_runbook.ERRORS.clear()
+    code, text = _run(env)  # the cause is fixed, but the failure is saved
+    assert code == 1 and cli_runbook.ACTS == {"prep": 1} and reopen in text
+    assert reopen in env.cli("status", "--runbook", RB, "--run-id", "7")[1]
+
+    assert env.cli("reopen", "--runbook", RB, "--run-id", "7", "--stage", "prep",
+                   "--by", "op", "--reason", "quota raised")[0] == 0
+    assert _run(env)[0] == 2 and cli_runbook.ACTS == {"prep": 2}
+
+
+def test_a_failed_stage_that_cant_be_undone_says_to_check_first() -> None:
+    env = Env()
+    _run(env)
+    env.cli("approve", "--runbook", RB, "--run-id", "7", "--stage", "apply", "--by", "a")
+    cli_runbook.ERRORS["apply"] = ProviderTerminalFailure("quota exceeded")
+    code, text = _run(env)
+    assert code == 1 and "--stage apply" in text
+    assert "can't be undone, so reopening it also needs --confirm-irreversible" in text
+
+
+def test_a_stage_that_stopped_before_it_was_recorded_says_to_run_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def not_signed_in(*_: object) -> str:
+        raise PreIssuanceFailure("not signed in")
+
+    env = Env()
+    with monkeypatch.context() as broken:
+        broken.setattr(cli_runbook.Step, "observe", not_signed_in)
+        code, text = _run(env)
+    assert code == 1 and "prep (reversible): not started" in text
+    assert "Fix the cause, then run the same run id again." in text and "reopen" not in text
+    assert _run(env)[0] == 2
+
+
+@pytest.mark.parametrize(("word", "typed"), [
+    ("--sqlite-path=C:\\Users\\ann\\state.db", "--sqlite-path=C:\\Users\\ann\\state.db"),
+    ("--reason=<why>", '"--reason=<why>"'),
+    ("--run-id=7; calc", '"--run-id=7; calc"'),
+    ("--set=C:\\Users\\O'Brien\\set.json", '"--set=C:\\Users\\O\'Brien\\set.json"'),
+    ("--set=it's $HOME", "'--set=it''s $HOME'"),
+    ('--run-id=a"b', "'--run-id=a\"b'"),
+])
+def test_a_command_to_paste_into_powershell_is_quoted(word: str, typed: str) -> None:
+    assert _for_powershell(word) == typed
+
+
+def test_the_reopen_command_quotes_a_run_id_with_a_space() -> None:
+    env = Env()
+    cli_runbook.ERRORS["prep"] = ProviderTerminalFailure("quota exceeded")
+    text = env.cli("run", "--runbook", RB, "--run-id", "a b", "--resource", "demo")[1]
+    quoted = '"--run-id=a b"' if os.name == "nt" else shlex.quote("--run-id=a b")
+    assert f"{quoted} --stage prep" in text
+
+
+def test_a_stage_that_never_started_says_to_run_again_and_that_works() -> None:
+    env = Env()
+    cli_runbook.ERRORS["prep"] = PreIssuanceFailure("not signed in")
+    code, text = _run(env)
+    assert code == 1 and "Fix the cause, then run the same run id again." in text
+    assert "reopen" not in text
+    cli_runbook.ERRORS.clear()
+    assert _run(env)[0] == 2
 
 
 def test_an_unknown_outcome_reports_needs_a_look_with_its_reason() -> None:
@@ -543,6 +617,7 @@ def test_approving_an_unknown_run_is_a_bad_request() -> None:
     assert code == EXIT_USAGE and "no run" in text
 
 
+@pytest.mark.io
 def test_blob_audit_store_needs_a_blob_endpoint() -> None:
     out = io.StringIO()
     code = main(["status", "--runbook", RB, "--run-id", "1",
@@ -592,6 +667,17 @@ def test_run_exits_5_and_does_nothing_when_the_runbook_changed() -> None:
     assert "runbook-version-changed" in [r.action for r in env.sink.records]
     # The old code still resumes it.
     assert _run(env)[0] == 0
+
+
+def test_a_failed_run_whose_runbook_changed_says_to_repin_before_it_can_be_reopened() -> None:
+    env = Env()
+    cli_runbook.ERRORS["prep"] = ProviderTerminalFailure("quota exceeded")
+    _run(env)
+    status = ("status", "--runbook", RB2, "--run-id", "7")
+    text = env.cli(*status)[1]
+    assert "astromech repin" in text and "astromech reopen" not in text
+    assert _repin(env, "--by", "alice", "--reason", "fix")[0] == 0
+    assert "astromech reopen" in env.cli(*status)[1]
 
 
 def test_a_changed_runbook_shows_as_an_error_and_an_output_in_a_pipeline() -> None:

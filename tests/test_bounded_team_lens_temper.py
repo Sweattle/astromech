@@ -324,6 +324,7 @@ def test_git_problems_stop_the_run_after_all_reviews(
     assert not review_run.outputs and not review_run.file("lens-temper.json").exists()
 
 
+@pytest.mark.io
 def test_plan_shows_questions_even_without_findings_and_leaves_the_owner_to_approve(
     tmp_path: Path, lens_folder: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
