@@ -34,11 +34,9 @@ from .candidate import (
 )
 from .job import NOT_NEEDED, Job, JobStage, T
 from .record import Attempt, Record, Verdict, load_record
-from .roles import GOES, ROUNDS, STRIKES
+from .roles import GOES, ROUNDS, STRIKES, team_by_ai
 from .runlog import Level, Speaker
-from .setupcheck import (
-    ai_problems, get_ready, head_commit, on_server, unknown_models,
-)
+from .setupcheck import get_ready, head_commit, on_server, team_problems
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
     confirmer_prompt, enforcer_prompt, reviewer_prompt,
@@ -85,10 +83,9 @@ class Build(Job):
         self.same_contract()
 
     def ai_problems(self, claude: Sequence[str]) -> list[str]:
-        """What stops the contract's AI, or its models. Asking uses no tokens."""
-        models = self.contract.get("models", "")
-        return ai_problems(models, claude) or unknown_models(
-            models, [member["model"] for member in self.contract["team"]])
+        """What stops the contract's AIs, or their models. Asking uses no tokens."""
+        return team_problems({ai: [member["model"] for member in members]
+                              for ai, members in team_by_ai(self.contract).items()}, claude)
 
     def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
             check: Callable[[dict[str, Any]], T], claude: Sequence[str],
@@ -145,10 +142,14 @@ class Build(Job):
         return 1 if self.record.round_two is None else 2
 
     def limit_used(self) -> float | None:
+        """The share of whichever limit is nearest. A mixed team has both."""
         limits, record = self.contract["limits"], self.record
+        shares = []
+        if "dollars" in limits:
+            shares.append((record.dollars - record.round_two_from) / float(limits["dollars"]))
         if "tokens" in limits:
-            return (record.tokens - record.round_two_from_tokens) / float(limits["tokens"])
-        return (record.dollars - record.round_two_from) / float(limits["dollars"])
+            shares.append((record.tokens - record.round_two_from_tokens) / float(limits["tokens"]))
+        return max(shares)
 
     def same_code(self, attempt: Attempt, now: str | None = None) -> None:
         """Stop unless the code is exactly what this attempt handed in."""
@@ -348,7 +349,15 @@ class SecondRound(JobStage):
     def for_approval(self, ctx: StageContext) -> str:
         build = Build(ctx)
         record, limits = build.record, build.contract["limits"]
-        in_tokens = "tokens" in limits
+        in_dollars, in_tokens = "dollars" in limits, "tokens" in limits
+        # In a mixed team only some say what they cost.
+        claudes, others = ((" for Claude Code's part", " for the others'")
+                           if in_dollars and in_tokens else ("", ""))
+        spent = ([f"Spent so far: ${record.dollars:.2f} at list price{claudes}."]
+                 if in_dollars else [])
+        used = [f"Used so far: {record.tokens:,} tokens{others}."] if in_tokens else []
+        more = (f", and up to ${limits['more_dollars']:g} more{claudes}"
+                if limits.get("more_dollars") else "")
         return "\n".join([
             f"Round 1 is over: {build.stuck()}.",
             "", "Still wrong:",
@@ -360,11 +369,9 @@ class SecondRound(JobStage):
                 for v in attempt.verdicts
                 if not (v.passed and v.by == Speaker.ASTROMECH.value)))
               for number, attempt in enumerate(record.attempts, start=1)),
-            "", (f"Used so far: {record.tokens:,} tokens." if in_tokens else
-                 f"Spent so far: ${record.dollars:.2f} at list price."),
-            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes"
-            + ("" if in_tokens else f", and up to ${limits['more_dollars']:g} more")
-            + ". There is no Round 3.",
+            "", *spent, *used,
+            "", f"If you approve, Round 2 starts: {limits['strikes']} more strikes{more}. "
+            "There is no Round 3.",
             "If you don't, it stays stopped and nothing is published. The request may need "
             "to be clearer."])
 

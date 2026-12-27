@@ -14,11 +14,7 @@ const DroidHold = (() => {
     Gemini: { label: "Gemini", paint: "#4686ec", lit: "#4686ec", ink: "#201912aa", glow: "#fffafa", size: "-4 0 28 20", line: "M10 0c1 6 4 9 10 10-6 1-9 4-10 10C9 14 6 11 0 10 6 9 9 6 10 0z" },
     Splice: { label: "Splice", paint: "#ab2928", lit: "#ab2928", ink: "#201912aa", glow: "#ffe4bc", size: "0 0 24 24", line: "M1 4H7V5H8L17 16H23V21H17V19H16L7 8H1ZM1 16H7L9 13L11 16L8 20H1ZM13 9L17 4H23V9H18L15 12Z" },
   };
-  // Splice isn't an AI, and the server doesn't know it. It will be how you set the vendor,
-  // model and effort of each step, and those settings will open from here. Until then it is
-  // only to look at: while it shows, the hold has no value and a run can't start.
-  const SPLICE = { value: "Splice", name: "5P-LC", description: "Splice isn't available yet. Pick another droid to run.",
-    details: { title: "Splice", maker: "Not available yet", rows: [], note: "It will set the vendor, model and effort of each step." } };
+  const SPLICE = "Splice";  // a mix of the others, with an eye that lights
 
   const INSIDE = `<div class="well">
     <div class="shaft">
@@ -46,6 +42,7 @@ const DroidHold = (() => {
     </div>
     <div class="bezel"></div>
     <div class="bolts"><i><b></b></i><i><b></b></i></div>
+    <button type="button" class="press" hidden></button>
     <div class="latch-place"><button type="button" class="latch"><span></span></button></div>
     <div class="ring" hidden></div>
   </div>
@@ -100,14 +97,16 @@ const DroidHold = (() => {
   // box is, and `held` says why a run can't start with what is showing.
   // `changed` is told what is showing. `play` makes a sound, and `quiet` stops them.
   // `hologram` is droidhologram.js's, which says more about the droid you point at.
-  function on(place, { changed, play, quiet, hologram }) {
+  // `pressed` is called when the medallion is, while `pressable` is on. `details` gives what
+  // the hologram says of a droid, and `retell` is for when that has changed.
+  function on(place, { changed, play, quiet, hologram, pressed, details }) {
     place.innerHTML = INSIDE;
     const part = (name) => place.querySelector(name);
     const well = part(".well"), carrier = part(".carrier"), crossbar = part(".crossbar");
     const home = part(".home"), bay = part(".all"), quick = part(".quick"), rack = part(".rack");
     const socket = part(".socket"), yoke = part(".yoke"), coin = part(".coin");
     const sides = [...place.querySelectorAll(".side")], bolts = [...place.querySelectorAll(".bolts b")];
-    const latch = part(".latch"), ring = part(".ring"), said = part("[role=status]");
+    const latch = part(".latch"), ring = part(".ring"), said = part("[role=status]"), face = part(".press");
     const reeds = Array.from({ length: REEDS }, (_, at) => {
       const reed = document.createElement("i");
       reed.className = "reed";
@@ -117,15 +116,15 @@ const DroidHold = (() => {
     coin.append(...reeds);
     bay.style.transform = `translateY(-${PITCH}%)`;
 
-    let known = new Map();  // value -> its choice, with Splice last
+    let known = new Map();  // value -> its choice
     let layout = PAIRS, baySpots = [];  // how the bay's keys are laid out, and where each one is
     let problems = {};      // value -> what stops that one from being used, and what to do
-    let picked = null;      // the AI that does the work
-    let shown = null;       // whose medallion is out: the same, unless it is Splice's
+    let shown = null;       // the picked one, whose medallion is out
     let near = [];          // the two with a key beside the medallion
     let faces = [null, null];  // whose picture is on each side of the medallion
     let open = false;       // the bay is out, or on its way
     let locked = false;
+    let pressable = false;  // the medallion opens something
     let busy = false, turning = false;
     let move = 0;           // tells one movement from the next
     const motions = new Set();
@@ -134,23 +133,20 @@ const DroidHold = (() => {
 
     // -- what is picked --------------------------------------------------- //
 
-    // Splice only gets a key here once you have looked at it.
-    function pair(wanted) {
-      const others = [...known.keys()].filter((value) => value !== SPLICE.value);
-      return [...new Set([...wanted, ...others])].filter((value) => known.has(value)).slice(0, 2);
-    }
+    const pair = (wanted) => [...new Set([...wanted, ...known.keys()])].filter((value) => known.has(value)).slice(0, 2);
 
     // Not while it is locked: a run that has its droid doesn't wait for this.
     const problemOf = (value) => locked ? "" : problems[value] ?? "";
-    const held = () => shown === SPLICE.value ? SPLICE.description : problemOf(shown);
-    const told = () => [...known.values()].map((choice) => ({ ...choice, problem: problemOf(choice.value) }));
+    const held = () => problemOf(shown);
+    const told = () => [...known.values()].map((choice) => (
+      { ...choice, details: details(choice, locked || !pressable), problem: problemOf(choice.value) }));
 
     function show(next) {
       if (known.has(next) && !near.includes(next)) near = pair([next, shown, ...near]);
       shown = next;
-      if (next !== SPLICE.value) picked = next;
       showKeys();
       if (!turning) seat();
+      showFace();
       changed(known.get(next));
     }
 
@@ -163,7 +159,7 @@ const DroidHold = (() => {
       button.disabled = locked;
       button.setAttribute("aria-describedby", `droid-details-${value}`);  // the hologram's words
       button.setAttribute("role", "radio");
-      button.setAttribute("aria-label", `${droid.label}, ${name}${value === SPLICE.value ? ", not available yet" : ""}`);
+      button.setAttribute("aria-label", `${droid.label}, ${name}`);
       for (const colour of ["paint", "lit", "ink", "glow"]) button.style.setProperty(`--${colour}`, droid[colour]);
       const cap = document.createElement("span"), plastic = document.createElement("span"), legend = document.createElement("span");
       cap.className = "key";
@@ -194,7 +190,7 @@ const DroidHold = (() => {
         if (value) image.src = `parts/droid-${value}.webp`;
         image.alt = known.get(value)?.name ?? "";
         side.setAttribute("aria-hidden", String(value !== shown));
-        side.classList.toggle("splice", value === SPLICE.value);
+        side.classList.toggle("splice", value === SPLICE);
       });
     }
 
@@ -206,7 +202,7 @@ const DroidHold = (() => {
     }
 
     function tell() {
-      said.textContent = shown === SPLICE.value ? SPLICE.description : [`${DROIDS[shown].label} picked`, held()].filter(Boolean).join(". ");
+      said.textContent = [`${DROIDS[shown].label} picked`, held()].filter(Boolean).join(". ");
     }
 
     function showLatch() {
@@ -217,9 +213,51 @@ const DroidHold = (() => {
       latch.classList.toggle("worded", words !== "");
     }
 
+    // The button over the medallion. It stays while the medallion turns, so the keyboard's
+    // place isn't lost, and `busy` holds its press back.
+    function showFace() {
+      face.hidden = open || !pressable;
+      if (face.hidden || locked) push(0);
+      face.dataset.value = shown ?? "";  // whose hologram shows when it's pointed at
+      face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""} models`);
+      face.setAttribute("aria-describedby", `droid-details-${shown}`);
+    }
+
+    // Pointed at, the medallion comes out a little on its pistons, and pressing it pushes it
+    // back in. Each movement is [milliseconds, how much of the way]. Coming out keeps time with
+    // its sound: it takes up the slack, a catch lets go at 72, and it meets its stop at 180.
+    const RAISED = 5;  // hundredths of the hold's width. Turning over takes it out 25
+    const LIFT = [[0, 0], [62, 0.08], [72, 0.14], [125, 0.82], [180, 1.07], [235, 0.97], [300, 1]];
+    const DROP = [[0, 0], [70, 0.6], [130, 1]];
+    let out = 0, goal = 0, pushing = 0;
+    function push(to) {
+      if (to === goal) return;
+      const from = out, rising = to > from, steps = rising ? LIFT : DROP;
+      goal = to;
+      cancelAnimationFrame(pushing);
+      const late = rising ? play("lift") : 0;  // until it is heard
+      const began = performance.now() + late;
+      const put = (share) => {
+        out = from + (to - from) * share;
+        yoke.style.transform = `translateZ(${out}cqw)`;
+        if (!busy) light();
+      };
+      if (calm.matches) {
+        put(1);
+        return;
+      }
+      pushing = requestAnimationFrame(function follow(now) {
+        const gone = Math.max(0, now - began), next = steps.findIndex(([ms]) => ms > gone);
+        if (next < 0) { put(1); return; }
+        const [before, low] = steps[next - 1], [after, high] = steps[next];
+        put(low + (high - low) * (gone - before) / (after - before));
+        pushing = requestAnimationFrame(follow);
+      });
+    }
+
     function eye(lit) {
       cancelAnimationFrame(eyeFrame);
-      const enabled = lit && shown === SPLICE.value;
+      const enabled = lit && shown === SPLICE;
       function set(level) {
         if (optic === level) return;
         optic = level;
@@ -278,8 +316,15 @@ const DroidHold = (() => {
       for (const motion of motions) motion.cancel();
       motions.clear();
       showLatch();
+      showFace();
       eye(!open);
       light();
+    }
+
+    // It has arrived by itself, perhaps under the pointer, which it takes no notice of on the way.
+    function arriveUnderPointer() {
+      arrive();
+      if (!locked && !face.hidden && face.matches(":hover, :focus-visible")) push(RAISED);
     }
 
     function cutShort() {
@@ -305,10 +350,12 @@ const DroidHold = (() => {
         coin.style.transform = back ? "rotateX(180deg)" : "rotateX(0deg)";
       }
       turning = true;
+      const raised = out;  // it may be out a little already
+      push(0);
       play("coin");
       well.append(socket);  // out of the plate's opening, which would cut it off
       const ease = "cubic-bezier(.35,0,.35,1)";
-      const lift = animate(yoke, [[0, 0], [0.26, 25], [0.72, 25], [0.91, 0], [0.95, -0.6], [1, 0]].map(([offset, out]) => (
+      const lift = animate(yoke, [[0, raised], [0.26, 25], [0.72, 25], [0.91, 0], [0.95, -0.6], [1, 0]].map(([offset, out]) => (
         { offset, transform: `translateZ(${out}cqw)`, easing: ease })), FLIP_MS);
       for (const piston of socket.querySelectorAll(".piston")) {
         const lean = piston.classList.contains("left") ? 32 : -32;
@@ -320,7 +367,7 @@ const DroidHold = (() => {
       show(next);
       showFaces();
       tell();
-      if (await ends(mine, lift)) arrive();
+      if (await ends(mine, lift)) arriveUnderPointer();
     }
 
     function carried(y, z = 0, tilt = 0) {
@@ -340,6 +387,7 @@ const DroidHold = (() => {
       const [leaving, coming] = toBay ? [home, bay] : [bay, home];
       open = toBay;
       showKeys();  // so Tab goes to the picked one again
+      showFace();
       // The key you pressed is about to go, so the latch looks after the keyboard's place.
       if (leaving.contains(document.activeElement)) latch.focus({ preventScroll: true });
       leaving.inert = coming.inert = true;
@@ -367,7 +415,7 @@ const DroidHold = (() => {
         if (!await ends(mine, ...slideBolts(false))) return;
         play("clamp");
       }
-      arrive();
+      arriveUnderPointer();
       // Only if you haven't gone somewhere else meanwhile
       if (toBay && document.activeElement === latch) rack.querySelector('[tabindex="0"]').focus({ preventScroll: true });
     }
@@ -393,6 +441,16 @@ const DroidHold = (() => {
       play("click");
       swap(!open);
     });
+    face.addEventListener("click", () => {
+      if (busy || locked) return;
+      play("click");
+      push(0);
+      pressed();
+    });
+    for (const [heard, to] of [["pointerenter", RAISED], ["pointerleave", 0], ["pointerdown", 0], ["blur", 0]]) {
+      face.addEventListener(heard, () => { if (!busy && !locked) push(to); });
+    }
+    face.addEventListener("focus", () => { if (!busy && !locked && face.matches(":focus-visible")) push(RAISED); });
     // Beside the medallion the arrow keys pick, as they do for any radio button. In the bay
     // they only move, because picking puts the bay away.
     place.addEventListener("keydown", (event) => {
@@ -546,14 +604,14 @@ const DroidHold = (() => {
       locked = state;
       place.classList.toggle("locked", locked);
       for (const button of place.querySelectorAll("button")) button.disabled = locked;
-      if (locked && (open || shown !== picked)) {  // back to what the run has
+      if (locked && open) {
         quiet();
         open = false;
-        if (shown !== picked) show(picked);
         arrive();
       }
       hologram.say(told());
       showLatch();
+      showFace();
       if (!busy) light();
     }
 
@@ -577,7 +635,7 @@ const DroidHold = (() => {
       load({ choices, value }) {
         cutShort();
         open = false;
-        known = new Map([...choices, SPLICE].map((choice) => [choice.value, choice]));
+        known = new Map(choices.map((choice) => [choice.value, choice]));
         problems = {};  // they were another runbook's
         near = pair(near);
         hologram.load(told());
@@ -595,7 +653,7 @@ const DroidHold = (() => {
         show(value);
         arrive();
       },
-      get value() { return shown === SPLICE.value ? null : picked; },
+      get value() { return shown; },
       set value(next) {
         if (next === shown) return;
         cutShort();
@@ -613,6 +671,12 @@ const DroidHold = (() => {
         if (held() !== before) tell();
       },
       set disabled(state) { lock(Boolean(state)); },
+      retell() { hologram.say(told()); },
+      light(dialog) { hologram.light(dialog); },
+      set pressable(state) {
+        pressable = state;
+        showFace();
+      },
     };
   }
 

@@ -101,7 +101,8 @@ class LensTemper:
         work = setupcheck.path_parameter(ctx.parameters, "work")
         branch = setupcheck.text_parameter(ctx.parameters, "branch")
         log = setupcheck.open_log(ctx)
-        reviewer = crew(ctx.parameters.get("models") or CLAUDE_CODE, ctx.parameters).lens_reviewer
+        reviewer = crew(ctx.parameters.get("models") or CLAUDE_CODE,
+                        ctx.parameters.get("crew", "")).lens_reviewer
         proposed_plan = as_markdown(contract, fingerprint, plain=True)
         common = {
             "pass_id": f"{ctx.run_id}-lens-temper",

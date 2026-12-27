@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from astromech.models import Model
 from astromech.panel.limits import codex_models
 from astromech.panel.limits import find_codex as find
 
@@ -30,6 +31,7 @@ from .agent import (
     AgentStopped, BadAnswer, NoAnswer, NotStarted, Role, as_typed, ask_tool, clean_environment,
     problems_in, run_agent, tells_if_not_started,
 )
+from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
 
@@ -97,12 +99,23 @@ def problems() -> list[str]:
 def unknown_models(wanted: Sequence[str]) -> list[str]:
     """The models Codex says this person doesn't have, and those they do. Asking uses no
     tokens. If it can't say, nothing is wrong yet: a call with such a model stops."""
+    have = [one["model"] for one in _have()]
+    return missing(wanted, have,
+                   f"Codex has no model called {{}} for you. It has {', '.join(have)}")
+
+
+def models() -> list[Model]:
+    """The models to pick from. It keeps some back, such as the ones for its own use."""
+    return with_older(
+        Model(one["model"], name_of(one["model"]), one["description"],
+              tuple(effort for effort in EFFORTS if effort in
+                    {level["reasoningEffort"] for level in one["supportedReasoningEfforts"]}))
+        for one in _have() if not one["hidden"])
+
+
+def _have() -> list[dict[str, Any]]:
     codex = find()
-    have = codex_models(codex) if codex is not None else []
-    if not have:
-        return []
-    return [f"Codex has no model called {model} for you. It has {', '.join(have)}"
-            for model in dict.fromkeys(wanted) if model not in have]
+    return codex_models(codex) if codex is not None else []
 
 
 def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Path,

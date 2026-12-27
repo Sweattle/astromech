@@ -19,13 +19,14 @@ from astromech.models import Stage
 from astromech.operations import PreIssuanceFailure, ProviderTerminalFailure
 from astromech.runner import StageContext, StageOutput
 from samples.cli.bounded_team import job, release, ship, verdict
+from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.azuredevops import AzureDevOps
 from samples.cli.bounded_team.github import GitHub
 from samples.cli.bounded_team.hosts import PullRequest, Standing
 from samples.cli.bounded_team.record import (
     JUDGES, Attempt, Record, ReleaseRecord, Verdict, load_release,
 )
-from samples.cli.bounded_team.roles import RETRIES, terms
+from samples.cli.bounded_team.roles import RETRIES, SPLICE, terms
 
 # A failure of the first kind can be put right and the same run carries on. After one of
 # the second kind, the run is over.
@@ -144,19 +145,24 @@ class Desk:
         self.prompts: list[str] = []
         self.agent_leaves = ""  # the code there is after an agent has worked
         self.ai_problems: list[str] = []
+        self.asked_about = ""  # the AI that was looked at
         self.outputs: list[StageOutput] = []
         self.ours = True  # whether this worker still holds the lease
 
         self.work, self.state = folder / "work", folder / "state"
         self.work.mkdir()
         self.state.mkdir()
+        self.lock(CLAUDE_CODE)
+
+    def lock(self, models: str, crew: str = "") -> None:
         locked = self.state / "plan-1.locked.json"
         locked.write_text(json.dumps({
             "job": "Make x 2 & tell @someone. Fixes #12", "commit": BASE,
             "requirements": [{"id": 1, "must": "x is 2", "proof": "Run it"}],
             "files": [{"path": FILE, "new": False, "controls_checks": False}],
             "not_in_scope": [], "suggestions": [], "questions": [],
-            **terms("plan-1", "https://hub.example/me/tool", "main")}), encoding="utf-8")
+            **terms("plan-1", "https://hub.example/me/tool", "main", models, crew)}),
+            encoding="utf-8")
         self.fingerprint = hashlib.sha256(locked.read_bytes()).hexdigest()
         self.build_file = self.state / "build-1.build.json"
         self.built = Record(self.fingerprint, attempts=[
@@ -182,6 +188,10 @@ class Desk:
         self.prompts.append(prompt)
         self.git.code = self.agent_leaves or self.git.code
         return self.answers.pop(0)
+
+    def look_at(self, ai: str, claude: object) -> list[str]:
+        self.asked_about = ai
+        return self.ai_problems
 
     @property
     def record_file(self) -> Path:
@@ -217,7 +227,7 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
                  "repo_problems"):
         monkeypatch.setattr(ship, name, getattr(made.git, name))
     monkeypatch.setattr(job, "ask", made.ask)
-    monkeypatch.setattr(ship, "ai_problems", lambda models, claude: made.ai_problems)
+    monkeypatch.setattr(ship, "ai_problems", made.look_at)
     monkeypatch.setattr(ship, "host_for", lambda *_: made.host)
     monkeypatch.setattr(verdict, "line_count", lambda *_: 1)
     return made
@@ -317,6 +327,17 @@ def test_start_lists_every_problem_at_once_and_begins_nothing(desk: Desk) -> Non
                     "PretendHub is signed out: run `hub login`"):
         assert problem in str(stopped.value)
     assert not desk.record_file.exists()
+
+
+@pytest.mark.parametrize("models,crew,ai", [
+    (CLAUDE_CODE, "", CLAUDE_CODE),
+    (SPLICE, "coder=Grok/grok-4.7, release-manager=Codex/gpt-6.2-sol", CODEX)])
+def test_start_looks_at_the_ai_that_the_release_manager_has(
+    desk: Desk, models: str, crew: str, ai: str,
+) -> None:
+    desk.lock(models, crew)
+    ship.Start().act(desk.context)
+    assert desk.asked_about == ai
 
 
 def test_start_finds_out_early_that_the_host_does_not_answer(desk: Desk) -> None:

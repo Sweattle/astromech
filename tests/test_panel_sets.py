@@ -19,7 +19,7 @@ from astromech.panel.sets import list_sets, load_set
 
 RUNBOOK = '''
 from pathlib import Path
-from astromech.models import Parameter, Stage
+from astromech.models import Choice, CrewRole, Parameter, Stage
 from astromech.runner import Runbook, StageOutput
 
 class Step:
@@ -46,6 +46,11 @@ askagain = Runbook("askagain", [
     (Stage("open"), Ask("opened")), (Stage("again"), Idle("never")),
     (Stage("merge", gated=True), Step("merged"))], parameters=PARAMETERS)
 change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
+plan = Runbook("plan", [(Stage("look"), Step("looked"))], parameters=[
+    Parameter("models", "Which AI.", choices=(
+        Choice("ClaudeCode"),
+        Choice("Codex", crew=(CrewRole("coder", "Coder", "Codes", "sol", "high"),)))),
+    Parameter("crew", "Its models.")])
 '''
 
 SET: dict[str, Any] = {
@@ -600,6 +605,56 @@ def test_values_can_be_given_when_it_opens(open_panel: Open, folder: Path) -> No
     about = board.about()
     assert (about["fields"][1]["value"], about["resource"]) == ("plan.txt", "mine")
     assert board.now()["run_id"] is None
+
+
+@pytest.mark.parametrize("in_set", [True, False])
+def test_picks_are_kept_beside_the_sqlite_file(
+    open_panel: Open, tmp_path: Path, folder: Path, in_set: bool,
+) -> None:
+    board = open_panel(f"--set={_write(folder)}" if in_set
+                       else f"--runbook=set_demo_{tmp_path.name}:plan",
+                       f"--sqlite-path={tmp_path / 'store' / 'runs.db'}")
+    board.keep_crew("Codex", "coder=sol:low")
+    assert json.loads((tmp_path / "store" / "droid-crews.json").read_text(encoding="utf-8")) == {
+        "Codex": "coder=sol:low"}
+
+
+@pytest.mark.parametrize("models,given,crew", [
+    ("Codex", "", "coder=sol:low"), ("Codex", "coder=sol:max", "coder=sol:max"),
+    ("ClaudeCode", "", "")])  # it has no roles here
+def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch, models: str, given: str,
+    crew: str,
+) -> None:
+    check, _ = SET["runbooks"]
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo",
+            "parameters": {"models": models, **({"crew": given} if given else {})}}
+    board = open_panel(f"--set={_write(folder, runbooks=[check, plan])}")
+    board.use(_page(board), "Test")
+    board.keep_crew("Codex", "coder=sol:low")
+    board.keep_crew("ClaudeCode", "coder=opus:low")
+    started: list[object] = []
+    monkeypatch.setattr(board, "start", lambda page, values, resource: started.append(values))
+    board._move_on(_page(board), [{"state": "succeeded", "run_id": "1", "your_turn": False},
+                                  {"state": "ready", "run_id": None}])
+    assert started == [{"models": models, "crew": crew}]
+
+
+def test_the_page_knows_the_crew_that_a_set_hides(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo", "hide": ["crew"],
+            "parameters": {"models": "Codex", "crew": "coder=$(Model):low"}}
+    board = open_panel(
+        f"--set={_write(folder, runbooks=[plan], variables={'Model': 'sol'}, required=[])}")
+    about = board.about()
+    assert [field["name"] for field in about["fields"]] == ["models"]
+    assert (about["droids"]["value"], about["droids"]["crew"]) == ("Codex", "coder=sol:low")
+    # A run's own counts, once it has its records.
+    for parameters, crew in ((None, "coder=sol:low"), ({}, "")):
+        run: dict[str, Any] = {"run_id": "7", "parameters": parameters}
+        monkeypatch.setattr(board.driver, "now", lambda run=run: run)
+        assert board.about()["droids"]["crew"] == crew
 
 
 def test_what_the_command_refuses(

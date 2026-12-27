@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from astromech.models import Model
 from astromech.panel.limits import find_gemini as find
 
 from .agent import (
@@ -37,8 +38,18 @@ from .agent import (
 )
 from .answers import last_object
 from .candidate import all_files
+from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
+
+# agy lists its models without a word about them, so this is in short what Google's
+# own documentation says. A model that isn't here has no description.
+_SAYS = {
+    "gemini-4-carbon": "Strongest reasoning, for complex coding",
+    "gemini-4-neon": "Near the top, and finishes complex work faster",
+    "gemini-helium": "Fast and efficient, for complex everyday work",
+    "gemini-4-hydrogen": "Fast, for everyday work",
+}
 
 # agy's names for the tools a role can have.
 _TOOLS = {"Read": ("view_file",), "Write": ("write_to_file",),
@@ -84,16 +95,28 @@ def not_ready() -> str:
 def unknown_models(wanted: Sequence[str]) -> list[str]:
     """The models agy doesn't list for this person. Asking uses no tokens. If it can't say,
     nothing is wrong yet."""
+    return missing(wanted, _have(),
+                   "Gemini has no model called {} for you: `agy models` lists those it has")
+
+
+def models() -> list[Model]:
+    """Its own models to pick from. It lists each one once for every effort."""
+    efforts: dict[str, set[str]] = {}
+    for listed in _have():
+        model, _, effort = listed.rpartition("-")
+        if model.startswith("gemini-") and effort in EFFORTS:
+            efforts.setdefault(model, set()).add(effort)
+    return with_older(Model(model, name_of(model), _SAYS.get(model, ""), tuple(
+        effort for effort in EFFORTS if effort in has)) for model, has in efforts.items())
+
+
+def _have() -> list[str]:
     agy = find()
     try:
         done = _says(agy, "models") if agy else None
     except NotStarted:
         done = None
-    have = re.findall(r"^(\S+)\t", done.stdout, re.MULTILINE) if done else []
-    if not have:
-        return []
-    return [f"Gemini has no model called {model} for you: `agy models` lists those it has"
-            for model in dict.fromkeys(wanted) if model not in have]
+    return re.findall(r"^(\S+)\t", done.stdout, re.MULTILINE) if done else []
 
 
 def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Path,

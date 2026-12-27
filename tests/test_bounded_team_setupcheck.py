@@ -54,15 +54,26 @@ def test_a_ready_setup_passes_and_records_thecommit(work: Path, tmp_path: Path) 
 
 def test_the_log_says_which_models_will_be_used(work: Path, tmp_path: Path) -> None:
     _check(work, tmp_path / "state", changes={
-        "claude-coder": "claude-mine", "claude-enforcer": "claude-mine"})
+        "crew": "coder=claude-mine, enforcer=claude-mine"})
     log = (tmp_path / "state" / "plan-1.log").read_text(encoding="utf-8")
     assert "Coder claude-mine, Enforcer claude-mine, Code Reviewer claude-opus-5-6" in log
     assert "same model as the Enforcer," in log and "Lens Temper" not in log
 
 
+def test_geminis_model_is_the_same_one_at_another_effort(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setupcheck, "ai_problems", lambda *_: [])
+    monkeypatch.setattr(setupcheck, "unknown_models", lambda *_: [])
+    _check(work, tmp_path / "state", changes={
+        "models": "Gemini", "crew": "coder=gemini-4-neon:low, enforcer=gemini-4-neon:high"})
+    log = (tmp_path / "state" / "plan-1.log").read_text(encoding="utf-8")
+    assert "same model as the Enforcer," in log
+
+
 def test_a_model_that_cannot_be_one_is_refused(work: Path, tmp_path: Path) -> None:
-    with pytest.raises(PreIssuanceFailure, match="claude-coder: give the full name"):
-        _check(work, tmp_path / "state", changes={"claude-coder": "opus"})
+    with pytest.raises(PreIssuanceFailure, match="coder: give the full name"):
+        _check(work, tmp_path / "state", changes={"crew": "coder=opus"})
 
 
 def test_uncommitted_changes_are_refused(work: Path, tmp_path: Path) -> None:

@@ -10,9 +10,10 @@ It gets the latest code, has the Planner write the contract, then stops for you 
 read it: <run id>.contract.md in the state folder. The repo and the branch go in
 the contract, so Build and Release never ask for them. In a runbook set, keep them in a
 variable group. `--models Codex`, `--models Grok` or `--models Gemini` has that AI do
-the work instead of Claude Code. With Claude Code and Codex each role's model can be set
-too, such as `--parameter codex-coder=<model>`. All of that goes in the contract, so all
-three runbooks use the same AI and models.
+the work instead of Claude Code. `--parameter crew=coder=<model>:<effort>` changes what a
+role uses. `--models Splice` lets each role have its own AI, as in
+`--parameter crew=coder=Codex/<model>:<effort>`. All of that goes in the contract, so all
+three runbooks use the same AIs and models.
 
 Approve it, run the same command again, and the contract is locked:
 
@@ -28,7 +29,7 @@ from astromech.runner import Runbook
 from .contract import WriteContract
 from .lens_temper import LensTemper
 from .lock import LockContract
-from .roles import MODELS, ROLE_MODELS
+from .roles import CREW, MODELS
 from .setupcheck import STATE, WORK, CheckSetup
 
 runbook = Runbook("bounded-team-plan", [
@@ -43,6 +44,6 @@ runbook = Runbook("bounded-team-plan", [
               required=True),
     Parameter("branch", "The branch to work from, which the pull request goes into",
               required=True),
-    MODELS, *ROLE_MODELS, WORK, STATE,
+    MODELS, CREW, WORK, STATE,
     Parameter("lens-temper", "Optional Lens Temper folder for advisory contract reviews"),
 ])

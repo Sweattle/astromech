@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from ..localpage import LocalPageHandler, LocalPageServer
 from .board import Board
 from .driver import Refused
+from .limits import DROIDS
 
 _HERE = Path(__file__).parent
 _KEY_HEADER = "X-Astromech-Key"
@@ -36,6 +37,8 @@ _PAGES = {
     "/droidmachine.js": ("droidmachine.js", "text/javascript; charset=utf-8"),
     "/droidhologram.js": ("droidhologram.js", "text/javascript; charset=utf-8"),
     "/droidhold.js": ("droidhold.js", "text/javascript; charset=utf-8"),
+    "/modelpicker.css": ("modelpicker.css", "text/css; charset=utf-8"),
+    "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
        for ending, kind in (("webp", "image/webp"), ("mp3", "audio/mpeg"))
@@ -74,7 +77,7 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits", "/checks"):
+                                  "/picture", "/image", "/limits", "/models", "/checks"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -94,6 +97,9 @@ class _Handler(LocalPageHandler):
             elif address.path == "/limits":
                 ai = asked.get("of", [""])[0]
                 self._answer(lambda: board.limits.of(ai))
+            elif address.path == "/models":
+                ai = asked.get("of", [""])[0]
+                self._answer(lambda: board.models(ai))
             elif address.path == "/checks":  # it never waits for them
                 again = asked.get("ask") == ["1"]
                 self._answer(lambda: board.checks(again))
@@ -139,6 +145,10 @@ class _Handler(LocalPageHandler):
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
+        droid, crew = body.get("droid"), body.get("crew")
+        if (path == "/keep-crew" and isinstance(droid, str) and droid in DROIDS
+                and isinstance(crew, str)):
+            return lambda: board.keep_crew(droid, crew)
         version, number = body.get("version"), body.get("id")
         if type(version) is int:
             if path == "/delete-group" and type(number) is int:

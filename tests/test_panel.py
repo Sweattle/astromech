@@ -14,6 +14,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -27,15 +28,17 @@ import astromech
 from astromech import cli
 from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
-from astromech.models import Choice, Details
+from astromech.models import Choice, CrewRole, Details, Model
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
+from astromech.panel.crews import Crews
 from astromech.panel.driver import Commands
 from astromech.panel.limits import (
-    READERS, Limits, from_claude, from_codex, from_gemini, from_grok,
+    DROIDS, READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
 )
 from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
+from samples.cli.bounded_team.modellist import EFFORTS
 from samples.cli.bounded_team.roles import MODELS
 
 pytestmark = pytest.mark.io
@@ -526,6 +529,8 @@ def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) 
     assert droids is not None and droids["value"] == "Codex"
     assert [choice["name"] for choice in droids["choices"]] == [
         "AN-C2", "C0-DX", "GR-0K", "GM-N1"]
+    driver._fields = (Field("models", choices=(Choice("Codex"), Choice(SPLICE))),)
+    assert driver.droids() is not None
     driver._fields = (Field("models", choices=(Choice("Codex"), Choice("Else"))),)
     assert driver.droids() is None
 
@@ -538,9 +543,15 @@ def test_every_ai_the_panel_knows_has_a_droid_and_so_does_splice() -> None:
     droids = re.search(r"^  const DROIDS = \{.*?^  \};", script, re.M | re.S)
     assert droids is not None
     names = set(re.findall(r"^    (\w+): \{", droids[0], re.M))
-    assert names == {*READERS, "Splice"}
+    assert names == DROIDS
     for name in names:
         assert (PANEL / "parts" / f"droid-{name}.webp").is_file()
+
+
+def test_the_page_and_the_build_team_have_the_same_efforts() -> None:
+    script = (PANEL / "modelpicker.js").read_text(encoding="utf-8")
+    [levels] = re.findall(r"^  const LEVELS = (\[.*?\]);", script, re.M)
+    assert json.loads(levels) == list(EFFORTS)
 
 
 def test_a_droids_details_reach_the_page(tmp_path: Path) -> None:
@@ -654,11 +665,117 @@ def test_a_check_stays_out_of_the_page_and_out_of_what_a_choice_is(tmp_path: Pat
         assert '"check"' not in json.dumps(shown)
 
 
-def test_splice_is_only_on_the_page() -> None:
-    script = (PANEL / "droidhold.js").read_text(encoding="utf-8")
-    [splice] = re.findall(r'const SPLICE = \{ value: "(\w+)"', script)
-    assert splice not in READERS
-    assert splice not in [choice.value for choice in MODELS.choices]
+def _with_models(tmp_path: Path, *found: Model) -> tuple[Driver, list[str]]:
+    """A droid that says which models it has, and a note of each time it was asked."""
+    asked: list[str] = []
+
+    def models() -> list[Model]:
+        asked.append("Codex")
+        if not found:
+            raise RuntimeError("a runbook can raise anything")
+        return list(found)
+
+    role = CrewRole("coder", "Coder", "Writes the code", "sol", "medium", "")
+    choice = Choice("Codex", "C0-DX", crew=(role,), models=models)
+    assert choice == replace(choice, models=None) and "models=" not in repr(choice)
+    driver = _with_status(tmp_path, outcome="succeeded")
+    driver._fields = (Field("models", choices=(choice, Choice("Grok"))), Field("crew"))
+    return driver, asked
+
+
+def test_a_droids_models_are_asked_for_once(tmp_path: Path) -> None:
+    driver, asked = _with_models(tmp_path, Model("sol", "Sol", "Fast", ("low",), "newer-sol"))
+    board = Board(driver)
+    for _ in range(2):
+        assert board.models("Codex") == {"models": [{
+            "value": "sol", "name": "Sol", "description": "Fast", "efforts": ("low",),
+            "newer": "newer-sol"}]}
+        assert board.models("Grok") == board.models("Else") == {"models": []}
+    assert asked == ["Codex"]
+    # The page gets the crew with the droid, and the models only when it asks.
+    droids = json.loads(json.dumps(driver.droids()))
+    assert droids["choices"][0]["crew"][0]["model"] == "sol"
+    assert all("models" not in choice for choice in droids["choices"])
+
+
+def test_a_droid_that_cannot_say_which_models_it_has_is_no_trouble(tmp_path: Path) -> None:
+    driver, asked = _with_models(tmp_path)
+    board = Board(driver)
+    for _ in range(2):
+        assert board.models("Codex") == {"models": []}
+    assert asked == ["Codex"]  # its silence is remembered too
+    driver._fields = ()
+    assert Board(driver).models("Codex") == {"models": []}
+
+
+def test_the_crew_is_of_the_same_run_as_the_droid(tmp_path: Path) -> None:
+    driver, _ = _with_models(tmp_path)
+
+    def shown(parameters: dict[str, str], remember: bool = True) -> tuple[str, str]:
+        driver._fields = (replace(driver._fields[0], value="Grok", remember=remember),)
+        driver._read_status = lambda run_id: {
+            "run": {"parameters": parameters}, "stages": [], "outcome": "succeeded",
+            "stage": None, "resource_id": "demo", "message": ""}
+        droids = driver.droids()
+        assert droids is not None
+        return droids["value"], droids["crew"]
+
+    changed = {"models": "Codex", "crew": "coder=sol:low"}
+    assert shown(changed) == ("Codex", "coder=sol:low")  # the run that is showing
+    driver._run_id = None
+    driver._recent_runs = lambda most: ["6"]
+    assert shown(changed) == ("Codex", "coder=sol:low")  # the last job's
+    assert shown(changed, remember=False) == ("Grok", "")
+    gone = {"models": "Gone", "crew": "coder=old:low"}  # it can't be picked now
+    assert shown(gone) == ("Grok", "")
+
+
+def test_picks_are_kept_for_the_next_panel(tmp_path: Path) -> None:
+    driver, _ = _with_models(tmp_path)
+    path = tmp_path / "new" / "droid-crews.json"
+
+    def kept() -> object:
+        return Board(driver, crews=path).about()["droids"]["kept"]
+
+    assert kept() == {}
+    Board(driver, crews=path).keep_crew("Codex", "coder=sol:low")
+    Board(driver, crews=path).keep_crew(SPLICE, "coder=Codex/sol:low")
+    assert kept() == {"Codex": "coder=sol:low", SPLICE: "coder=Codex/sol:low"}
+    Board(driver, crews=path).keep_crew("Codex", "")
+    assert kept() == {SPLICE: "coder=Codex/sol:low"}
+    path.write_text('{"Splice": "coder=Grok/grok:low"}', encoding="utf-8-sig")  # as Notepad may
+    assert kept() == {SPLICE: "coder=Grok/grok:low"}
+    for broken in ("not JSON", "[]", '{"Splice": 1}'):
+        path.write_text(broken, encoding="utf-8")
+        assert kept() == {}
+    Board(driver).keep_crew("Codex", "coder=sol:low")  # with nowhere to keep them
+    assert Board(driver).about()["droids"]["kept"] == {}
+
+
+@pytest.mark.parametrize("broken", ["read_text", "write_text"])
+def test_picks_that_cannot_be_saved_leave_the_others_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str,
+) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise PermissionError("another program has it open")
+
+    crews = Crews(tmp_path / "droid-crews.json")
+    crews.keep("Codex", "coder=sol:low")
+    with monkeypatch.context() as for_now:
+        for_now.setattr(Path, broken, fail)
+        with pytest.raises(PermissionError):
+            crews.keep("Grok", "coder=grok:low")
+        if broken == "read_text":
+            assert crews.all() == {}
+    assert crews.all() == {"Codex": "coder=sol:low"}
+    assert [file.name for file in tmp_path.iterdir()] == ["droid-crews.json"]
+
+
+def test_splice_is_a_mix_of_the_others() -> None:
+    *ais, splice = MODELS.choices
+    assert splice.value == SPLICE and SPLICE not in READERS
+    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais} == set(READERS)
+    assert not any(role.ai for choice in ais for role in choice.crew)
 
 
 def test_the_page_does_what_it_should() -> None:
@@ -673,7 +790,7 @@ def test_the_page_does_what_it_should() -> None:
     assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
-def test_the_runner_refuses_splice(open_panel: Open, tmp_path: Path) -> None:
+def test_the_runner_refuses_a_droid_the_runbook_does_not_have(open_panel: Open, tmp_path: Path) -> None:
     driver = open_panel(name="picks")
     driver.start({"models": "Splice"}, "demo")
     message = _wait(driver, "ready")["message"]
@@ -704,7 +821,7 @@ def test_every_file_the_page_needs_is_installed_with_it() -> None:
 
 def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
     for name in ("droidhold.js", "droidhologram.js", "droidmachine.js", "droidhold.css",
-                 "page.html"):
+                 "modelpicker.js", "modelpicker.css", "page.html"):
         text = (PANEL / name).read_text(encoding="utf-8")
         assert not re.search(r"<style|\sstyle=|\son\w+=\"|data:audio|;base64,", text), name
 
@@ -952,10 +1069,11 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1"):
+        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1", "/models?of=Codex"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
+    assert json.loads(_ask(server, "GET", "/models?of=Codex")[1]) == {"models": []}
     assert server.server_address[0] == "127.0.0.1"
 
 
@@ -963,7 +1081,7 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
     kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
-    assert sum(name.endswith(".mp3") for name in parts) == 4
+    assert sum(name.endswith(".mp3") for name in parts) == 5
     for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]
@@ -988,6 +1106,15 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     assert server.board.driver.now()["run_id"] is None
 
 
+def test_the_page_can_keep_a_droids_picks(
+    server: PanelServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept: list[tuple[str, str]] = []
+    monkeypatch.setattr(server.board, "keep_crew", lambda droid, crew: kept.append((droid, crew)))
+    assert _ask(server, "POST", "/keep-crew", {"droid": "Codex", "crew": "coder=sol:low"})[0] == 200
+    assert kept == [("Codex", "coder=sol:low")]
+
+
 @pytest.mark.parametrize("path, body", [
     ("/start", {"page": 0, "parameters": {"who": 1}, "resource": "demo"}),
     ("/start", {"page": 0, "parameters": ["who"], "resource": "demo"}),
@@ -999,6 +1126,8 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     ("/environment", {"page": 0}),
     ("/pick", {"name": 1}),
     ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
+    ("/keep-crew", {"droid": "Nobody", "crew": ""}),
+    ("/keep-crew", {"droid": "Codex", "crew": 1}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
     ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),

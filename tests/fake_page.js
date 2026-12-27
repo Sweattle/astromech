@@ -129,6 +129,10 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
     hidden: false, activeElement: null, documentElement: new Element(page, "html"), body: new Element(page, "body"),
     getElementById: page.$, createElement: (tag) => new Element(page, tag), createElementNS: (_, tag) => new Element(page, tag),
     querySelectorAll: () => [], addEventListener: (...one) => listeners.push(one),
+    querySelector(selector) {
+      if (selector !== "dialog[open]") throw new Error(`the fake page can't look for ${selector}`);
+      return [...ids.values()].find((one) => one.open) ?? null;
+    },
   }, "cookie", refuse("a cookie"));
   let timer = 0;
   const world = {
@@ -141,7 +145,7 @@ function openPage({ hash = "#the-key", kept = {}, answers }) {
     setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearTimeout: (id) => page.timers.delete(id),
     setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    ResizeObserver: class { observe() {} }, DOMMatrix: class {},
+    ResizeObserver: class { observe() {} unobserve() {} }, DOMMatrix: class {},
     Image: class { async decode() { throw new Error("there are no pictures"); } },
     AudioContext: class { async resume() {} },
     async fetch(address, { method = "GET", headers = {}, body } = {}) {

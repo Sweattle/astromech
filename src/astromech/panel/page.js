@@ -129,21 +129,30 @@ function addBox(name, help, value, required, note = "") {
   const shows = name === about.show?.parameter;
   if (shows) box.setAttribute("aria-label", called(name));
   else label.append(element("b", called(name)));
+  // What it's for shows when it's pointed at, so the plate has only its labels.
   label.title = [help, note].filter(Boolean).join("\n");
-  box.title = value;  // a long path doesn't fit in the box
-  box.addEventListener("input", () => { box.title = box.value; });
+  box.setAttribute("aria-description", help);
+  const tell = () => { box.title = box.value || label.title; };  // a long path doesn't fit in the box
+  tell();
+  box.addEventListener("input", tell);
   box.addEventListener("change", showText);
   label.append(box);
-  // An empty box says what it's for, or why nothing filled it.
-  if (!value && (note || help)) label.append(element("span", note || help, note ? "note" : ""));
+  if (!value && note) label.append(element("span", note, "note"));  // why nothing filled it
   $(shows ? "request-box" : "fields").append(label);
   return box;
 }
 
-// Buttons that only one of is on. What comes back is used the way a box is.
-function radios(all, choices, picked) {
+// Buttons that only one of is on. What comes back is used the way a box is, and `changed`
+// is told when someone picks another.
+function radios(all, choices, picked, changed = () => {}) {
   let value;
+  function pick(wanted) {
+    if (value === wanted) return;
+    box.value = wanted;
+    changed(wanted);
+  }
   const box = {
+    focus() { (all.find((button) => button.tabIndex === 0) ?? all[0])?.focus(); },
     get value() { return value; },
     set value(wanted) {
       if (value === wanted) return;
@@ -157,13 +166,13 @@ function radios(all, choices, picked) {
     set disabled(locked) { for (const button of all) button.disabled = locked; },
   };
   all.forEach((button, number) => {
-    button.addEventListener("click", () => { box.value = choices[number].value; });
+    button.addEventListener("click", () => pick(choices[number].value));
     button.addEventListener("keydown", (event) => {
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
       if (!step) return;
       event.preventDefault();
       const next = (number + step + all.length) % all.length;
-      box.value = choices[next].value;
+      pick(choices[next].value);
       all[next].focus();
     });
   });
@@ -189,7 +198,9 @@ function addChoices(field) {
   const box = radios(all, field.choices, field.value);
   const row = document.createElement("div");
   row.className = "wide";
-  row.append(element("p", called(field.name)), element("span", field.note || field.description, field.note ? "note" : ""), group);
+  row.title = field.description;
+  group.setAttribute("aria-description", field.description);
+  row.append(element("p", called(field.name)), ...(field.note ? [element("span", field.note, "note")] : []), group);
   group.append(...all);
   $("fields").append(row);
   return box;
@@ -264,17 +275,33 @@ function build() {
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
   $("droids").hidden = !about.droids;
+  // If no droid has roles, a parameter called crew is about something else.
+  const haveCrews = Boolean(about.droids?.choices.some((choice) => choice.crew?.length));
+  const crewField = models && haveCrews && about.fields.find((field) => field.name === "crew");
+  crewWithoutBox = haveCrews ? about.droids.crew ?? "" : "";
   droid = null;
+  crewLoaded = false;
+  limitsFor = null;
+  if (crew !== null) crew.disabled = true;  // if it's open, it is about the last page
   if (about.droids) {
+    problems = {};  // they were another runbook's
     addDroids(models ? { ...about.droids, value: models.value } : about.droids);
     if (models) boxes.set("models", hold);
-    else hold.disabled = true;  // an earlier runbook picked it
+    else hold.disabled = true;  // an earlier runbook picked it, and its crew
+    crew ??= ModelPicker.on({
+      ask, play, changed: showCrew, light: (dialog) => hold.light(dialog), problems: () => problems, keep: keepCrew,
+    });
+    crewLoaded = true;
+    if (crewField) boxes.set("crew", crew);
+    const { choices, kept } = about.droids;
+    if (crewField) crew.load(choices, droid, crewField.value || null, crewField.by_variable, kept);
+    else crew.load(choices, droid, crewWithoutBox);
   }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
   for (const field of about.fields) {
-    if (field === models) continue;
+    if (field === models || field === crewField) continue;
     if (field.choices?.length) {
       boxes.set(field.name, addChoices(field));
       continue;
@@ -472,7 +499,11 @@ const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" 
 // The Droid hold: which AI does the work, and how much of its limits is used.
 const LIMITS_EVERY_MS = 300000;
 let hold = null;       // the hold's own part, once a runbook has needed it
-let droid = null;      // the picked AI
+let crew = null;       // the model picker, once a runbook has needed it
+let crewLoaded = false;  // it has this runbook's droids
+let crewWithoutBox = "";  // the crew where it has no box: the run's, or the one that the set hides
+let droid = null;      // the picked one
+let problems = {};     // AI -> what stops it from being used here
 let limitsFor = null;  // whose limits are showing
 let described = "";    // what the server says of the droid that is showing
 const CHECKS_AGAIN_MS = 1000;
@@ -483,28 +514,52 @@ let checksAsked = 0;   // tells one question about the droids from the next
 function addDroids(droids) {
   if (hold === null) {
     const hologram = DroidHologram.on($("droids"), $("droid-bay"));
-    hold = DroidHold.on($("droid-bay"), { changed: showDroid, play, quiet, hologram });
+    hold = DroidHold.on($("droid-bay"), {
+      changed: showDroid, play, quiet, hologram, pressed: () => crew.open(),
+      details: (choice, locked) => crewLoaded ? crew.details(choice, locked) : choice.details,
+    });
     getSounds().catch(() => {});  // it works without them
   }
   hold.load(droids);
 }
 
 function showDroid(choice) {
-  droid = hold.value === null ? null : choice?.value ?? null;  // Splice has no limits
+  droid = choice?.value ?? null;
   described = choice?.description ?? "";
+  if (crewLoaded) {
+    crew.show(droid);
+    if (!boxes.has("crew")) crew.value = crewWithoutBox;  // the run gets it whoever is picked
+  }
   showDroidWords();
   startChecks();
-  if (droid !== null) {
-    askLimits();
-  } else {
-    limitsFor = null;
-    showLimits([]);
-  }
   if (now) showButtons();
 }
 
+// The crew changed, or there are names for its models.
+function showCrew() {
+  if (!crewLoaded) return;  // the names came for a runbook that has gone
+  hold.problems = crew.withMixes(problems);
+  hold.pressable = boxes.has("crew") && crew.usable;
+  hold.retell();
+  showDroidWords();
+  if (whoseLimits() !== limitsFor) askLimits();
+  if (now) showButtons();
+}
+
+// Saves a droid's picks for the next time the panel opens, one after another so the last wins.
+let keeping = Promise.resolve();
+function keepCrew(value, text) {
+  keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text })).then(
+    () => { if ($("trouble").dataset.from === "keeping") trouble(null); },
+    (error) => {
+      if (error.refused) return;  // the page says how to connect again, which comes first
+      trouble("Your picks work for now, but they couldn't be saved for next time.");
+      $("trouble").dataset.from = "keeping";
+    });
+}
+
 function showDroidWords() {
-  $("droid-says").textContent = hold.held || described;
+  $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
   $("droid-says").classList.toggle("held", hold.held !== "");
 }
 
@@ -526,7 +581,9 @@ async function lookAtChecks(question) {
   try { known = await ask(question); } catch { /* it is asked again below */ }
   if (mine !== checksAsked || about.page !== page) return;
   if (known) {
-    hold.problems = known.problems;
+    problems = known.problems;
+    hold.problems = crew.withMixes(problems);
+    crew.problemsChanged();
     showDroidWords();
     if (now) showButtons();
   }
@@ -536,13 +593,28 @@ async function lookAtChecks(question) {
 addEventListener("focus", startChecks);  // you may have just signed in
 
 async function askLimits() {
-  if (droid === null) return;
-  const wanted = droid;
+  if (!crewLoaded) return;
+  const { ais } = crew, wanted = whoseLimits();
   if (limitsFor !== wanted) showLimits(null);  // never another droid's numbers
   limitsFor = wanted;
-  let limits = [];
-  try { limits = (await ask(`limits?of=${encodeURIComponent(wanted)}`)).limits; } catch { /* the page says it has none */ }
-  if (droid === wanted) showLimits(limits);
+  const all = await Promise.all(ais.map((ai) => ask(`limits?of=${encodeURIComponent(ai)}`)
+    .then(({ limits }) => limits, () => [])));  // the page says it has none
+  if (limitsFor === wanted) showLimits(crew.mixed ? worst(ais, all) : all[0] ?? []);
+}
+
+const whoseLimits = () => [droid, ...crew.ais].join();
+
+// A mix has one bar, for the limit that matters most of all that its AIs have. 5 hours is a
+// small part of a week, about an eighth, so its percentage counts for more. One that is nearly
+// used up comes before any that isn't, and between those the highest percentage wins.
+const FIVE_HOURS_COUNT = 5, NEARLY_USED_UP = 90;
+function worst(ais, all) {
+  const weight = ({ name, used }) => used >= NEARLY_USED_UP ? used * 100 : name === "5 hours" ? used * FIVE_HOURS_COUNT : used;
+  const [most] = all.flatMap((limits, number) => limits.map((limit) => ({ ...limit, ai: ais[number] })))
+    .filter(({ used }) => used !== null).sort((a, b) => weight(b) - weight(a));
+  if (!most) return [];
+  const { details } = about.droids.choices.find((choice) => choice.value === most.ai);
+  return [{ name: `${details.title} · ${most.name.toLowerCase()}`, used: most.used }];
 }
 
 // 20 lights, 5% each: the first 14 are green, the next 4 yellow and the last 2 red.
@@ -550,7 +622,9 @@ async function askLimits() {
 // One that couldn't be read comes without a number, and says "Not available".
 function showLimits(limits) {
   const limitOf = (name) => limits?.find((one) => one.name === name);
-  const names = limits?.length ? ["5 hours", "Week", "Month"].filter(limitOf) : ["5 hours", "Week"];
+  const order = ({ name }) => ["5 hours", "Week", "Month"].indexOf(name);
+  const names = limits?.length ? [...limits].sort((a, b) => order(a) - order(b)).map(({ name }) => name)
+    : crew.mixed ? ["Limits"] : ["5 hours", "Week"];
   $("limits").replaceChildren(...names.map((name) => {
     const limit = limitOf(name), used = limit?.used ?? null;
     const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");
@@ -636,7 +710,7 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
 }
 
 // The Droid hold's sounds, and how loud each is. They are only for what you press.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, servo: 0.68 };
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 async function getSounds() {
@@ -647,14 +721,17 @@ async function getSounds() {
   }));
 }
 
+// Gives how many milliseconds it takes to be heard, for a movement that keeps time with it.
 function play(name) {
-  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return;
+  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return 0;
+  if (navigator.userActivation?.hasBeenActive === false) return 0;  // it would wait, and sound at your first press
   wakeSpeaker();
   playing.get(name)?.stop();
   const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name) });
   sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
   sound.start();
   playing.set(name, sound);
+  return speaker.state === "running" ? Math.min(60, (speaker.outputLatency || 0) * 1000) : 0;
 }
 
 function quiet() {

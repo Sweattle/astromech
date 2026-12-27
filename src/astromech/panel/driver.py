@@ -22,12 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
-from ..models import Choice
+from ..models import Choice, Model
 from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..runs import describe_failed
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
-from .limits import READERS
+from .limits import DROIDS
 from .lights import lights
 from .times import read_times
 
@@ -193,10 +193,12 @@ class Driver:
         field = self._droid_field()
         if field is None:
             return None
-        now = self._now()["parameters"] or {}
-        shown = self._as_last_time(field)
+        run = self._now()["parameters"]
+        if run is None:  # what the last job had, if it can be picked again
+            last = self._last_parameters(field)
+            run = last if last.get(field.name) in [choice.value for choice in field.choices] else {}
         return {"choices": _field_for_page(field)["choices"],
-                "value": now.get(field.name, shown.value)}
+                "value": run.get(field.name, field.value), "crew": run.get("crew", "")}
 
     def checks(self) -> dict[str, Callable[[], str]] | None:
         """How to find out if each droid can be used, for those that say. None if it has
@@ -206,18 +208,27 @@ class Driver:
             return None
         return {choice.value: choice.check for choice in field.choices if choice.check}
 
+    def models(self) -> dict[str, Callable[[], Sequence[Model]]] | None:
+        """How to find out which models each droid could use, for those that say."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.models for choice in field.choices if choice.models}
+
     def _droid_field(self) -> Field | None:
         field = next((field for field in self._fields if field.name == "models"), None)
         if field is None or not field.choices or not {
-                choice.value for choice in field.choices} <= set(READERS):
+                choice.value for choice in field.choices} <= DROIDS:
             return None
         return field
 
+    def _last_parameters(self, field: Field) -> dict[str, str]:
+        """What the newest run was given, if this field is to start as it was then."""
+        newest = self.newest_run() if field.remember else None
+        return newest["run"]["parameters"] if newest else {}
+
     def _as_last_time(self, field: Field) -> Field:
-        if not field.remember:
-            return field
-        newest = self.newest_run()
-        value = newest["run"]["parameters"].get(field.name) if newest else None
+        value = self._last_parameters(field).get(field.name)
         known = value in [choice.value for choice in field.choices]
         return replace(field, value=value) if value is not None and known else field
 
@@ -490,11 +501,11 @@ class Driver:
 
 
 def _field_for_page(field: Field) -> dict[str, Any]:
-    """The field as the page gets it. A choice's check is code, so it stays here."""
+    """The field as the page gets it. A choice's check and models are code, so they stay here."""
     shown = asdict(replace(field, choices=tuple(
-        replace(choice, check=None) for choice in field.choices)))
+        replace(choice, check=None, models=None) for choice in field.choices)))
     for choice in shown["choices"]:
-        del choice["check"]
+        del choice["check"], choice["models"]
     return shown
 
 
