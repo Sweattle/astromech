@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import astromech
 from astromech.cli import EXIT_USAGE, main
 from astromech.scomp import ScompServer, find_log, read_news, watch
 
@@ -124,6 +125,16 @@ def test_the_page_and_its_files_are_served(server: ScompServer) -> None:
         assert headers["Content-Security-Policy"].startswith("default-src 'self'")
 
 
+@pytest.mark.parametrize("name", [
+    "frame-gunmetal.webp", "key.webp", "nameplate.webp", "plate.webp", "readout.webp", "screen.webp",
+])
+def test_the_panel_artwork_is_served(server: ScompServer, name: str) -> None:
+    parts = Path(astromech.__file__).parent / "panel" / "parts"
+    status, headers, body = _ask(server, f"/parts/{name}")
+    assert (status, headers["Content-Type"]) == (200, "image/webp")
+    assert body == (parts / name).read_bytes()
+
+
 def test_new_lines_arrive_while_the_run_is_going(server: ScompServer, log: RunLog) -> None:
     position = 0
     for text in ["first", "second"]:
@@ -168,6 +179,8 @@ def test_with_a_secret_only_its_address_shows_the_page(log: RunLog) -> None:
 
             assert server.page_url == f"{server.url}s3cret/"
             assert status("/s3cret/lines") == status("/s3cret/") == 200
+            assert status("/s3cret/parts/key.webp") == 200
+            assert status("/parts/key.webp") == status("/other/parts/key.webp") == 404
             assert status("/lines") == status("/s3cretlines") == status("/other/lines") == 404
         finally:
             server.shutdown()
@@ -185,7 +198,10 @@ def test_nothing_can_be_changed(server: ScompServer, log: RunLog, method: str) -
     assert log.path.read_bytes() == before
 
 
-@pytest.mark.parametrize("path", ["/build-1.log", "/../cli.py", "/reader.py", "/page.html"])
+@pytest.mark.parametrize("path", [
+    "/build-1.log", "/../cli.py", "/reader.py", "/page.html",
+    "/parts/room.webp", "/parts/../page.css",
+])
 def test_no_other_file_is_served(server: ScompServer, path: str) -> None:
     assert _ask(server, path)[0] == 404
 

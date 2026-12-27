@@ -33,6 +33,13 @@ _PAGES |= {
     for file in (_HERE / "monaco").rglob("*") if file.suffix in _KINDS
 }
 
+_PANEL_PARTS = _HERE.parent / "panel" / "parts"
+_ARTWORK = {
+    f"/parts/{name}": _PANEL_PARTS / name
+    for name in ("frame-gunmetal.webp", "key.webp", "nameplate.webp", "plate.webp",
+                 "readout.webp", "screen.webp")
+}
+
 # Each CLI's own stream, kept beside the log as <run id>.<name>.cli
 _CLIS = ("claude-code", "codex", "grok", "gemini", "copilot")
 
@@ -77,6 +84,8 @@ class _Handler(LocalPageHandler):
         if path in _PAGES:
             name, kind = _PAGES[path]
             self.send(200, kind, (_HERE / name).read_bytes())
+        elif path in _ARTWORK:
+            self.send(200, "image/webp", _ARTWORK[path].read_bytes())
         elif path == "/lines":
             self._send_lines(self.server.log, parse_qs(address.query).get("from", ["0"])[0])
         elif path.startswith("/cli/") and path[5:] in _CLIS:
