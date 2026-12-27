@@ -38,6 +38,7 @@ from .agent import (
 )
 from .answers import last_object
 from .candidate import all_files
+from .clilog import keeping
 from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
@@ -156,7 +157,8 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     with _private() as (private, environment):
         warned = run_agent(_command(agy, role, answer_format, folder, private), message, role,
-                           folder, add, environment)
+                           folder, keeping(log, role.speaker, "gemini", add),
+                           environment)
     if final.get("status") != "SUCCESS":
         reason = final.get("error") or warned or final.get("status") or "it gave no reason"
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")

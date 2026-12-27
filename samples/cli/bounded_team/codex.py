@@ -31,6 +31,7 @@ from .agent import (
     AgentStopped, BadAnswer, NoAnswer, NotStarted, Role, as_typed, ask_tool, clean_environment,
     problems_in, run_agent, tells_if_not_started,
 )
+from .clilog import keeping
 from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
@@ -148,7 +149,8 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
             *(part for name in _OFF for part in ("--disable", name)),
             "--output-schema", str(wanted), "--cd", str(folder), "-",
         ]
-        said = run_agent(command, prompt, role, folder, watch.add, _environment())
+        said = run_agent(command, prompt, role, folder,
+                         keeping(log, role.speaker, "codex", watch.add), _environment())
     if watch.failed or not watch.finished:
         reason = watch.failed or watch.error or said or "it gave no reason"
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")

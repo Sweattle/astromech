@@ -34,6 +34,7 @@ from typing import Any, ParamSpec
 from astromech.processtree import ProcessTree, StopSignals, ask_program
 
 from . import usage as tokens_used
+from .clilog import keeping
 from .agentlog import AgentLog
 from .runlog import RunLog, Speaker
 
@@ -220,7 +221,8 @@ def _run(
         if event.get("type") == "result":
             results.append(event)
 
-    said = run_agent(command, prompt, role, folder, add, clean_environment())
+    said = run_agent(command, prompt, role, folder,
+                     keeping(log, role.speaker, "claude-code", add), clean_environment())
     if not results:
         raise AgentStopped(f"the {role.speaker.value} ended without reporting back: "
                            f"{said or 'it gave no reason'}")

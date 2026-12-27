@@ -19,6 +19,7 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import CLAUDE_CODE, clean_environment
 from .candidate import set_aside
+from .clilog import forget_older
 from .roles import CREWS, crew, plain_model
 from .runlog import Level, RunLog, Speaker
 from .vendors import vendor
@@ -87,6 +88,7 @@ class CheckSetup:
         state = path_parameter(ctx.parameters, "state")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
         log = open_log(ctx)
+        forget_older(state, ctx.run_id)  # CLI streams are kept for the latest job only
 
         lens_problems = setup_problems(ctx.parameters)
         problems = [

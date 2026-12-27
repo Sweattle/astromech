@@ -33,6 +33,7 @@ from .agent import (
     clean_environment, read_event, run_agent, tells_if_not_started,
 )
 from .agentlog import AgentLog
+from .clilog import keeping
 from .answers import last_object
 from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import RunLog, Speaker
@@ -128,8 +129,8 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     began = time.monotonic()
     prompt = f"{_RULES}\n\n{prompt}\n\n{_FORMAT}{json.dumps(answer_format)}\n"
     with _environment() as environment:
-        said = run_agent(_command(grok, role, tools, folder), prompt, role, folder, add,
-                         environment)
+        said = run_agent(_command(grok, role, tools, folder), prompt, role, folder,
+                         keeping(log, role.speaker, "grok", add), environment)
     if said.startswith("warning:"):
         said = ""  # on Windows it always warns about its sandbox
     if not results:

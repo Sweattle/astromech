@@ -31,6 +31,8 @@ class LocalPageServer(ThreadingHTTPServer):
 class LocalPageHandler(BaseHTTPRequestHandler):
     server: LocalPageServer
     page_name = "This page"
+    # The page may only use its own files, so text in a log can't load anything.
+    policy = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 
     def own_hosts(self) -> tuple[str, str]:
         port = self.server.server_port
@@ -53,9 +55,7 @@ class LocalPageHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        # The page may only use its own files, so text in a log can't load anything.
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", self.policy)
         self.end_headers()
         self.wfile.write(body)
 
