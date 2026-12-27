@@ -77,6 +77,21 @@ test("a droid that isn't ready holds Run, and only an answer lets it go", async 
   assert.equal(count("checks"), asked);  // it knows, so it stops
 });
 
+test("a droid that can't be used lights both lamps and takes the small monitor, until it can", async () => {
+  const { page } = await opened({ checks: checked({ Codex: SIGNED_OUT }) });
+  const lit = () => ["red-light", "blue-light"].map((id) => page.$(id).classList.contains("on"));
+  assert.deepEqual(lit(), [true, true]);
+  assert.match(page.$("page-words").textContent, /aren't the droids you're looking for.*Codex is signed out/s);
+  await page.second();  // the next look at the run leaves them be
+  assert.deepEqual(lit(), [true, true]);
+
+  page.answers.checks = checked();
+  page.hear({ type: "focus" });
+  await page.settle();
+  assert.deepEqual(lit(), [false, false]);
+  assert.equal(page.$("page-words").textContent, "");
+});
+
 test("a droid that isn't picked, or a run that has its droid, isn't held back", async () => {
   const other = await opened({ checks: checked({ Grok: "Grok is signed out" }) });
   assert.equal(other.start.disabled, false);

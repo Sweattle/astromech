@@ -680,7 +680,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
+until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -707,7 +707,8 @@ Round 1 Build stops and asks you, and after Round 2 it gives up.
 
 **Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
 Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
-which can have a different AI for each role. Pick before you choose **Run**. The two keys swap
+which can have a different AI for each role. **QW-3N** (Qwen), **DP-S3k** (DeepSeek) and **C0-PLT** (GitHub Copilot) have
+their keys but can't run a job yet, and **Run** stays off while one is picked. Pick before you choose **Run**. The two keys swap
 between the droids you used last, and the **Droid Bay** latch brings out the rest. With the
 keyboard, use Tab and the arrow keys, Space or Enter to pick, and Escape to put the bay away.
 During a run the latch says **Locked**.

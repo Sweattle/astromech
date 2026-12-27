@@ -11,3 +11,4 @@ Color references for UI badges.
 | **GM-N1 · Gemini** | Blue `#4285F4` with red `#EA4335`, yellow `#FBBC05`, and green `#34A853` indicators. |
 | **DF-LT · Default** | Sage-green shell `#6D8B70`, graphite joints `#292D33`, and brushed steel trim `#B3BAC0`. |
 | **DeepSeek** | Vivid blue `#4D6BFE`, off-white, and navy, with a rounded whale-inspired silhouette. |
+| **CØ-PLT · Copilot** | Pilot's yellow `#F2B705` and navy `#1C2748`, brushed steel, with a blue `#2F9BE0` porthole ring. |

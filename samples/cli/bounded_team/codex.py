@@ -74,11 +74,11 @@ def not_ready() -> str:
     """
     codex = find()
     if codex is None:
-        return "Codex isn't installed: install it and sign in, or pick another AI"
+        return "Codex isn't installed. Install it and sign in, or pick another droid."
     done = ask_tool([*codex, "login", "status"], _environment())
     # Its words come first: a .cmd file that starts it can lose its exit code.
     if done and re.search("^Not logged in", done.stdout + done.stderr, re.MULTILINE):
-        return f"Codex is signed out: run `{as_typed(codex)} login`"
+        return f"Codex is signed out. Run `{as_typed(codex)} login`, or pick another droid."
     if done and done.returncode == 0:
         return ""
     raise NoAnswer("Codex", f"{as_typed(codex)} login status")

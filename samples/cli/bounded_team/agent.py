@@ -394,7 +394,7 @@ def not_ready(claude: Sequence[str] = ("claude",)) -> str:
     """
     command = _found(claude)
     if command is None:
-        return "Claude Code isn't installed: install it and sign in, or pick another AI"
+        return "Claude Code isn't installed. Install it and sign in, or pick another droid."
     done = ask_tool([*command, "auth", "status"], clean_environment())
     try:
         signed_in = json.loads(done.stdout)["loggedIn"] if done else None
@@ -402,7 +402,7 @@ def not_ready(claude: Sequence[str] = ("claude",)) -> str:
         signed_in = None
     if not isinstance(signed_in, bool):
         raise NoAnswer("Claude", "claude auth status")
-    return "" if signed_in else "Claude is signed out: run `claude auth login`"
+    return "" if signed_in else "Claude Code is signed out. Run `claude auth login`, or pick another droid."
 
 
 def problems_in(check: Callable[[], str]) -> list[str]:

@@ -68,12 +68,12 @@ def not_ready() -> str:
     """
     grok = find()
     if grok is None:
-        return "Grok isn't installed: install it and sign in, or pick another AI"
+        return "Grok isn't installed. Install it and sign in, or pick another droid."
     said = _models(grok)  # it exits with 0 either way, so only its words count
     if re.search("^You are logged in", said, re.MULTILINE):
         return ""
     if re.search("^You are not authenticated", said, re.MULTILINE):
-        return f"Grok is signed out: run `{as_typed(grok)} login`"
+        return f"Grok is signed out. Run `{as_typed(grok)} login`, or pick another droid."
     raise NoAnswer("Grok", f"{as_typed(grok)} models")
 
 

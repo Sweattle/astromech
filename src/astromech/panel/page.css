@@ -320,6 +320,10 @@ input:disabled { opacity: .7; }
 #comlink:focus-visible { border-radius: 50%; }
 #comlink[aria-pressed=false]::after { content: ""; position: absolute; left: 8%; right: 8%; top: calc(50% - 1.5px); height: 3px; border-radius: 2px; background: #ff4a36; box-shadow: 0 0 3px #000; transform: rotate(-45deg); }
 #comlink i { position: absolute; inset: 0; border-radius: 50%; opacity: 0; transition: opacity .4s; background: url(parts/comlink-on.webp) center / 100% 100%; box-shadow: 0 0 12px 1px #5b9dff99; }
+/* A droid that can't be used: a title, and under it what to do */
+#page-words.nope { text-align: center; white-space: normal; overflow-wrap: normal; }
+#page-words.nope b { font-size: 17px; line-height: 1.3; text-transform: uppercase; }
+#page-words.nope small { display: block; margin-top: 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 #side .plate:has(#blue-light.on) #comlink i { opacity: 1; }
 
 /* The whole log */

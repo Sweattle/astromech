@@ -772,8 +772,9 @@ def test_picks_that_cannot_be_saved_leave_the_others_alone(
 
 
 def test_splice_is_a_mix_of_the_others() -> None:
-    *ais, splice = MODELS.choices
-    assert splice.value == SPLICE and SPLICE not in READERS
+    splice = next(choice for choice in MODELS.choices if choice.value == SPLICE)
+    ais = [one for one in MODELS.choices if one.crew and one is not splice]
+    assert SPLICE not in READERS
     assert {role.ai for role in splice.crew} <= {choice.value for choice in ais} == set(READERS)
     assert not any(role.ai for choice in ais for role in choice.crew)
 
@@ -1081,7 +1082,7 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
     kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
-    assert sum(name.endswith(".mp3") for name in parts) == 5
+    assert sum(name.endswith(".mp3") for name in parts) == 6
     for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]

@@ -561,10 +561,26 @@ function keepCrew(value, text) {
 function showDroidWords() {
   $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
   $("droid-says").classList.toggle("held", hold.held !== "");
+  warnDroid();
 }
 
 // Why a run can't start with what is picked, if it can't.
 const heldBack = () => boxes.get("models")?.held ?? "";
+
+// The small monitor's title for a droid that can't be used. Under it is why.
+const NOT_THESE = "These aren't the droids you're looking for";
+let warned = null;  // the droid it has sounded for
+
+// A droid that can't be used lights Failed and Needs you, takes the small monitor, and
+// sounds once when it is picked.
+function warnDroid() {
+  const held = heldBack() && droid;
+  if (held && held !== warned) play("nope");
+  warned = held || null;
+  if (!now) return;
+  showLights();
+  showPage();
+}
 
 // Whether each droid can be used here. This has the server find out, which it does in the
 // background, and then looks until it is done.
@@ -650,8 +666,9 @@ const BAD = ["failed", "stopped", "changed", "unknown"];
 
 function showLights() {
   const waiting = now.state === "waiting";
-  $("red-light").classList.toggle("on", BAD.includes(now.state));
-  $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
+  const held = heldBack() !== "";
+  $("red-light").classList.toggle("on", held || BAD.includes(now.state));
+  $("blue-light").classList.toggle("on", held || waiting || Boolean(now.link?.your_turn));
   callOut(waiting ? `${now.run_id} ${now.stage} ${now.buttons.includes("approve")}` : now.link?.your_turn ? `${now.run_id} next` : "");
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
@@ -709,8 +726,8 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
-// The Droid hold's sounds, and how loud each is. They are only for what you press.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68 };
+// The Droid hold's sounds, and how loud each is. "nope" is for a droid that can't be used.
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 async function getSounds() {
@@ -798,11 +815,17 @@ function showPage() {
   const { state } = now;
   const hidePage = state === "running" || (state === "succeeded" && !now.link?.your_turn);
   const link = hidePage ? null : now.link;
-  const words = (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
+  const why = heldBack(), held = why !== "";
+  const words = held ? NOT_THESE + why
+    : (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
   const open = $("open-page");
   const pictured = link?.picture === "ready" && pictureOf === link.url;
   $("page-logo").hidden = Boolean(words);
-  if ($("page-words").textContent !== words) $("page-words").textContent = words;
+  if ($("page-words").textContent !== words) {
+    if (held) $("page-words").replaceChildren(element("b", NOT_THESE), element("small", why));
+    else $("page-words").textContent = words;
+  }
+  $("page-words").classList.toggle("nope", held);
   $("page-words").classList.toggle("address", words === link?.url);
   $("page-picture").hidden = !pictured || words !== link.url;
   $("page-name").textContent = link?.name ?? "";

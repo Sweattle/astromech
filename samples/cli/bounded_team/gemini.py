@@ -83,13 +83,13 @@ def not_ready() -> str:
     """
     agy = find()
     if agy is None:
-        return "Gemini's tool, agy, isn't installed: install it and sign in, or pick another AI"
+        return "Gemini isn't installed. Install its tool, agy, and sign in, or pick another droid."
     done = _says(agy, "login", "--status")
     if done and done.returncode == 0:
         return ""
     # It exits with 1 when it is offline too, and then says it could not verify the sign-in.
     if done and re.search(r"\bnot signed in\b", done.stdout + done.stderr, re.IGNORECASE):
-        return f"Gemini is signed out: run `{as_typed(agy)} login`"
+        return f"Gemini is signed out. Run `{as_typed(agy)} login`, or pick another droid."
     raise NoAnswer("Gemini", f"{as_typed(agy)} login --status")
 
 
