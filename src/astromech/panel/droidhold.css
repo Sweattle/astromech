@@ -1,0 +1,149 @@
+/* The Droid hold's machinery: droidhold.js builds it, and droidmachine.js draws over most of
+   it in 3D. Its pictures are in parts/. Sizes are in hundredths of its width (cqw), or in
+   percentages, so it can be any size. */
+#droid-bay { position: absolute; inset: 0 0 auto; height: 237px; overflow: clip; container-type: inline-size; text-align: left; user-select: none; }
+/* As big as the whole hold, so the parts line up with its plate. Both clip, because something
+   hidden can still be scrolled, and the parts would no longer line up. */
+#droid-bay .well { position: relative; width: 100%; aspect-ratio: 274 / 350; overflow: clip; isolation: isolate; line-height: 1; }
+#droid-bay button { padding: 0; border: 0; color: inherit; background: none; touch-action: manipulation; }
+
+/* The opening, and what is behind it */
+#droid-bay .shaft {
+  position: absolute; inset: 0; perspective: 142cqw; perspective-origin: 50% 32.9%; clip-path: inset(9.3% 4.5% 43.5% round 1.6cqw);
+  background: linear-gradient(90deg, #080a0b 4%, #584f42 6%, #161819 7%, #0a0c0e 9%, transparent 12% 88%, #08090a 91%, #17191c 93%, #504738 94%, #07090a 96%), url(parts/droid-bay.webp) center 17.6% / 91% 57% no-repeat #090b0c;
+}
+#droid-bay .bezel {
+  position: absolute; inset: 9.3% 4.5% 43.5%; border-radius: 1.6cqw; pointer-events: none;
+  box-shadow: 0 0 0 .32cqw #080707, 0 .27cqw .17cqw .47cqw #a1937c, 0 -.3cqw .2cqw .55cqw #201d19, inset 0 1.1cqw 1.8cqw #000d, inset 0 -.5cqw .8cqw #000b;
+}
+#droid-bay .rail {
+  position: absolute; top: 8%; bottom: 42%; width: 7.6%;
+  background: linear-gradient(90deg, #090a0b, #6b6156 8%, #211f1e 12% 29%, #846749 30%, #f3dbb4 35%, #635545 44%, #191716 48% 64%, #887c69 68%, #242322 79%, #0a0b0b);
+}
+#droid-bay .rail.left { left: 4.5%; }
+#droid-bay .rail.right { right: 4.5%; transform: scaleX(-1); }
+#droid-bay .rail::before { content: ""; position: absolute; left: 20%; top: 20%; width: 12%; height: 57%; background: linear-gradient(transparent, #ffba48 12%, #ffebaa 30%, #e27918 85%, transparent); box-shadow: 0 0 1.6cqw #ff9222, 0 0 3.6cqw .6cqw #fd780664; }
+#droid-bay .rail::after { content: ""; position: absolute; inset: 0 76% 0 6%; background: repeating-linear-gradient(#0c0d10 0 .7cqw, #6d665a .7cqw 1cqw); }
+
+/* The carrier, and the two plates it holds */
+#droid-bay .carrier { position: absolute; inset: 0; transform-style: preserve-3d; transform-origin: 50% 32.9%; }
+#droid-bay .runner { position: absolute; top: -43%; width: 4.8%; height: 100%; background: linear-gradient(90deg, #b4a28a, #645848 15%, #292625 23%, #8a765c 48%, #191612 56%, #070708); }
+#droid-bay .runner.left { left: 4.6%; transform: rotateY(90deg); transform-origin: left center; }
+#droid-bay .runner.right { right: 4.6%; transform: rotateY(-90deg); transform-origin: right center; }
+#droid-bay .crossbar {
+  position: absolute; left: 3%; top: 4.1%; width: 94%; height: 5.3%; transform-style: preserve-3d;
+  background: linear-gradient(#141313, #655748 13%, #bca789 20%, #403b36 32%, #211e1d 65%, #87725c 76%, #141310 87%);
+  box-shadow: 0 1.3cqw 1.5cqw #000c, inset 0 .2cqw .25cqw #d3c0a4;
+}
+#droid-bay .crossbar::before, #droid-bay .crossbar::after {
+  content: ""; position: absolute; left: -2%; top: -28%; bottom: -28%; width: 9%; border: .35cqw solid #61564b; border-radius: 14%;
+  background: linear-gradient(#171719, #827667 14%, #443f39 20%, #201f1e 70%, #0b0c0d 77%, #73655a); box-shadow: 0 .25cqw .45cqw #000;
+}
+#droid-bay .crossbar::after { left: auto; right: -2%; }
+#droid-bay .crossbar i { position: absolute; inset: 100% 0 auto; height: 4cqw; transform: rotateX(-90deg); transform-origin: top; background: linear-gradient(#816c50, #27201b 20%, #473b2e 65%, #0c0b09); }
+#droid-bay .crossbar i + i { inset: auto 0 100%; transform: rotateX(90deg); transform-origin: bottom; }
+#droid-bay .deck { position: absolute; inset: 0; clip-path: inset(9.3% 4.5% 43.5% round .6cqw); background: url(parts/droid-hold.webp) center / 100% 100% no-repeat; }
+#droid-bay .deck.all { background: url(parts/droid-steel.webp) center / 50% auto; }
+#droid-bay .deck::after { content: ""; position: absolute; inset: 9.3% 4.5% 43.5%; border-radius: 1.5cqw; pointer-events: none; box-shadow: inset 0 .38cqw .14cqw #c2b8a7, inset 0 -.48cqw .18cqw #766954, inset 0 -.85cqw .15cqw #101114; }
+#droid-bay .shade { position: absolute; inset: 0; z-index: 6; width: 100%; height: 100%; pointer-events: none; filter: blur(.65cqw); }
+#droid-bay .receivers::before, #droid-bay .receivers::after { content: ""; position: absolute; left: 5.6%; top: 28.1%; width: 5.2%; height: 9.6%; border-radius: .6cqw; background: #171513; box-shadow: inset 0 0 0 .55cqw #786958, inset 0 1cqw 1cqw #060607; }
+#droid-bay .receivers::after { left: auto; right: 5.6%; }
+
+/* The keys: --paint is a key's colour and --lit the same when it is on, --ink and --glow its emblem's */
+#droid-bay .quick { position: absolute; left: 10%; top: 12.85%; width: 23%; height: 42%; display: grid; grid-template-rows: 1fr 1fr; }
+#droid-bay .rack {
+  position: absolute; left: 5%; top: 10%; width: 90%; height: 45%; padding: 3cqw 0 0; display: grid; grid-template: 1fr 1fr / repeat(2, 34%); justify-content: center; border-radius: 2cqw;
+  background: linear-gradient(135deg, #ffffff0b, #04090f88), url(parts/droid-steel.webp) center / 55% auto; box-shadow: inset 0 0 0 .35cqw #8b8071, 0 .7cqw 1cqw #111, inset 0 0 2cqw #111;
+}
+#droid-bay .rack.five { grid-template-columns: repeat(3, 29%); }
+#droid-bay .switch { position: relative; display: flex; flex-direction: column; align-items: center; }
+/* The last row is in the middle when it isn't full. */
+#droid-bay .rack:not(.five) .switch:nth-child(odd):last-child, #droid-bay .rack.five .switch:nth-child(n+4) { left: 50%; }
+#droid-bay .key { position: relative; display: grid; place-items: center; width: 72%; aspect-ratio: 1; border-radius: 12%; background: url(parts/switch-off.webp) center / 100% 100%; box-shadow: 0 .6cqw .7cqw #0009; }
+#droid-bay .rack .key { width: 55%; }
+#droid-bay .rack.five .key { width: 62%; }
+#droid-bay .plastic { position: absolute; inset: 9%; display: grid; place-items: center; border-radius: 10%; background: var(--paint) url(parts/switch-off.webp) center / 121% 121%; background-blend-mode: multiply; box-shadow: inset 0 0 .65cqw #0006; transition: transform 65ms; }
+#droid-bay .plastic svg { width: 64%; height: 64%; fill: var(--ink); }
+#droid-bay .switch:hover:enabled .plastic { transform: translateY(-.1cqw); }
+#droid-bay .switch:active:enabled .plastic { transform: translateY(.55cqw) scale(.96); }
+#droid-bay .legend { margin-top: 1.7cqw; font-size: 4cqw; letter-spacing: .02em; white-space: nowrap; color: #aaa59a; text-shadow: 0 .3cqw .24cqw #181412; transform: scaleX(.82); }
+#droid-bay .rack .legend { transform: scaleX(.76); }
+#droid-bay [aria-checked=true] .plastic { background-color: var(--lit); background-image: url(parts/switch-on.webp); box-shadow: inset 0 0 .65cqw #37261955; filter: brightness(1.1); }
+#droid-bay [aria-checked=true] .plastic svg { fill: var(--glow); filter: drop-shadow(0 -.24cqw .08cqw #25190c99) drop-shadow(0 0 .9cqw var(--glow)); }
+#droid-bay [aria-checked=true] .legend { color: #fff; }
+
+/* The medallion. It is a coin on an axle, and two pistons push it out to turn over. */
+#droid-bay .socket { position: absolute; z-index: 3; left: 37.9%; top: 13.9%; width: 48%; aspect-ratio: 1; perspective: 165cqw; perspective-origin: 50% 83%; pointer-events: none; }
+#droid-bay .bearing {
+  position: absolute; inset: 3%; border-radius: 50%; box-shadow: inset 0 1.6cqw 2.6cqw #000, 0 .8cqw 1.4cqw #000;
+  background: radial-gradient(circle, #1e2021 0 9%, #665e52 10%, #191a1a 12% 20%, #080908 21% 29%, transparent 30% 53%, #0c0d0e 54% 59%, #51483f 60%, #151313 64%), repeating-conic-gradient(#151617 0deg 5deg, #353331 6deg 7deg, #0a0b0b 9deg 12deg);
+}
+#droid-bay .disc-shadow { position: absolute; pointer-events: none; }
+#droid-bay .piston {
+  position: absolute; top: 46%; width: 14%; height: 7.6%; border-radius: 15%; transform: scaleX(.25); box-shadow: 0 .5cqw .55cqw #000;
+  background: repeating-linear-gradient(90deg, transparent 0 14%, #231d18 15% 17%, #ffe9a880 18% 21%), linear-gradient(#161514, #786b59 18%, #d1bd99 29%, #5c5549 43%, #191918 80%, #5e5141);
+}
+#droid-bay .piston.left { right: 96%; transform-origin: right; }
+#droid-bay .piston.right { left: 96%; transform-origin: left; }
+#droid-bay .yoke, #droid-bay .coin { position: absolute; inset: 0; transform-style: preserve-3d; }
+#droid-bay .axle { position: absolute; left: -3%; top: 45.5%; width: 106%; height: 9%; border-radius: .6cqw; background: linear-gradient(#31291f, #c3ad8d 15%, #e6d8bf 22%, #786651 41%, #271d16 80%, #615445); box-shadow: 0 .5cqw .7cqw #000; }
+#droid-bay .axle::before, #droid-bay .axle::after { content: ""; position: absolute; left: -1%; top: -32%; width: 5%; height: 164%; border: .28cqw solid #201c17; border-radius: .65cqw; background: linear-gradient(#181612, #c1ae8f 20%, #625647 35%, #473927 61%, #171513 89%, #7b6c58); }
+#droid-bay .axle::after { left: auto; right: -1%; }
+#droid-bay .side { position: absolute; inset: 0; border-radius: 50%; backface-visibility: hidden; transform: translateZ(1.8cqw); background: radial-gradient(circle, #272625 61%, #a98862 66%, #473e32 68%, transparent 69%); }
+#droid-bay .side.back { transform: rotateX(180deg) translateZ(1.8cqw); }
+#droid-bay .side img { width: 100%; height: 100%; filter: contrast(1.12) brightness(1.08); }
+#droid-bay .side::after { content: ""; position: absolute; inset: 2%; border-radius: 50%; background: radial-gradient(ellipse at var(--shine-x) var(--shine-y), #fff3ce, transparent 55%); opacity: var(--shine, 0); }
+/* Splice's red eye */
+#droid-bay .side.splice::after { inset: 15.8% 49.5% 64.2% 30.5%; background: radial-gradient(#ffb082, #ff2412aa 29%, #ff120037 55%, transparent 72%); mix-blend-mode: screen; opacity: var(--optic, 0); }
+#droid-bay .reed { position: absolute; left: 47.8%; top: calc(50% - 1.825cqw); width: 4.4%; height: 3.65cqw; border-block: .36cqw solid #ad916d; backface-visibility: hidden; background: repeating-linear-gradient(90deg, #241c15 0 12%, #9d805d 19%, #d1b087 23%, #5a4934 33%); }
+
+/* The bolts that hold a plate in place */
+#droid-bay .bolts { position: absolute; inset: 0; pointer-events: none; }
+#droid-bay .bolts i { position: absolute; left: .12%; top: 27.45%; width: 4.65%; height: 10.9%; border-radius: .55cqw; background: linear-gradient(#706457, #141412 9%, #050505 15% 83%, #433c33 93%, #8d7b67); box-shadow: inset 0 0 .45cqw #000, 0 .35cqw .42cqw #0b0b0b; }
+#droid-bay .bolts i + i { left: auto; right: .12%; transform: scaleX(-1); }
+#droid-bay .bolts i::before { content: ""; position: absolute; inset: 23% 0; background: linear-gradient(#181716, #a99982 15%, #4a433c 30%, #141311 40% 63%, #918373 73%, #292523 88%); }
+#droid-bay .bolts b { position: absolute; left: 101%; top: 27%; width: 106%; height: 52%; border: .5cqw solid #827464; border-radius: .45cqw; background: repeating-linear-gradient(135deg, #221e19 0 .98cqw, #ab7e3d 1cqw 2cqw); box-shadow: 0 .5cqw .6cqw #000; }
+
+/* The latch opens the bay. It is cut to its picture's shape, which would cut its outline off
+   too, so its place has the outline. */
+#droid-bay .latch-place { position: absolute; left: 36.9%; top: 56.5%; width: 26.2%; height: 11%; display: grid; align-items: center; }
+#droid-bay .latch-place:has(:focus-visible) { outline: 2px solid #ffe4a3; outline-offset: -1px; border-radius: 5px; }
+#droid-bay .latch { position: relative; width: 100%; aspect-ratio: 148 / 77; border-radius: 15%; outline: none; background: url(parts/droid-latch.webp) center / 100% 100%; clip-path: polygon(0 0, 96% 0, 96% 87%, 74% 87%, 73% 96%, 32% 96%, 31% 86%, 0 86%); transition: transform 80ms; }
+#droid-bay .latch:hover:enabled { filter: brightness(1.15); }
+#droid-bay .latch:active:enabled { transform: translateY(.65cqw) scale(.96); filter: brightness(1.35); }
+#droid-bay .latch::before { content: ""; position: absolute; left: 19%; top: 43%; width: 6%; height: 11%; border-radius: 50%; transform: translate(-50%, -50%); background: #fff6b7; box-shadow: 0 0 1cqw .4cqw #ffbe30, 0 0 2.4cqw 1cqw #ff7804aa, 0 0 6cqw 2cqw #ff670033; }
+#droid-bay .latch.worded span { position: absolute; left: 28%; right: 16%; top: 26%; height: 27%; display: grid; place-items: center; font-size: 3.5cqw; letter-spacing: .06em; text-transform: uppercase; text-shadow: 0 -.16cqw .05cqw #fff8, 0 .28cqw #625646, 0 .52cqw #201c19, .16cqw .8cqw .55cqw #000; background: linear-gradient(#3c352e, #453c32, #39312a); }
+#droid-bay .moving .latch { transform: translateY(.55cqw); filter: brightness(.94); }
+#droid-bay .moving .latch::before { background: #fff; box-shadow: 0 0 1.5cqw .6cqw #ffda5c, 0 0 4cqw 1.5cqw #ff8a08; }
+
+/* With 3D, the drawing covers what is in the opening. The keys under it still take presses. */
+#droid-bay .machine { position: absolute; z-index: 1; left: 4.5%; top: 9.3%; width: 91%; height: 47.2%; border-radius: 1.6cqw; pointer-events: none; }
+#droid-bay .ring { position: absolute; z-index: 4; border-radius: 5px; outline: 2px solid #ffe4a3; pointer-events: none; }
+#droid-bay .well:not(.machined) .ring { display: none; }
+#droid-bay .machined .shaft, #droid-bay .machined > .socket { opacity: 0; }
+#droid-bay .machined .bezel, #droid-bay .machined .bolts { z-index: 2; }
+#droid-bay .machined .latch-place { z-index: 3; }
+#droid-bay .machined .bolts i { overflow: hidden; }
+#droid-bay .machined .bolts b { border-color: #997651; background: var(--stripes) center / 100% 100%; box-shadow: inset 0 .2cqw .3cqw #20180d66, 0 .45cqw .4cqw #0009; }
+
+/* While a run has it: dimmed, and the latch's lamp is out */
+#droid-bay.locked .machine, #droid-bay.locked .shaft { filter: brightness(.68) saturate(.75); }
+#droid-bay.locked .latch { filter: brightness(.8); }
+#droid-bay.locked .latch::before { background: #4a1510; box-shadow: none; }
+
+/* The projector in the plate, and the hologram: droidhologram.js. --on (0 to 1) lights it. */
+#droids .projector { position: absolute; left: 50px; top: 10px; width: 21px; height: 21px; pointer-events: none; }
+#droids .projector svg { display: block; width: 100%; height: 100%; overflow: visible; }
+#droids .projector .ball { transform: translate(calc(var(--on, 0) * 2.4px), calc(var(--on, 0) * 1.6px)); }
+#droids .projector .eye { transform: translate(calc(var(--on, 0) * 2px), calc(var(--on, 0) * 1.4px)); }
+#droids .projector .lit { opacity: var(--on, 0); }
+/* The blue it throws on the plate */
+#droids .cast { position: absolute; inset: 0; pointer-events: none; opacity: var(--on, 0); mix-blend-mode: screen; background: radial-gradient(circle at 60px 20px, #69a8ff99, #2a6cff33 60px, #2a6cff00 190px); clip-path: polygon(9% 0, 91% 0, 100% 7%, 100% 93%, 91% 100%, 9% 100%, 0 93%, 0 7%); }
+/* Both are over the panel and under any dialog, and presses go through them. */
+.droid-beam, .droid-float { position: fixed; z-index: 5; left: 0; top: 0; pointer-events: none; visibility: hidden; }
+.droid-beam { width: 100vw; height: 100vh; mix-blend-mode: screen; filter: blur(3.5px); }
+.droid-float canvas { display: block; width: 100%; height: 100%; }
+/* Its corners, to work out where the light goes */
+.droid-float b { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.droid-float b:nth-of-type(2), .droid-float b:nth-of-type(3) { left: 100%; }
+.droid-float b:nth-of-type(3), .droid-float b:nth-of-type(4) { top: 100%; }

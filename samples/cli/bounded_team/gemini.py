@@ -32,7 +32,8 @@ from typing import Any
 from astromech.panel.limits import find_gemini as find
 
 from .agent import (
-    AgentStopped, BadAnswer, Role, _read, as_typed, clean_environment, run_agent,
+    AgentStopped, BadAnswer, NoAnswer, Role, _read, as_typed, ask_tool, clean_environment,
+    run_agent,
 )
 from .candidate import all_files
 from .codex import _Watch
@@ -61,21 +62,32 @@ _RULES = (
 )
 
 
-def problems() -> list[str]:
-    """What stops Gemini from working here, each with what to do about it."""
+def not_ready() -> str:
+    """What stops Gemini from working here and what to do about it, or nothing.
+
+    Raises:
+        NoAnswer: It didn't say.
+    """
     agy = find()
     if agy is None:
-        return ["Gemini's tool, agy, isn't installed: install it and sign in, or pick another AI"]
-    if _says(agy, "login", "--status") is None:
-        return [f"Gemini is signed out: run `{as_typed(agy)} login`"]
-    return []
+        return "Gemini's tool, agy, isn't installed: install it and sign in, or pick another AI"
+    done = _says(agy, "login", "--status")
+    if done and done.returncode == 0:
+        return ""
+    # It exits with 1 when it is offline too, and then says it could not verify the sign-in.
+    if done and re.search(r"\bnot signed in\b", done.stdout + done.stderr, re.IGNORECASE):
+        return f"Gemini is signed out: run `{as_typed(agy)} login`"
+    raise NoAnswer("Gemini", f"{as_typed(agy)} login --status")
 
 
 def unknown_models(wanted: Sequence[str]) -> list[str]:
-    """The models agy doesn't list for this person. Asking uses no tokens."""
+    """The models agy doesn't list for this person. Asking uses no tokens. If it can't say,
+    nothing is wrong yet."""
     agy = find()
-    said = (_says(agy, "models") if agy else None) or ""
-    have = re.findall(r"^(\S+)\t", said, re.MULTILINE)
+    done = _says(agy, "models") if agy else None
+    have = re.findall(r"^(\S+)\t", done.stdout, re.MULTILINE) if done else []
+    if not have:
+        return []
     return [f"Gemini has no model called {model} for you: `agy models` lists those it has"
             for model in dict.fromkeys(wanted) if model not in have]
 
@@ -207,17 +219,10 @@ def _usage(said: Any) -> dict[str, Any]:
             "cache_read_input_tokens": said.get("cache_read_tokens")}
 
 
-def _says(agy: Sequence[str], *question: str) -> str | None:
+def _says(agy: Sequence[str], *question: str) -> subprocess.CompletedProcess[str] | None:
     """What agy answers, or None if it can't. No model is asked."""
-    try:
-        with _private() as (private, environment):
-            done = subprocess.run(
-                [*agy, "--gemini_dir", str(private), *question], env=environment,
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout if done.returncode == 0 else None
+    with _private() as (private, environment):
+        return ask_tool([*agy, "--gemini_dir", str(private), *question], environment)
 
 
 @contextmanager

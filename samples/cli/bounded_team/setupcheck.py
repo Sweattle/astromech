@@ -8,7 +8,6 @@ command again.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -19,7 +18,9 @@ from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
 from . import codex, gemini, grok
-from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, clean_environment
+from .agent import (
+    CLAUDE_CODE, CODEX, GEMINI, GROK, clean_environment, not_ready, problems_in,
+)
 from .candidate import set_aside
 from .roles import CREWS, crew
 from .runlog import Level, RunLog, Speaker
@@ -115,12 +116,19 @@ def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
     if models == CODEX:
         return codex.problems()
     if models == GROK:
-        return grok.problems()
+        return problems_in(grok.not_ready)
     if models == GEMINI:
-        return gemini.problems()
+        return problems_in(gemini.not_ready)
     if models in ("", CLAUDE_CODE):
-        return claude_problems(claude)
+        return problems_in(lambda: not_ready(claude))
     return [f"there is no AI called {models}: pick {' or '.join(CREWS)}"]
+
+
+def unknown_models(models: str, wanted: Sequence[str]) -> list[str]:
+    """The models this person doesn't have, by the AI's own list. Claude Code has no list."""
+    return (codex.unknown_models(wanted) if models == CODEX else
+            grok.unknown_models(wanted) if models == GROK else
+            gemini.unknown_models(wanted) if models == GEMINI else [])
 
 
 def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
@@ -133,11 +141,7 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
     using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
     if parameters.get("lens-temper", "").strip():
         using.append(("Lens Temper", team.lens_reviewer.model))
-    wanted = [model for _, model in using]
-    unknown = (codex.unknown_models(wanted) if models == CODEX else
-               grok.unknown_models(wanted) if models == GROK else
-               gemini.unknown_models(wanted) if models == GEMINI else [])
-    if unknown:
+    if unknown := unknown_models(models, [model for _, model in using]):
         return unknown
     log.write(Speaker.ASTROMECH,
               "Models: " + ", ".join(f"{who} {model}" for who, model in using))
@@ -147,15 +151,6 @@ def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
         log.write(Speaker.ASTROMECH, f"The Coder has the same model as the {' and the '.join(same)}"
                   ", so they are more likely to miss the same things", Level.WARNING)
     return []
-
-
-def claude_problems(claude: Sequence[str]) -> list[str]:
-    answer = _run([*claude, "auth", "status"])
-    try:
-        signed_in = json.loads(answer)["loggedIn"] is True
-    except (ValueError, TypeError, KeyError):
-        return ["the claude command gave no answer: check that it is installed"]
-    return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
 
 
 def _job_problems(parameters: Mapping[str, str]) -> list[str]:

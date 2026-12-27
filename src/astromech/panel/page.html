@@ -6,7 +6,11 @@
 <title>Astromech</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="droidhold.css">
 <script src="hologram.js" defer></script>
+<script src="droidmachine.js" defer></script>
+<script src="droidhologram.js" defer></script>
+<script src="droidhold.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
@@ -38,10 +42,9 @@
     </section>
     <section id="droids" aria-labelledby="droids-name" hidden>
       <h2 id="droids-name">Droid hold</h2>
-      <div id="picks" role="radiogroup" aria-labelledby="droids-name"></div>
-      <img id="badge" alt="">
-      <p id="droid-says"></p>
+      <div id="droid-bay"></div>
       <div id="limits"></div>
+      <p id="droid-says"></p>
     </section>
     <div id="dock">
       <div id="port">
@@ -128,7 +131,7 @@
         </a>
         <span id="page-name"></span>
       </div>
-      <div id="logic"><canvas width="400" height="60" aria-hidden="true"></canvas><button id="comlink" type="button" aria-label="Beep when a run needs you" aria-pressed="true" title="Beeps when a run needs you. Press to mute."><i></i></button></div>
+      <div id="logic"><canvas width="400" height="60" aria-hidden="true"></canvas><button id="comlink" type="button" aria-label="Sound" aria-pressed="true" title="Beeps when a run needs you, and the Droid hold makes its sounds. Press to mute."><i></i></button></div>
     </section>
   </div>
 </div>

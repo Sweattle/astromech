@@ -1,8 +1,8 @@
 """How much of your limits with each AI is used, from the tools themselves.
 
-No question uses any tokens, and none reads how you signed in. Codex and Gemini answer
-in JSON. Claude Code answers in words, so if those words change there is no answer:
-the panel says so and never guesses. Grok isn't asked yet, so it has no answer either.
+No question uses any tokens, and none reads how you signed in. Codex, Grok and Gemini
+answer in JSON. Claude Code answers in words, so if those words change there is no
+answer: the panel says so and never guesses.
 """
 
 from __future__ import annotations
@@ -191,9 +191,35 @@ def _moment(said: str, now: datetime) -> float | None:
     return None
 
 
+def find_grok() -> tuple[str, ...] | None:
+    """The grok command, or None. Its installer doesn't always put it on the path."""
+    found = shutil.which("grok") or shutil.which("grok", path=str(Path.home() / ".grok" / "bin"))
+    return (found,) if found else None
+
+
 def _read_grok() -> list[Limit]:
-    """Nothing yet: `grok usage --json` gives a plan's limit, but nobody has tried it here."""
-    return []
+    grok = find_grok()
+    return ask_grok(grok) if grok else []
+
+
+def ask_grok(grok: Sequence[str]) -> list[Limit]:
+    done = subprocess.run(
+        [*grok, "usage", "--json"],
+        env=_environment("GROK", "XAI") | {"GROK_DISABLE_AUTOUPDATER": "1"},
+        cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=_WAIT_SECONDS, check=False, **_no_window())
+    return from_grok(json.loads(done.stdout))
+
+
+def from_grok(said: Mapping[str, Any]) -> list[Limit]:
+    """Grok has one limit for the whole plan."""
+    name = {"weekly": "Week", "monthly": "Month"}.get(said["period"])
+    if said["status"] != "ok" or name is None:
+        return []
+    used, resets = said.get("usedPercent"), said.get("resetsAt")
+    return [_unread(name) if used is None else {
+        "name": name, "used": round(used),
+        "resets": datetime.fromisoformat(resets).timestamp() * 1000 if resets else None}]
 
 
 def find_gemini() -> tuple[str, ...] | None:
@@ -233,7 +259,7 @@ def from_gemini(said: Mapping[str, Any]) -> list[Limit]:
 def _environment(*without: str) -> dict[str, str]:
     """Without settings that change who is signed in, as the desktop apps set."""
     return {name: value for name, value in os.environ.items()
-            if name == "CODEX_HOME" or not name.startswith(without)}
+            if name in ("CODEX_HOME", "GROK_HOME") or not name.startswith(without)}
 
 
 def _no_window() -> dict[str, Any]:

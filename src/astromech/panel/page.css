@@ -127,7 +127,7 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #usage-says .yellow { color: #f3d23c; }
 #usage-says .red { color: #ff6a5c; }
 /* On its own plate: each part sits in the place made for it, and grows with the plate. */
-@media (min-width: 681px) {
+@media (min-width: 621px) {
   #usage:not([hidden]) { display: block; position: relative; align-self: center; aspect-ratio: 1036 / 533; container-type: inline-size; font-family: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; color: #ded6c6; background: url(parts/tokens.webp) center / 100% 100%; filter: drop-shadow(0 2px 5px #0008); }
   #usage > *, #usage-says span { position: absolute; }
   #usage h2 { left: 34.3%; top: 2.6%; width: 31.3%; height: 7%; margin: 0; display: grid; place-content: center; font-size: 2.6cqw; font-weight: 400; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
@@ -137,34 +137,16 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
   #usage-says { position: static !important; }
   #usage-says span { left: 5.4%; top: 38.7%; width: 17.9%; height: 20.5%; display: grid; place-content: center; font-size: 2.1cqw; line-height: 1.1; color: inherit; }
   #usage-says span + span { left: 76.7%; }
-  #usage-says b { font-size: 5.2cqw; line-height: 1; }
+  #usage-says b { font-size: 4.4cqw; line-height: 1; }  /* leaves room for two lines under it */
   #usage-says .none { left: 29.8%; top: 85%; width: 40.4%; height: auto; }
 }
 /* On its own plate, 274 by 350: each part sits in the place made for it. */
 #droids { position: relative; width: 274px; height: 350px; font: 12px/1.2 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; text-align: center; color: #ded6c6; background: url(parts/droid-hold.webp) center / 100% 100%; filter: drop-shadow(0 2px 5px #0008); }
-#droids h2 { position: absolute; left: 88px; top: 10px; width: 98px; margin: 0; font-size: 13px; font-weight: 400; line-height: 19px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
-#badge { position: absolute; left: 113px; top: 53px; width: 114px; aspect-ratio: 1; }
-#picks button { position: absolute; left: 29px; top: 47px; width: 60px; padding: 0; border: 0; font: inherit; font-size: 13px; color: #aaa59a; background: none; }
-#picks button + button { top: 120px; }
-#picks [aria-checked=true] { color: #fff; }
-#picks i { display: grid; place-items: center; width: 42px; height: 43px; margin: 0 auto 9px; border-radius: 3px; color: #14110d; background: url(parts/switch-off.webp) center / 136% 136%; box-shadow: inset 0 0 6px #000a; }
-#picks svg { width: 28px; opacity: .6; }
-#picks [aria-checked=true] svg { opacity: 1; }
-/* The plate has sockets for two. Three or more share a tray that covers them: three in a
-   column, then two columns, with room for six. */
-#picks:has(button:nth-child(3)) { position: absolute; left: 13px; top: 38px; width: 91px; height: 146px; display: grid; grid-template-columns: repeat(2, 41px); place-content: space-evenly; border: 4px solid #6b5f56; border-radius: 7px; background: #0f0f0f; box-shadow: 0 1px 3px #000, inset 0 0 8px #000; }
-#picks:has(button:nth-child(3):last-child) { left: 27px; width: 64px; grid-template-columns: 50px; }
-#picks:has(button:nth-child(3)) button { position: static; width: auto; font-size: 11px; }
-#picks:has(button:nth-child(3)) i { width: 32px; height: 28px; margin-bottom: 2px; }
-#picks:has(button:nth-child(3)) svg { width: 22px; }
-#picks .ClaudeCode i { color: #2a120a; background: linear-gradient(#b9633f, #a65535); }
-#picks .ClaudeCode[aria-checked=true] i { color: #fff; background: radial-gradient(circle at 50% 42%, #ffb08e, #d97757 60%, #a84a2b); box-shadow: 0 0 16px #ff8a5cc0; }
-#picks .Codex[aria-checked=true] i { color: #0b0b0c; background: radial-gradient(circle at 50% 42%, #fff, #f4f6f8 60%, #c3c9cf); box-shadow: 0 0 16px #ffffffb0; }
-#picks .Grok i { color: #f5f5f2; background: linear-gradient(#3a4048, #292d33); }
-#picks .Grok[aria-checked=true] i { color: #292d33; background: radial-gradient(circle at 50% 42%, #ffd08a, #e59a2f 60%, #9a6b43); box-shadow: 0 0 16px #e59a2fc0; }
-#picks .Gemini i { color: #0d2450; background: linear-gradient(#2f62b8, #234a8c); }
-#picks .Gemini[aria-checked=true] i { color: #fff; background: radial-gradient(circle at 50% 42%, #9cc0ff, #4285f4 60%, #2a5cb0); box-shadow: 0 0 16px #4285f4c0; }
-#droid-says { position: absolute; left: 26px; top: 187px; width: 222px; height: 46px; margin: 0; display: grid; place-content: center; font-size: 13px; }
+#droids h2 { position: absolute; left: 88px; top: 10px; width: 98px; margin: 0; font-size: 13px; font-weight: 400; line-height: 19px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 1px #151311; }
+/* What the droid is goes under the plate, across to under Run, and the port keeps level with the plate. */
+#droid-says { position: absolute; left: 4px; top: calc(100% + 7px); width: max-content; max-width: 530px; margin: 0; font-size: 14px; line-height: 17px; text-align: left; }
+#droid-says.held { color: var(--warning); }
+#droids, #controls:has(#droids:not([hidden])) #dock { margin-bottom: 24px; }
 #limits div:not(.bar) { position: absolute; left: 26px; top: 238px; width: 222px; }
 #limits div + div:not(.bar) { top: 282px; }
 /* With one limit, the hold has one slot, in the middle. */
@@ -452,13 +434,31 @@ option { color: var(--typed); background: #141414; }
 #things button { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 #things small { white-space: nowrap; opacity: .7; }
 
-@media (max-width: 680px) {
+/* A tall or small window: the controls go in a row across the top, so the middle gets the
+   width they had. page.js sizes this the same way, from its usual width. */
+@media (min-width: 621px) and (max-width: 870px), (min-width: 621px) and (max-width: 1200px) and (max-aspect-ratio: 1/1) {
+  #console, #console:has(#droids[hidden]):has(#usage[hidden]) { width: var(--across, 1200px); grid-template: auto auto 1fr / minmax(0, 1fr) 346px; }
+  #controls { grid-column: 1 / -1; grid-template: auto auto / minmax(0, 536px) 274px 244px; column-gap: 20px; }
+  #usage { grid-column: 1; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto / 290px 236px; justify-content: space-evenly; align-items: center; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) #job { grid-column: 1; }
+  /* Fewer lights across, so the names fit and the boards stay in one row. */
+  .many .board:has(li:nth-child(4)):not(:has(li:nth-child(5))) { --lights: 2 !important; }
+  .many .board:has(li:nth-child(9)) { --lights: 5 !important; }
+  /* What you're approving gets the spare height. */
+  #needs-you { flex: 1; display: flex; flex-direction: column; }
+  #read { flex: 1 1 260px; max-height: none; }
+  #what { margin-bottom: 20px; }  /* clear of the plate's screws */
+}
+@media (max-width: 620px) {
   .metal header { grid-template-columns: minmax(0, 1fr) auto; padding: 16px 30px 10px; }
   .metal header h2 { grid-column: 1; }
   #console { width: auto; }
   #console, #side { grid-template-columns: minmax(0, 1fr) !important; }
   #controls { grid-template: none / minmax(0, 274px) !important; justify-content: center; }
   #job { grid-template-columns: minmax(0, 1fr); }
+  #droids { margin-bottom: 42px; }
+  #droid-says { width: 270px; }
   #active { grid-template-columns: 96px minmax(0, 1fr); }
   #groups { grid-column: 2; margin-top: 8px; }
   #usage { grid-template: auto 120px auto auto / 1fr 1fr; }

@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -28,7 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from .agent import (
-    AgentStopped, BadAnswer, Role, _check_model, _read, as_typed, clean_environment, run_agent,
+    AgentStopped, BadAnswer, NoAnswer, Role, _check_model, _read, as_typed, ask_tool,
+    clean_environment, run_agent,
 )
 from .agentlog import AgentLog
 from .runlog import RunLog, Speaker
@@ -61,20 +61,30 @@ def find() -> tuple[str, ...] | None:
     return (found,) if found else None
 
 
-def problems() -> list[str]:
-    """What stops Grok from working here, each with what to do about it."""
+def not_ready() -> str:
+    """What stops Grok from working here and what to do about it, or nothing.
+
+    Raises:
+        NoAnswer: It didn't say.
+    """
     grok = find()
     if grok is None:
-        return ["Grok isn't installed: install it and sign in, or pick another AI"]
-    if _models(grok) is None:
-        return [f"Grok is signed out: run `{as_typed(grok)} login`"]
-    return []
+        return "Grok isn't installed: install it and sign in, or pick another AI"
+    said = _models(grok)  # it exits with 0 either way, so only its words count
+    if re.search("^You are logged in", said, re.MULTILINE):
+        return ""
+    if re.search("^You are not authenticated", said, re.MULTILINE):
+        return f"Grok is signed out: run `{as_typed(grok)} login`"
+    raise NoAnswer("Grok", f"{as_typed(grok)} models")
 
 
 def unknown_models(wanted: Sequence[str]) -> list[str]:
-    """The models Grok doesn't list for this person. Asking uses no tokens."""
+    """The models Grok doesn't list for this person. Asking uses no tokens. If it can't say,
+    nothing is wrong yet."""
     grok = find()
-    have = (_models(grok) if grok else None) or []
+    have = re.findall(r"^\s+[-*] (\S+)", _models(grok) if grok else "", re.MULTILINE)
+    if not have:
+        return []
     return [f"Grok has no model called {model} for you: `grok models` lists those it has"
             for model in dict.fromkeys(wanted) if model not in have]
 
@@ -192,19 +202,11 @@ def _answer(said: str) -> dict[str, Any]:
     raise BadAnswer("there was no answer in the format asked for")
 
 
-def _models(grok: Sequence[str]) -> list[str] | None:
-    """The models this person can use, or None if they aren't signed in."""
-    try:
-        with _environment() as environment:
-            done = subprocess.run(
-                [*grok, "models"], env=environment, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if done.returncode != 0 or not re.search("^You are logged in", done.stdout, re.MULTILINE):
-        return None
-    return re.findall(r"^\s+[-*] (\S+)", done.stdout, re.MULTILINE)
+def _models(grok: Sequence[str]) -> str:
+    """What `grok models` says: whether this person is signed in, and the models they have."""
+    with _environment() as environment:
+        done = ask_tool([*grok, "models"], environment)
+    return done.stdout if done and done.returncode == 0 else ""
 
 
 @contextmanager

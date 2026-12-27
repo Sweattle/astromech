@@ -8,9 +8,12 @@ can set.
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import secrets
+import socket
+import sys
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -28,10 +31,15 @@ _MOST_BYTES = 1_000_000
 _PAGES = {
     "/": ("page.html", "text/html; charset=utf-8"),
     "/page.css": ("page.css", "text/css; charset=utf-8"),
+    "/droidhold.css": ("droidhold.css", "text/css; charset=utf-8"),
     "/hologram.js": ("hologram.js", "text/javascript; charset=utf-8"),
+    "/droidmachine.js": ("droidmachine.js", "text/javascript; charset=utf-8"),
+    "/droidhologram.js": ("droidhologram.js", "text/javascript; charset=utf-8"),
+    "/droidhold.js": ("droidhold.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
-    **{f"/parts/{part.name}": (f"parts/{part.name}", "image/webp")
-       for part in (_HERE / "parts").glob("*.webp")},
+    **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
+       for ending, kind in (("webp", "image/webp"), ("mp3", "audio/mpeg"))
+       for part in (_HERE / "parts").glob(f"*.{ending}")},
 }
 
 
@@ -40,6 +48,13 @@ class PanelServer(LocalPageServer):
         super().__init__(port, _Handler)
         self.board = board
         self.key = secrets.token_urlsafe(32)
+
+    def server_bind(self) -> None:
+        # On Windows another program could ask to share this port, and be sent the
+        # key. This keeps the port to the panel.
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     @property
     def private_url(self) -> str:
@@ -59,7 +74,7 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits"):
+                                  "/picture", "/image", "/limits", "/checks"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -79,6 +94,9 @@ class _Handler(LocalPageHandler):
             elif address.path == "/limits":
                 ai = asked.get("of", [""])[0]
                 self._answer(lambda: board.limits.of(ai))
+            elif address.path == "/checks":  # it never waits for them
+                again = asked.get("ask") == ["1"]
+                self._answer(lambda: board.checks(again))
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
@@ -210,9 +228,27 @@ def _is_use(given: object) -> bool:
             and isinstance(given["runbook"], str | None))
 
 
-def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
-    """Serve the panel until Ctrl+C."""
-    with PanelServer(board, port) as server:
+def _open(board: Board, port: int, say: Callable[[str], None], or_any: bool) -> PanelServer:
+    try:
+        return PanelServer(board, port)
+    except OSError as error:
+        # Windows says "not allowed" for a port that a program has to itself.
+        if error.errno not in (errno.EADDRINUSE, errno.EACCES):
+            raise
+        if not or_any:
+            raise OSError(f"port {port} is taken or not allowed. Give another --port, "
+                          "or leave it off") from error
+    server = PanelServer(board)
+    say(f"Port {port} is taken, so the panel is using port {server.server_port} this time.")
+    return server
+
+
+def serve(
+    board: Board, port: int, open_browser: bool, say: Callable[[str], None],
+    or_any: bool = False,
+) -> None:
+    """Serve the panel until Ctrl+C. `or_any` uses any free port if `port` is taken."""
+    with _open(board, port, say, or_any) as server:
         say(f"The panel is at {server.private_url}")
         say("Keep that address to yourself: it can start and approve runs. "
             "Ctrl+C closes the panel; a run that is going carries on.")

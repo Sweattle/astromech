@@ -5,25 +5,35 @@ from __future__ import annotations
 import io
 import json
 import re
+import socket
+import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.request import urlopen
 
 import pytest
 
 import astromech
+from astromech import cli
 from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
-from astromech.models import Choice
+from astromech.models import Choice, Details
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
+from astromech.panel.checks import Checks
 from astromech.panel.driver import Commands
-from astromech.panel.limits import READERS, Limits, from_claude, from_codex, from_gemini
+from astromech.panel.limits import (
+    READERS, Limits, from_claude, from_codex, from_gemini, from_grok,
+)
+from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
+from samples.cli.bounded_team.roles import MODELS
 
 pytestmark = pytest.mark.io
 
@@ -517,18 +527,199 @@ def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) 
     assert driver.droids() is None
 
 
-def test_every_ai_the_panel_knows_has_an_emblem_and_an_image() -> None:
-    panel = Path(astromech.__file__).parent / "panel"
-    page = (panel / "page.js").read_text(encoding="utf-8")
-    emblems = re.search(r"^const EMBLEMS = \{.*?^\};", page, re.M | re.S)
-    assert emblems is not None
-    assert set(re.findall(r"^  (\w+): \[", emblems[0], re.M)) == set(READERS)
-    for name in READERS:
-        assert (panel / "parts" / f"droid-{name}.webp").is_file()
+PANEL = Path(astromech.__file__).parent / "panel"
 
 
-def test_groks_limits_are_not_known() -> None:
-    assert Limits().of("Grok") == {"limits": []}
+def test_every_ai_the_panel_knows_has_a_droid_and_so_does_splice() -> None:
+    script = (PANEL / "droidhold.js").read_text(encoding="utf-8")
+    droids = re.search(r"^  const DROIDS = \{.*?^  \};", script, re.M | re.S)
+    assert droids is not None
+    names = set(re.findall(r"^    (\w+): \{", droids[0], re.M))
+    assert names == {*READERS, "Splice"}
+    for name in names:
+        assert (PANEL / "parts" / f"droid-{name}.webp").is_file()
+
+
+def test_a_droids_details_reach_the_page(tmp_path: Path) -> None:
+    driver = _with_status(tmp_path, outcome="succeeded")
+    details = Details("Codex", "Made by OpenAI", (("Coder", "GPT", "high effort"),), "A note")
+    driver._fields = (Field("models", choices=(
+        Choice("Codex", "C0-DX", details=details), Choice("Grok", "GR-0K"))),)
+    droids = driver.droids()
+    assert droids is not None
+    codex, grok = (choice["details"] for choice in json.loads(json.dumps(droids))["choices"])
+    assert codex == {"title": "Codex", "maker": "Made by OpenAI",
+                     "rows": [["Coder", "GPT", "high effort"]], "note": "A note"}
+    assert grok["rows"] == []
+
+
+def _settled(checks: Checks, given: dict[str, Any]) -> dict[str, str]:
+    until = time.monotonic() + 10
+    while (known := checks.of(given, ask=False))["asking"]:
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    return dict(known["problems"])
+
+
+def test_only_a_sure_no_is_a_problem() -> None:
+    def cannot_tell() -> str:
+        raise OSError("offline")
+
+    checks = Checks()
+    given = {"Codex": lambda: "", "Grok": lambda: "Grok is signed out", "Gemini": cannot_tell}
+    assert checks.of(given, ask=False) == {"problems": {}, "asking": False}  # it asks nobody
+    checks.of(given, ask=True)
+    assert _settled(checks, given) == {"Grok": "Grok is signed out"}
+
+
+def test_checks_run_side_by_side_one_at_a_time_each_and_nobody_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both, finish, calls = threading.Barrier(3, timeout=10), threading.Event(), []
+
+    def check(name: str) -> Callable[[], str]:
+        def run() -> str:
+            calls.append(name)
+            both.wait()
+            finish.wait(10)
+            return ""
+        return run
+
+    checks, given = Checks(), {"Codex": check("Codex"), "Grok": check("Grok")}
+    for _ in range(3):
+        assert checks.of(given, ask=True) == {"problems": {}, "asking": True}
+    both.wait()  # both are going at once
+    with monkeypatch.context() as later:
+        later.setattr("astromech.panel.checks._WAIT_SECONDS", -1)
+        assert checks.of(given, ask=True) == {"problems": {}, "asking": False}
+    finish.set()
+    assert _settled(checks, given) == {}
+    checks.of(given, ask=True)  # a moment later the answer is used again
+    assert sorted(calls) == ["Codex", "Grok"]
+
+
+def test_signing_in_while_a_check_is_going_is_noticed() -> None:
+    began, finish, said = threading.Event(), threading.Event(), ["Signed out", ""]
+
+    def check() -> str:
+        answer = said.pop(0)
+        began.set()
+        finish.wait(10)
+        return answer
+
+    checks, given = Checks(), {"Grok": check}
+    checks.of(given, ask=True)
+    assert began.wait(10)
+    checks.of(given, ask=True)  # back at the window, signed in
+    finish.set()
+    assert _settled(checks, given) == {} and not said
+
+
+def test_a_problem_that_was_put_right_goes_away() -> None:
+    said, go = ["Signed out"], threading.Event()
+    go.set()
+
+    def check() -> str:
+        go.wait(10)
+        return said[0]
+
+    checks, given = Checks(), {"Grok": check}
+    checks.of(given, ask=True)
+    assert _settled(checks, given) == {"Grok": "Signed out"}
+    said[0] = ""
+    go.clear()
+    assert checks.of(given, ask=True) == {"problems": {"Grok": "Signed out"}, "asking": True}
+    go.set()
+    assert _settled(checks, given) == {}
+
+
+def test_a_check_stays_out_of_the_page_and_out_of_what_a_choice_is(tmp_path: Path) -> None:
+    lock = threading.Lock()  # something that can't be copied
+
+    def check() -> str:
+        with lock:
+            return "Out"
+
+    assert Choice("Codex", check=check) == Choice("Codex")
+    assert hash(Choice("Codex", check=check)) == hash(Choice("Codex"))
+    assert "check" not in repr(Choice("Codex", check=check))
+    driver = _with_status(tmp_path, outcome="succeeded")
+    assert Board(driver).checks(True) == {"problems": {}, "asking": False}  # it has no droids
+    driver._fields = (Field("models", choices=(Choice("Codex", check=check), Choice("Grok"))),)
+    assert driver.checks() == {"Codex": check}
+    for shown in (driver.about(), driver.droids()):
+        assert '"check"' not in json.dumps(shown)
+
+
+def test_splice_is_only_on_the_page() -> None:
+    script = (PANEL / "droidhold.js").read_text(encoding="utf-8")
+    [splice] = re.findall(r'const SPLICE = \{ value: "(\w+)"', script)
+    assert splice not in READERS
+    assert splice not in [choice.value for choice in MODELS.choices]
+
+
+def _function(script: str, starts: str) -> str:
+    """Return the page's code from `starts` to the line that closes it."""
+    [code] = re.findall(rf"^{re.escape(starts)}.*?^\}}", script, re.M | re.S)
+    return str(code)
+
+
+def test_a_run_cannot_start_while_splice_shows(open_panel: Open, tmp_path: Path) -> None:
+    hold = (PANEL / "droidhold.js").read_text(encoding="utf-8")
+    assert "get value() { return shown === SPLICE.value ? null : picked; }" in hold
+    assert "const held = () => shown === SPLICE.value ? SPLICE.description : problemOf(shown);" in hold
+    assert 'const problemOf = (value) => locked ? "" : problems[value] ?? "";' in hold
+    page = (PANEL / "page.js").read_text(encoding="utf-8")
+    assert 'buttons.start.disabled ||= heldBack() !== "";' in _function(page, "function showButtons()")
+    submit = _function(page, '$("form").addEventListener("submit"')
+    assert 0 < submit.index("if (heldBack()) return;") < submit.index('press("start"')
+
+    driver = open_panel(name="picks")  # and the runner says no to an AI it doesn't have
+    driver.start({"models": "Splice"}, "demo")
+    message = _wait(driver, "ready")["message"]
+    assert message.endswith("was not started: models must be One or Two, not 'Splice'")
+    assert not (tmp_path / "looked").exists()
+
+
+def _parts_the_page_names() -> set[str]:
+    named: set[str] = set()
+    for file in [*PANEL.glob("*.css"), *PANEL.glob("*.js"), PANEL / "page.html"]:
+        named.update(re.findall(r"parts/([\w-]+\.(?:webp|mp3))", file.read_text(encoding="utf-8")))
+    page = (PANEL / "page.js").read_text(encoding="utf-8")
+    [sounds] = re.findall(r"^const SOUNDS = \{(.*)\};", page, re.M)
+    named.update(f"droid-{name}.mp3" for name in re.findall(r"(\w+):", sounds))
+    machine = (PANEL / "droidmachine.js").read_text(encoding="utf-8")
+    [pictures] = re.findall(r"^\s*\[(\"droid-hold\".*?), \.\.\.names", machine, re.M)
+    named.update(f"{name}.webp" for name in re.findall(r'"([\w-]+)"', pictures))
+    return named
+
+
+def test_every_file_the_page_needs_is_installed_with_it() -> None:
+    project = tomllib.loads((PANEL.parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = project["tool"]["setuptools"]["package-data"]["astromech.panel"]
+    packed = {file for pattern in patterns for file in PANEL.glob(pattern)}
+    assert {PANEL / file for file, _ in _PAGES.values()} <= packed
+    assert {PANEL / "parts" / name for name in _parts_the_page_names()} <= packed
+
+
+def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
+    for name in ("droidhold.js", "droidhologram.js", "droidmachine.js", "droidhold.css",
+                 "page.html"):
+        text = (PANEL / name).read_text(encoding="utf-8")
+        assert not re.search(r"<style|\sstyle=|\son\w+=\"|data:audio|;base64,", text), name
+
+
+def test_groks_one_limit_is_read_from_its_answer() -> None:
+    said = {"status": "ok", "plan": "Pro", "period": "monthly", "usedPercent": 4.343434343434343,
+            "resetsAt": "2026-12-30T21:20:22Z", "payAsYouGo": {"mode": "disabled"}}
+    resets = datetime(2026, 12, 30, 21, 20, 22, tzinfo=timezone.utc).timestamp() * 1000
+    assert from_grok(said) == [{"name": "Month", "used": 4, "resets": resets}]
+    assert from_grok({**said, "period": "weekly", "resetsAt": None}) == [
+        {"name": "Week", "used": 4, "resets": None}]
+    assert from_grok({**said, "usedPercent": None}) == [
+        {"name": "Month", "used": None, "resets": None}]
+    assert from_grok({**said, "period": "daily"}) == []  # the panel has no bar for it
+    assert from_grok({**said, "status": "error"}) == []
 
 
 def test_geminis_limits_are_read_from_what_is_left() -> None:
@@ -654,8 +845,10 @@ def test_a_choice_is_shown_as_it_is_and_starts_with_the_last_one_used(
     driver = open_panel(*common, name="picks")
     [models] = driver.about()["fields"]
     assert models["value"] == "One"
-    assert models["choices"][0] == {
-        "value": "One", "name": "The first", "description": "It is quick"}
+    first = models["choices"][0]
+    assert (first["value"], first["name"], first["description"]) == (
+        "One", "The first", "It is quick")
+    assert not any(first["details"].values())  # it gave none
     driver.start({"models": "Two"}, "demo")
     _wait(driver, "succeeded")
     assert driver.about()["fields"][0]["value"] == "Two"
@@ -669,6 +862,79 @@ def test_a_port_in_use_is_a_bad_request(server: PanelServer) -> None:
     code, text = _ui("--runbook=samples.cli.hello:runbook", "--no-browser",
                      f"--port={server.server_port}")
     assert code == EXIT_USAGE and "could not start" in text
+    assert f"port {server.server_port} is taken" in text
+
+
+def _closed_at_once(monkeypatch: pytest.MonkeyPatch, *argv: str) -> tuple[int, str]:
+    """Open the panel for real, and press Ctrl+C straight away."""
+    def ctrl_c(server: PanelServer) -> None:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(PanelServer, "serve_forever", ctrl_c)
+    code, text = _ui("--runbook=samples.cli.hello:runbook", "--no-browser", *argv)
+    [port] = re.findall(r"The panel is at http://127\.0\.0\.1:(\d+)/#", text)
+    assert code == 0
+    return int(port), text
+
+
+def _free_port() -> int:
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return int(one.getsockname()[1])
+
+
+def test_the_panel_has_a_usual_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert cli._PANEL_PORT == 32187
+    usual = _free_port()  # the real one may be in use here
+    monkeypatch.setattr(cli, "_PANEL_PORT", usual)
+    port, text = _closed_at_once(monkeypatch)
+    assert port == usual and "is taken" not in text
+    assert _closed_at_once(monkeypatch, "--port=0")[0] != usual
+
+
+def test_any_free_port_does_if_the_usual_one_is_taken(
+    server: PanelServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_PANEL_PORT", server.server_port)
+    port, text = _closed_at_once(monkeypatch)
+    assert port != server.server_port
+    assert f"Port {server.server_port} is taken, so the panel is using port {port}" in text
+
+
+def test_nothing_else_can_share_the_panels_port(server: PanelServer) -> None:
+    with pytest.raises(OSError):
+        PanelServer(server.board, server.server_port)
+    with socket.socket() as other:
+        if sys.platform == "win32":  # where this is how a program asks to share
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            other.bind(("127.0.0.1", server.server_port))
+
+
+def test_the_key_stays_in_the_tab_and_leaves_the_address_bar() -> None:
+    page = (PANEL / "page.js").read_text(encoding="utf-8")
+    take = _function(page, "function takeKey()")
+    assert (take.index("sessionStorage.setItem(KEPT_AS, given)")
+            < take.index("history.replaceState(null, "))
+    assert "localStorage" not in page and "document.cookie" not in page
+    # Nothing else reads the address, and a new link in the same tab is noticed.
+    scripts = "".join(file.read_text(encoding="utf-8") for file in PANEL.glob("*.js"))
+    assert scripts.count("location.hash") == take.count("location.hash") == 1
+    assert "location.reload();" in _function(page, 'addEventListener("hashchange"')
+
+
+def test_only_a_refused_key_disconnects_the_page() -> None:
+    page = (PANEL / "page.js").read_text(encoding="utf-8")
+    ask = _function(page, "async function ask(path, body)")
+    assert ask.index("if (!key) throw notConnected();") < ask.index("await fetch(")
+    # An older question's refusal must not throw away a newer key.
+    assert "if (answer.status === 403) {\n    if (key === sent) dropKey();" in ask
+    assert page.count("dropKey();") == 1
+    look = _function(page, "async function keepLooking()")
+    assert "if (key || !error.refused) setTimeout(keepLooking, EVERY_MS);" in look
 
 
 # The web server
@@ -698,7 +964,8 @@ def _ask(
 
 
 def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelServer) -> None:
-    for path in ("/", "/page.css", "/page.js", "/hologram.js"):
+    for path in ("/", "/page.css", "/page.js", "/hologram.js",
+                 "/droidhold.css", "/droidhold.js", "/droidhologram.js", "/droidmachine.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
     css = _ask(server, "GET", "/page.css")[1].decode()
@@ -708,11 +975,22 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture", "/image?id=1"):
+        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
     assert server.server_address[0] == "127.0.0.1"
+
+
+def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
+    kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
+             "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
+    parts = [f"parts/{name}" for name in _parts_the_page_names()]
+    assert sum(name.endswith(".mp3") for name in parts) == 4
+    for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
+        with urlopen(f"{server.url}{name}", timeout=10) as answer:
+            assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]
+            assert answer.read() == (PANEL / name).read_bytes()
 
 
 def test_the_small_monitor_opens_the_page_in_a_new_tab(server: PanelServer) -> None:

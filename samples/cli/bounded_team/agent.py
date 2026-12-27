@@ -14,8 +14,10 @@ Two things can go wrong, and they are kept apart:
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -44,6 +46,11 @@ _COUNTS = (
 )
 
 
+_ANSWER_SECONDS = 60  # for a tool to answer about itself
+# The panel asks now and then, and may have no window of its own.
+_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+_asking: set[subprocess.Popen[str]] = set()  # the tools that haven't answered yet
+
 # The AIs that can do the work, as a runbook's `models` parameter and the contract say it.
 CLAUDE_CODE = "ClaudeCode"
 CODEX = "Codex"
@@ -58,6 +65,14 @@ class BadAnswer(Exception):
 
 class AgentStopped(Exception):
     """The agent could not finish."""
+
+
+class NoAnswer(Exception):
+    """The AI's tool didn't say whether it is signed in. That isn't a no: it may be offline."""
+
+    def __init__(self, name: str, command: str) -> None:
+        super().__init__(f"could not check whether {name} is signed in: check the network, "
+                         f"then run `{command}` to see what it says")
 
 
 @dataclass(frozen=True)
@@ -315,7 +330,8 @@ def _end(process: subprocess.Popen[str]) -> None:
     with suppress(OSError):
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False, creationflags=_NO_WINDOW)
         else:
             os.killpg(process.pid, signal.SIGKILL)
     process.kill()  # in case that didn't work
@@ -341,8 +357,70 @@ def _check_model(event: Mapping[str, Any], role: Role) -> bool:
     return bool(model == role.model)
 
 
+def not_ready(claude: Sequence[str] = ("claude",)) -> str:
+    """What stops Claude Code from working here and what to do about it, or nothing.
+
+    Raises:
+        NoAnswer: It didn't say.
+    """
+    if shutil.which(claude[0]) is None:
+        return "Claude Code isn't installed: install it and sign in, or pick another AI"
+    done = ask_tool([*claude, "auth", "status"], clean_environment())
+    try:
+        signed_in = json.loads(done.stdout)["loggedIn"] if done else None
+    except (ValueError, TypeError, KeyError):
+        signed_in = None
+    if not isinstance(signed_in, bool):
+        raise NoAnswer("Claude", "claude auth status")
+    return "" if signed_in else "Claude is signed out: run `claude auth login`"
+
+
+def problems_in(check: Callable[[], str]) -> list[str]:
+    """What a check finds. A run needs a clear yes, so no answer is a problem too."""
+    try:
+        problem = check()
+    except NoAnswer as error:
+        return [str(error)]
+    return [problem] if problem else []
+
+
+def ask_tool(
+    command: Sequence[str], environment: Mapping[str, str],
+) -> subprocess.CompletedProcess[str] | None:
+    """Ask an AI's tool about itself. No model is asked. None if it didn't answer."""
+    try:
+        process = subprocess.Popen(
+            command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            start_new_session=True, creationflags=_NO_WINDOW)
+    except OSError:
+        return None
+    _asking.add(process)
+    try:
+        said, errors = process.communicate(timeout=_ANSWER_SECONDS)
+    except subprocess.TimeoutExpired:
+        # All of it: what a .cmd file started would go on, and keep us waiting too.
+        _end(process)
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=5)
+        return None
+    finally:
+        _asking.discard(process)
+    return subprocess.CompletedProcess(command, process.returncode, said, errors)
+
+
+@atexit.register
+def _stop_asking() -> None:
+    """The panel can close while a tool is still thinking. Don't leave it behind."""
+    for process in list(_asking):
+        _end(process)
+
+
 def as_typed(command: Sequence[str]) -> str:
-    """The program, as a person would type it."""
+    """The program, as a person would type it: by its name alone if that finds it."""
+    name = Path(command[0]).stem
+    if shutil.which(name) == command[0]:
+        return name
     return f'"{command[0]}"' if " " in command[0] else command[0]
 
 

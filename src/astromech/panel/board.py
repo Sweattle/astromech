@@ -24,6 +24,7 @@ from ..sets import (
     missing,
 )
 from . import images
+from .checks import Checks
 from .driver import Driver, Refused
 from .limits import Limits
 from .picture import Pictures
@@ -62,6 +63,7 @@ class Board:
         self._lock = threading.RLock()
         self.pictures = Pictures()
         self.limits = Limits()
+        self._checks = Checks()
 
     @property
     def driver(self) -> Driver:
@@ -438,6 +440,13 @@ class Board:
             if droids := driver.droids():
                 return droids
         return next(filter(None, (driver.droids() for driver in self._drivers)), None)
+
+    def checks(self, ask: bool) -> dict[str, Any]:
+        """What stops each droid the page shows, as far as is known. `ask` finds out again."""
+        with self._lock:
+            order = [*reversed(self._drivers[:self._at + 1]), *self._drivers]  # as in _droids
+        every = (driver.checks() for driver in order)
+        return self._checks.of(next((one for one in every if one is not None), {}), ask)
 
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is

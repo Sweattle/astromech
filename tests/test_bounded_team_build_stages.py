@@ -109,6 +109,9 @@ class PretendGit:
     def ai_problems(self, *_: object) -> list[str]:
         return self.no_ai
 
+    def unknown_models(self, *_: object) -> list[str]:
+        return []
+
     def begin_work(self, work: Path, commit: str) -> None:
         self.begun_at = commit
 
@@ -215,7 +218,8 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     bench = Bench(tmp_path)
     for module, names in (
         (stages, ("begin_work", "difference", "ignored_files", "put_back", "tree_id", "tree_of",
-                  "ai_problems", "get_ready", "head_commit", "on_server")),
+                  "ai_problems", "get_ready", "head_commit", "on_server",
+                  "unknown_models")),
         (job, ("bring_back", "changed_files", "ignored_files", "tree_id")),
         (verdict, ("line_count",)),
     ):

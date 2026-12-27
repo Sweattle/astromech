@@ -12,10 +12,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from astromech.models import Choice, Parameter
+from astromech.models import Choice, Details, Parameter
 from astromech.operations import PreIssuanceFailure
 
-from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role
+from . import codex, gemini, grok
+from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role, not_ready
 from .runlog import Speaker
 
 
@@ -81,15 +82,42 @@ CREWS = {
         Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
         Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
 }
+# What the panel calls each model above. A new one needs its name here.
+_NAMES = {
+    _OPUS: "Opus 5.6", _SONNET: "Sonnet 5.6",
+    _SOL: "GPT-6.2 Sol", _OLDER_SOL: "GPT-6.1 Sol",
+    _GROK: "Grok 4.7", _OLDER_GROK: "Grok 4.6",
+    _HELIUM: "Gemini Helium", _HYDROGEN: "Gemini Hydrogen",
+}
+# The AIs whose models can be set for each role, and how those settings' names begin.
+_PREFIX = {CLAUDE_CODE: "claude", CODEX: "codex"}
+
+
+def _details(models: str, title: str, maker: str) -> Details:
+    """Who does what in this AI's usual team, for the panel."""
+    team = CREWS[models]
+    everyone = (team.planner, *team.team, team.lens_reviewer)
+    writers = [role.speaker.value for role in everyone if "Edit" in role.tools]
+    note = f"Only the {' and the '.join(writers)} can change files."
+    return Details(title, f"Made by {maker}", tuple(
+        ("Lens Temper" if role is team.lens_reviewer else role.speaker.value,
+         _NAMES[role.model], f"{role.effort} effort") for role in everyone),
+        f"Its usual models. {note}" if models in _PREFIX else note)
+
+
 # Plan asks for one of them, and writes it in the contract for the other runbooks.
 MODELS = Parameter(
     "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
         Choice(CLAUDE_CODE, "AN-C2",
-               "Claude Code. Sonnet 5.6 codes, Opus 5.6 does the rest, unless you set them."),
+               "Claude Code. Sonnet 5.6 codes, Opus 5.6 does the rest, unless you set them.",
+               _details(CLAUDE_CODE, "Claude Code", "Anthropic"), not_ready),
         Choice(CODEX, "C0-DX",
-               "Codex. GPT-6.1 Sol codes, GPT-6.2 Sol does the rest, unless you set them."),
-        Choice(GROK, "GR-0K", "Grok. Grok 4.6 codes, Grok 4.7 does the rest."),
-        Choice(GEMINI, "GM-N1", "Gemini. Gemini Hydrogen codes, Gemini Helium does the rest."),
+               "Codex. GPT-6.1 Sol codes, GPT-6.2 Sol does the rest, unless you set them.",
+               _details(CODEX, "Codex", "OpenAI"), codex.not_ready),
+        Choice(GROK, "GR-0K", "Grok. Grok 4.6 codes, Grok 4.7 does the rest.",
+               _details(GROK, "Grok", "xAI"), grok.not_ready),
+        Choice(GEMINI, "GM-N1", "Gemini. Gemini Hydrogen codes, Gemini Helium does the rest.",
+               _details(GEMINI, "Gemini", "Google"), gemini.not_ready),
     ))
 
 # Each role's model can be set, for each AI on its own, so that changing AI never hands
@@ -103,7 +131,6 @@ _CAN_SET = (
     ("release-manager", "the Release Manager", "release_manager"),
     ("lens-temper", "the Lens Temper reviewers", "lens_reviewer"),
 )
-_PREFIX = {CLAUDE_CODE: "claude", CODEX: "codex"}
 ROLE_MODELS = tuple(
     Parameter(f"{prefix}-{ending}",
               f"The model for {who}, with {models}. Left empty: "

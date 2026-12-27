@@ -428,9 +428,17 @@ default must be one of them, or it raises `ValueError`.
 
 ### `Choice` (frozen dataclass)
 
-`Choice(value: str, name: str = "", description: str = "")`
+`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), check: Callable[[], str] | None = None)`
 
-One value a parameter can have. `value` is what a run gets; the panel shows the other two.
+One value a parameter can have. `value` is what a run gets; the panel shows the others.
+`check` returns what stops it from being used here and what to do, or `""`. The panel calls
+it in the background and holds **Run** on a problem. It should raise if it can't tell.
+
+### `Details` (frozen dataclass)
+
+`Details(title: str = "", maker: str = "", rows: tuple[tuple[str, ...], ...] = (), note: str = "")`
+
+More about a choice, for the Droid hold's hologram. Each row is a line of up to three columns.
 
 ### `OperationState` (Enum)
 

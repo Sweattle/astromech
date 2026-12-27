@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from astromech.operations import PreIssuanceFailure
-from samples.cli.bounded_team import grok
-from samples.cli.bounded_team.agent import GROK, AgentStopped, Role, ask
+from samples.cli.bounded_team import agent, grok
+from samples.cli.bounded_team.agent import GROK, AgentStopped, NoAnswer, Role, as_typed, ask
 from samples.cli.bounded_team.roles import CREWS, ROLE_MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
@@ -27,8 +28,12 @@ _PRETEND_GROK = """
 import json, os, pathlib, sys
 folder = pathlib.Path(sys.argv[1])
 if sys.argv[2:] == ["models"]:
+    if (folder / "no-answer").exists():
+        sys.exit("error sending request")
     if (folder / "signed-out").exists():
-        sys.exit("not signed in")
+        print("You are not authenticated.\\n\\nDefault model: default\\n\\nAvailable models:")
+        print("  * default (default)")
+        sys.exit()
     print("You are logged in with example.com.\\n\\nDefault model: grok-4.7\\n\\nAvailable models:")
     print("  - default\\n  * grok-4.7 (default)")
     if not (folder / "no-older-model").exists():
@@ -105,6 +110,13 @@ class PretendGrok:
 
     def note(self, name: str) -> None:
         (self._folder / name).touch()
+
+    def take_back(self, name: str) -> None:
+        (self._folder / name).unlink()
+
+    def skip_a_reply(self) -> None:
+        """For a call that was made with none lined up."""
+        self._lined_up += 1
 
     def _saved(self, what: str) -> list[Any]:
         return [json.loads(path.read_text(encoding="utf-8"))
@@ -349,6 +361,11 @@ def test_grok_must_be_installed_and_signed_in(
     assert ai_problems(GROK, ("no such claude",)) == []  # Claude isn't needed for it
     pretend.note("signed-out")
     assert "Grok is signed out" in ai_problems(GROK, ())[0]
+    pretend.note("no-answer")  # that isn't a no, so the panel is told nothing is known
+    assert "could not check whether Grok is signed in" in ai_problems(GROK, ())[0]
+    with pytest.raises(NoAnswer):
+        grok.not_ready()
+    assert grok.unknown_models(["grok-4.7"]) == []
     monkeypatch.setattr(grok, "find", lambda: None)
     assert "isn't installed" in ai_problems(GROK, ())[0]
     assert not pretend.calls
@@ -365,6 +382,74 @@ def test_a_model_grok_does_not_have_stops_the_run_before_it_costs_anything(
     [problem] = grok.unknown_models(wanted)
     assert "no model called grok-4.6" in problem
     assert not pretend.calls
+
+
+@pytest.mark.io
+@pytest.mark.parametrize(("note", "problem"), [
+    ("signed-out", "Grok is signed out"), ("no-older-model", "no model called grok-4.6")])
+def test_build_checks_the_ai_before_its_first_call(
+    run: BuildRun, pretend: PretendGrok, note: str, problem: str,
+) -> None:
+    pretend.note(note)
+    run.run()
+    assert problem in run.log and not pretend.calls
+    pretend.take_back(note)
+    pretend.answer({"summary": "Done", "conflict": ""}, changes=GOOD_CODE)
+    pretend.answer({**PASS, "requirements": [MET]})
+    pretend.answer(PASS)
+    assert run.run() == DONE, run.printed  # the same run
+
+
+@pytest.mark.io
+def test_a_build_that_carries_on_checks_the_ai_again_but_not_at_every_call(
+    run: BuildRun, pretend: PretendGrok, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looks: list[str] = []
+    real = grok.not_ready
+
+    def look() -> str:
+        looks.append("look")
+        return real()
+
+    monkeypatch.setattr(grok, "not_ready", look)
+    pretend.answer({"summary": "Done", "conflict": ""}, changes=GOOD_CODE)
+    run.run()  # stops after the Coder: no reviewer has a reply lined up
+    assert len(looks) == 1 and len(pretend.calls) == 2
+    pretend.note("signed-out")
+    run.run()
+    assert "Grok is signed out" in run.log and len(pretend.calls) == 2
+    pretend.take_back("signed-out")
+    pretend.skip_a_reply()
+    pretend.answer({**PASS, "requirements": [MET]})
+    pretend.answer(PASS)
+    assert run.run() == DONE, run.printed
+    assert len(looks) == 3
+
+
+@pytest.mark.io
+def test_a_tool_that_hangs_is_ended_with_what_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agent, "_ANSWER_SECONDS", 2)
+    tool = tmp_path / ("slow.cmd" if os.name == "nt" else "slow")
+    line = f'"{sys.executable}" -c "import time; time.sleep(30)"\n'
+    tool.write_text(f"@{line}" if os.name == "nt" else f"#!/bin/sh\n{line}exit\n")
+    tool.chmod(0o755)
+    began = time.monotonic()
+    assert agent.ask_tool([str(tool)], dict(os.environ)) is None
+    assert time.monotonic() - began < 20 and not agent._asking
+
+
+def test_a_tool_on_the_path_is_named_without_its_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = tmp_path / ("grok.exe" if os.name == "nt" else "grok")
+    tool.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    assert as_typed([str(tool)]).strip('"') == str(tool)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    found = grok.find()
+    assert found is not None and as_typed(found) == "grok"
 
 
 def test_grok_is_looked_for_where_its_installer_puts_it(

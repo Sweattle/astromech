@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 import tomllib
@@ -28,7 +27,10 @@ from astromech.operations import PreIssuanceFailure
 from astromech.panel.limits import codex_models
 from astromech.panel.limits import find_codex as find
 
-from .agent import AgentStopped, BadAnswer, Role, as_typed, clean_environment, run_agent
+from .agent import (
+    AgentStopped, BadAnswer, NoAnswer, Role, as_typed, ask_tool, clean_environment, problems_in,
+    run_agent,
+)
 from .agentlog import checking
 from .candidate import difference, tree_id
 from .runlog import Level, RunLog, Speaker
@@ -62,13 +64,29 @@ _SHELL = re.compile(r"""^"?[^"]*?(?:pwsh|powershell|bash|zsh|sh)(?:\.exe)?"?\s+"
                     r"(?:-NoProfile\s+)?(?:-Command|-lc|-c)\s+", re.IGNORECASE)
 
 
-def problems() -> list[str]:
-    """What stops Codex from working here, each with what to do about it."""
+def not_ready() -> str:
+    """What stops Codex from working here and what to do about it, or nothing.
+
+    Raises:
+        NoAnswer: It didn't say.
+    """
     codex = find()
     if codex is None:
-        return ["Codex isn't installed: install it and sign in, or pick another AI"]
-    if not _worked([*codex, "login", "status"]):
-        return [f"Codex is signed out: run `{as_typed(codex)} login`"]
+        return "Codex isn't installed: install it and sign in, or pick another AI"
+    done = ask_tool([*codex, "login", "status"], _environment())
+    # Its words come first: a .cmd file that starts it can lose its exit code.
+    if done and re.search("^Not logged in", done.stdout + done.stderr, re.MULTILINE):
+        return f"Codex is signed out: run `{as_typed(codex)} login`"
+    if done and done.returncode == 0:
+        return ""
+    raise NoAnswer("Codex", f"{as_typed(codex)} login status")
+
+
+def problems() -> list[str]:
+    """What stops a run. This tries the sandbox too, which is too slow to do often."""
+    if found := problems_in(not_ready):
+        return found
+    codex = find() or ()
     if os.name == "nt" and not _worked(
             [*codex, "sandbox", *_sandbox(), "-c", "sandbox_mode=read-only", "--",
              "git", "--version"]):
@@ -259,8 +277,5 @@ def _environment() -> dict[str, str]:
 
 
 def _worked(command: Sequence[str]) -> bool:
-    try:
-        return subprocess.run(command, env=_environment(), stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=60, check=False).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    done = ask_tool(command, _environment())
+    return done is not None and done.returncode == 0

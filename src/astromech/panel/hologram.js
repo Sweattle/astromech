@@ -325,5 +325,5 @@ const Hologram = (() => {
     };
   }
 
-  return { on };
+  return { on, sheet, asLight, noise };  // droidhologram.js uses the last three
 })();

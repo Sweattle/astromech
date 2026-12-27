@@ -27,7 +27,11 @@ import json, os, pathlib, sys
 folder, arguments = pathlib.Path(sys.argv[1]), sys.argv[2:]
 private = pathlib.Path(arguments[arguments.index("--gemini_dir") + 1])
 if arguments[2:] == ["login", "--status"]:
-    sys.exit("not signed in" if (folder / "signed-out").exists() else 0)
+    if (folder / "offline").exists():
+        sys.exit('Error: could not verify saved credentials: Post "https://example.com/token"')
+    if (folder / "signed-out").exists():
+        sys.exit("not signed in; run 'agy login' to sign in")
+    sys.exit()
 if arguments[2:] == ["models"]:
     print("Fetching available models...\\ngemini-helium-high\\tGemini Helium (High)")
     if not (folder / "no-hydrogen").exists():
@@ -302,6 +306,8 @@ def test_agy_must_be_installed_and_signed_in_and_have_the_models(
     assert "no model called gemini-4-hydrogen-medium" in problem
     pretend.note("signed-out")
     assert "Gemini is signed out" in ai_problems(GEMINI, ())[0]
+    pretend.note("offline")
+    assert "could not check whether Gemini is signed in" in ai_problems(GEMINI, ())[0]
     monkeypatch.setattr(gemini, "find", lambda: None)
     assert "isn't installed" in ai_problems(GEMINI, ())[0]
     assert not pretend.calls

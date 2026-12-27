@@ -1535,6 +1535,11 @@ def _audit(
     )
 
 
+# The panel's usual port, so its address stays the same. IANA has given it to
+# nobody, and it is below the ports Windows (49152 up) and Linux (32768 up) lend out.
+_PANEL_PORT = 32187
+
+
 def cmd_ui(
     args: argparse.Namespace, services: Callable[[], Services], out: Output,
 ) -> _Result:
@@ -1574,7 +1579,8 @@ def cmd_ui(
         elif given or args.resource:
             raise UsageError("--parameter and --resource need --runbook or --set")
     try:
-        serve(board, args.port, not args.no_browser, out.line)
+        serve(board, _PANEL_PORT if args.port is None else args.port,
+              not args.no_browser, out.line, args.port is None)
     except (OSError, OverflowError) as exc:  # the port is taken
         raise UsageError(f"the panel could not start: {exc}") from exc
     return _Result(0, {"command": "ui", "outcome": "closed"})
@@ -2219,8 +2225,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     ui.add_argument("--log-folder", type=Path, metavar="FOLDER",
                     help="where the runbook writes a log of its own, named "
                          "<run id>.log, to show who said what")
-    ui.add_argument("--port", type=int, default=0,
-                    help="the port to use (default: any free one)")
+    ui.add_argument("--port", type=int,
+                    help=f"the port to use (default: {_PANEL_PORT}, or any free one if "
+                         "that is taken; 0 means any free one)")
     ui.add_argument("--no-browser", action="store_true",
                     help="print the address but don't open it")
 
