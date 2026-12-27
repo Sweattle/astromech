@@ -7,7 +7,7 @@ const ALL = "All";
 const DIFFS = "Diffs";
 // A CLI's stream is private to its own tab: "All" is the run's log only.
 const CLIS = [["claude-code", "Claude Code CLI"], ["codex", "Codex CLI"], ["grok", "Grok CLI"],
-  ["gemini", "Gemini CLI"]];
+  ["gemini", "Gemini CLI"], ["copilot", "Copilot CLI"]];
 const LANGUAGES = { py: "python", js: "javascript", ts: "typescript", md: "markdown", css: "css",
   html: "html", ps1: "powershell", yml: "yaml", yaml: "yaml", xml: "xml", sh: "shell", cs: "csharp" };
 const BLANK = "\u00a0";

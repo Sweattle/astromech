@@ -209,7 +209,7 @@ def test_there_is_a_crew_for_every_choice() -> None:
     teams = [choice for choice in MODELS.choices if choice.crew]
     assert [choice.value for choice in teams] == list(CREWS)
     waiting = [choice for choice in MODELS.choices if not choice.crew]
-    assert [choice.value for choice in waiting] == ["Copilot", "Qwen", "DeepSeek"]
+    assert [choice.value for choice in waiting] == ["Qwen", "DeepSeek"]
     for choice in waiting:  # a droid with nothing to run holds Run, and says why
         assert choice.check is not None and "isn't wired up yet" in choice.check()
         with pytest.raises(PreIssuanceFailure):

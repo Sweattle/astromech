@@ -62,6 +62,7 @@ CLAUDE_CODE = "ClaudeCode"
 CODEX = "Codex"
 GROK = "Grok"
 GEMINI = "Gemini"
+COPILOT = "Copilot"
 
 
 class BadAnswer(Exception):

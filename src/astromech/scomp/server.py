@@ -34,7 +34,7 @@ _PAGES |= {
 }
 
 # Each CLI's own stream, kept beside the log as <run id>.<name>.cli
-_CLIS = ("claude-code", "codex", "grok", "gemini")
+_CLIS = ("claude-code", "codex", "grok", "gemini", "copilot")
 
 
 class ScompServer(LocalPageServer):

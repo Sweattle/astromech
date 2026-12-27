@@ -935,7 +935,7 @@ coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
   has them all.
 - **The names are for the AI you pick,** so change `crew` when you change AI.
 - **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
-  `Codex`, `Grok` or `Gemini`. A role you don't name keeps Claude Code's usual model.
+  `Codex`, `Grok`, `Gemini` or `Copilot`. A role you don't name keeps Claude Code's usual model.
 - **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
   to tokens. Build stops to ask you at whichever comes first.
 
@@ -963,13 +963,40 @@ one is refused.
 - **Before its first AI call,** Build checks that AI and those models again, and so does a
   Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
   run it again.
-- **Codex, Grok and Gemini:** a model you don't have stops the run at the start.
+- **Codex, Grok, Gemini and Copilot:** a model you don't have stops the run at the start.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
 - **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and
   `gemini-4-neon-high` are the same.
+
+#### GitHub Copilot CLI and Fusion
+
+Install GitHub Copilot CLI, sign in with `copilot login`, and pick **C0-PLT** in the Droid
+Bay or pass `--models Copilot` to Plan. The Coder starts with GPT-6.1 Sol and the other roles
+with GPT-6.2 Sol. Authentication, models and monthly quota come from the CLI's own server;
+asking for them uses no AI tokens. Astromech reads no sign-in files or inherited API tokens.
+
+Press the medallion to choose each role's model. When your account advertises them, the
+picker also offers **Copilot Fusion Standard**, **High** and **Max**. For example:
+
+```text
+coder=fusion-high, code-reviewer=gpt-6.2-sol:high
+```
+
+Fusion picks the underlying models and reasoning itself; the separate effort choice does
+not apply to it. The selected tier is kept in the approved contract. Fusion is an optional
+choice, and its several model calls all count toward the team's token limit. In Splice,
+write `coder=Copilot/fusion-high`.
+
+Each role runs a fresh prompt-mode CLI process through the same runner as the other droids.
+It gets only file tools; only the Coder can edit. CLI permissions refuse edits outside the
+work copy or inside `.git`, and deny commands, web access and memory. Built-in MCP servers
+and custom instructions are disabled. Copilot's own settings and hooks still apply; it is
+the CLI, rather than an operating-system sandbox, that enforces tool permissions. Its
+process tree is ended when the call finishes or reaches its time limit. Scomp Trace has
+a separate Copilot CLI stream.
 
 #### Grok
 
