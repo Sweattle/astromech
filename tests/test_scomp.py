@@ -154,6 +154,25 @@ def test_a_website_using_its_own_name_for_this_computer_is_refused(
     assert _ask(server, "/lines", host=f"localhost:{server.server_port}")[0] == 200
 
 
+def test_with_a_secret_only_its_address_shows_the_page(log: RunLog) -> None:
+    log.write("Coder", "hello")
+    with ScompServer(lambda: log.path, secret="s3cret") as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def status(address: str) -> int:
+                asked = HTTPConnection("127.0.0.1", server.server_port)
+                asked.request("GET", address)
+                code = asked.getresponse().status
+                asked.close()
+                return code
+
+            assert server.page_url == f"{server.url}s3cret/"
+            assert status("/s3cret/lines") == status("/s3cret/") == 200
+            assert status("/lines") == status("/s3cretlines") == status("/other/lines") == 404
+        finally:
+            server.shutdown()
+
+
 def test_other_computers_cannot_connect(server: ScompServer) -> None:
     assert server.server_address[0] == "127.0.0.1"
 

@@ -440,6 +440,17 @@ class Driver:
             "lines": [asdict(line) for line in [*map(_from_the_run, shown), *own.lines]],
         }
 
+    def trace_log(self) -> Path | None:
+        """The log Scomp Trace should show: the runbook's own, which has each CLI's
+        stream beside it, or else what the command printed."""
+        with self._lock:
+            log, run_id = self._log, self._run_id
+        name = f"{run_id}.log"
+        if (run_id is not None and self._log_folder is not None and Path(name).name == name
+                and (self._log_folder / name).is_file()):
+            return self._log_folder / name
+        return log
+
     def _read_both(self, log: Path, run_id: str, after: tuple[int, int]) -> tuple[News, News]:
         own = News([], 0, restarted=False)
         name = f"{run_id}.log"
