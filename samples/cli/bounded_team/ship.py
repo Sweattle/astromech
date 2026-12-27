@@ -36,6 +36,7 @@ from .manager import (
     reasons, verdict_prompt,
 )
 from .record import Record, ReleaseRecord, load_record, load_release
+from .roles import approved_role
 from .runlog import Level, Speaker
 from .setupcheck import (
     ai_problems, folder_problems, head_commit, on_server, path_parameter, repo_problems,
@@ -109,7 +110,7 @@ class Start(JobStage):
         release = Release(ctx)
         problems = [*folder_problems(release.work, release.state),
                     *repo_problems(release.work, release.repo),
-                    *ai_problems(release.contract.get("models", ""), self._claude)]
+                    *ai_problems(approved_role(release.contract, _MANAGER).models, self._claude)]
         for name, path in (("contract", release.contract_path), ("build", release.build_path)):
             if path.is_relative_to(release.work):
                 problems.append(f"the {name} parameter is inside the work copy, where the "

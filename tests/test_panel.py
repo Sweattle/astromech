@@ -33,7 +33,7 @@ from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
 from astromech.panel.driver import Commands
 from astromech.panel.limits import (
-    READERS, Limits, from_claude, from_codex, from_gemini, from_grok,
+    READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
 )
 from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
@@ -527,6 +527,8 @@ def test_only_ais_the_panel_knows_get_a_droid(open_panel: Open, tmp_path: Path) 
     assert droids is not None and droids["value"] == "Codex"
     assert [choice["name"] for choice in droids["choices"]] == [
         "AN-C2", "C0-DX", "GR-0K", "GM-N1"]
+    driver._fields = (Field("models", choices=(Choice("Codex"), Choice(SPLICE))),)
+    assert driver.droids() is not None
     driver._fields = (Field("models", choices=(Choice("Codex"), Choice("Else"))),)
     assert driver.droids() is None
 
@@ -539,7 +541,7 @@ def test_every_ai_the_panel_knows_has_a_droid_and_so_does_splice() -> None:
     droids = re.search(r"^  const DROIDS = \{.*?^  \};", script, re.M | re.S)
     assert droids is not None
     names = set(re.findall(r"^    (\w+): \{", droids[0], re.M))
-    assert names == {*READERS, "Splice"}
+    assert names == {*READERS, SPLICE}
     for name in names:
         assert (PANEL / "parts" / f"droid-{name}.webp").is_file()
 
@@ -695,11 +697,31 @@ def test_a_droid_that_cannot_say_which_models_it_has_is_no_trouble(tmp_path: Pat
     assert Board(driver).models("Codex") == {"models": []}
 
 
-def test_splice_is_only_on_the_page() -> None:
-    script = (PANEL / "droidhold.js").read_text(encoding="utf-8")
-    [splice] = re.findall(r'const SPLICE = \{ value: "(\w+)"', script)
-    assert splice not in READERS
-    assert splice not in [choice.value for choice in MODELS.choices]
+def test_picks_are_kept_for_the_next_panel(tmp_path: Path) -> None:
+    driver, _ = _with_models(tmp_path)
+    path = tmp_path / "new" / "droid-crews.json"
+
+    def kept() -> object:
+        return Board(driver, crews=path).about()["droids"]["kept"]
+
+    assert kept() == {}
+    Board(driver, crews=path).keep_crew("Codex", "coder=sol:low")
+    Board(driver, crews=path).keep_crew(SPLICE, "coder=Codex/sol:low")
+    assert kept() == {"Codex": "coder=sol:low", SPLICE: "coder=Codex/sol:low"}
+    Board(driver, crews=path).keep_crew("Codex", "")
+    assert kept() == {SPLICE: "coder=Codex/sol:low"}
+    for broken in ("not JSON", "[]", '{"Splice": 1}'):
+        path.write_text(broken, encoding="utf-8")
+        assert kept() == {}
+    Board(driver).keep_crew("Codex", "coder=sol:low")  # with nowhere to keep them
+    assert Board(driver).about()["droids"]["kept"] == {}
+
+
+def test_splice_is_a_mix_of_the_others() -> None:
+    *ais, splice = MODELS.choices
+    assert splice.value == SPLICE and SPLICE not in READERS
+    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais} == set(READERS)
+    assert not any(role.ai for choice in ais for role in choice.crew)
 
 
 def test_the_page_does_what_it_should() -> None:
@@ -714,7 +736,7 @@ def test_the_page_does_what_it_should() -> None:
     assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
-def test_the_runner_refuses_splice(open_panel: Open, tmp_path: Path) -> None:
+def test_the_runner_refuses_a_droid_the_runbook_does_not_have(open_panel: Open, tmp_path: Path) -> None:
     driver = open_panel(name="picks")
     driver.start({"models": "Splice"}, "demo")
     message = _wait(driver, "ready")["message"]
@@ -1041,6 +1063,8 @@ def test_other_websites_cannot_press_a_button(server: PanelServer) -> None:
     ("/environment", {"page": 0}),
     ("/pick", {"name": 1}),
     ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
+    ("/keep-crew", {"droid": "Nobody", "crew": ""}),
+    ("/keep-crew", {"droid": "Codex", "crew": 1}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
     ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),

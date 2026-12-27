@@ -42,6 +42,15 @@ from .modellist import EFFORTS, missing, name_of, with_older
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
 
+# agy lists its models without a word about them, so this is in short what Google's
+# own documentation says. A model that isn't here has no description.
+_SAYS = {
+    "gemini-4-carbon": "Strongest reasoning, for complex coding",
+    "gemini-4-neon": "Near the top, and finishes complex work faster",
+    "gemini-helium": "Fast and efficient, for complex everyday work",
+    "gemini-4-hydrogen": "Fast, for everyday work",
+}
+
 # agy's names for the tools a role can have.
 _TOOLS = {"Read": ("view_file",), "Write": ("write_to_file",),
           "Edit": ("replace_file_content",)}
@@ -97,7 +106,7 @@ def models() -> list[Model]:
         model, _, effort = listed.rpartition("-")
         if model.startswith("gemini-") and effort in EFFORTS:
             efforts.setdefault(model, set()).add(effort)
-    return with_older(Model(model, name_of(model), efforts=tuple(
+    return with_older(Model(model, name_of(model), _SAYS.get(model, ""), tuple(
         effort for effort in EFFORTS if effort in has)) for model, has in efforts.items())
 
 

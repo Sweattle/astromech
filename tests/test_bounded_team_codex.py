@@ -13,7 +13,7 @@ from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import build, codex
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
-from samples.cli.bounded_team.roles import CREWS, MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.roles import CREWS, MODELS, SPLICE, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
 from tests.bounded_team import PYTHON
@@ -213,6 +213,8 @@ def test_there_is_a_crew_for_every_choice() -> None:
         assert [row[2] for row in choice.details.rows] == [f"{role.effort} effort" for role in roles]
         assert "Only the Coder can change files." in choice.details.note
     for name, one in CREWS.items():
+        if name == SPLICE:
+            continue
         assert {role.models for role in (one.planner, *one.team)} == {name}
         assert one.coder.model != one.code_reviewer.model
     with pytest.raises(PreIssuanceFailure, match="--models ClaudeCode or Codex"):

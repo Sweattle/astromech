@@ -63,13 +63,15 @@ def test_geminis_models_are_listed_once_with_every_effort(monkeypatch: pytest.Mo
     models = gemini.models()
     assert [(model.value, model.efforts) for model in models] == [
         ("gemini-4-neon", ("low", "high", "xhigh")), ("gemini-helium", ("medium",))]
+    assert all(model.description for model in models)  # agy has none, so they are ours
     # What the picker writes is a name that agy has.
     assert crew(GEMINI, "coder=gemini-4-neon:xhigh").coder.model == "gemini-4-neon-xhigh"
 
 
 @pytest.mark.parametrize("choice", MODELS.choices, ids=lambda choice: choice.value)
 def test_what_the_picker_writes_for_the_usual_crew_changes_nothing(choice: Any) -> None:
-    every = ", ".join(f"{role.value}={role.model}:{role.effort}" for role in choice.crew)
+    every = ", ".join(f"{role.value}={role.ai and role.ai + '/'}{role.model}:{role.effort}"
+                      for role in choice.crew)
     assert crew(choice.value, every) == CREWS[choice.value]
     assert crew(choice.value, ",") == CREWS[choice.value]  # it writes this over a variable
     assert {role.value for role in choice.crew if role.reviews == "coder"} == {

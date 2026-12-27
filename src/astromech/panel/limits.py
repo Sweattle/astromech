@@ -255,3 +255,5 @@ def _environment(*without: str) -> dict[str, str]:
 READERS: dict[str, Callable[[], list[Limit]]] = {
     "ClaudeCode": _read_claude, "Codex": _read_codex, "Grok": _read_grok,
     "Gemini": _read_gemini}
+# It has a droid too, but it is a mix of them, so it has no limits of its own.
+SPLICE = "Splice"

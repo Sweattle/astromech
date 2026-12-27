@@ -114,7 +114,8 @@ class Model:
 @dataclass(frozen=True)
 class CrewRole:
     """One role in an AI's team, with the model and effort it usually has. `value` is what
-    the parameter called crew calls it, and `reviews` is the role whose work it judges."""
+    the parameter called crew calls it, and `reviews` is the role whose work it judges.
+    `ai` is the choice whose model it is, in a team that can have more than one AI."""
 
     value: str
     name: str
@@ -122,6 +123,7 @@ class CrewRole:
     model: str
     effort: str
     reviews: str = ""
+    ai: str = ""
 
 
 @dataclass(frozen=True)

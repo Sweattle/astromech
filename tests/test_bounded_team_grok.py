@@ -472,7 +472,7 @@ def test_grok_is_looked_for_where_its_installer_puts_it(
 def test_an_ai_nobody_knows_is_refused(tmp_path: Path) -> None:
     [problem] = ai_problems("Other", ("no such claude",))
     assert "no AI called Other: pick ClaudeCode or Codex or Grok" in problem
-    with pytest.raises(PreIssuanceFailure, match="Grok or Gemini, not Other"):
+    with pytest.raises(PreIssuanceFailure, match="Gemini or Splice, not Other"):
         crew("Other")
     contract = {**terms("plan-1", "a", "main"), "models": "Other"}
     with pytest.raises(AgentStopped, match="no AI called Other"):

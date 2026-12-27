@@ -1,28 +1,38 @@
 // The model picker: which model and effort each role of the picked AI uses. The droid's
 // medallion opens it. It fills in the parameter called crew, with only what isn't usual:
-// "coder=gpt-6.2-sol:high, planner=gpt-6.3-astra:high".
+// "coder=gpt-6.2-sol:high, planner=gpt-6.3-astra:high". A mix, which is Splice, has an AI to
+// pick for each role as well: "coder=Codex/gpt-6.2-sol:high".
 "use strict";
 
 const ModelPicker = (() => {
   const LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"];
   const ONE = new RegExp(`^([\\w-]+)=(\\S+?)(?:[:-](${LEVELS.join("|")}))?$`);
 
+  // Each role of a mix says which AI its usual model is from.
+  const mixes = (choice) => Boolean(choice.crew?.some((role) => role.ai));
+  const usualOf = (role, choice) => ({ ai: role.ai || choice.value, model: role.model, effort: role.effort });
+  const roleOf = (choice, name) => choice.crew?.find((role) => role.value === name);
+
   // Reads what the parameter holds, or gives null if that isn't something the picker writes.
-  function read(text, crew) {
+  // `ais` are the ones that a mix can have.
+  function read(text, choice, ais) {
     const set = new Map();
     for (const part of text.split(",").map((one) => one.trim().replace(/\s*=\s*/, "=")).filter(Boolean)) {
-      const [, name, model, effort] = ONE.exec(part) ?? [];
-      const role = crew.find((one) => one.value === name);
+      const [, name, wanted, effort] = ONE.exec(part) ?? [];
+      const role = roleOf(choice, name);
       if (!role || set.has(name)) return null;
-      set.set(name, { model, effort: effort ?? role.effort });
+      const named = ais.find((one) => wanted.startsWith(`${one.value}/`));
+      const from = usualOf(named && roleOf(named, name) || role, named ?? choice);
+      set.set(name, { ai: from.ai, model: named ? wanted.slice(named.value.length + 1) : wanted, effort: effort ?? from.effort });
     }
     return set;
   }
 
   // What comes back is used the way a box is. `ask` gets an AI's models from the server,
   // `play` makes a sound, and `changed` is called when a role gets another model or effort.
-  // `light` is given the dialog while it is open, and null once it isn't.
-  function on({ ask, play, changed, light }) {
+  // `light` is given the dialog while it is open, and null once it isn't. `problems` gives what
+  // stops each AI from being used here. `keep` saves what was picked for a droid.
+  function on({ ask, play, changed, light, problems, keep }) {
     const lists = new Map();  // AI -> the models it has, once it has said
     let choices = [];
     let ai = null;            // the choice whose crew is showing
@@ -34,22 +44,30 @@ const ModelPicker = (() => {
 
     const crew = () => ai?.crew ?? [];
     const mine = (of = ai) => sets.get(of?.value) ?? new Map();
-    const uses = (role, of = ai) => mine(of).get(role.value) ?? { model: role.model, effort: role.effort };
+    const uses = (role, of = ai) => mine(of).get(role.value) ?? usualOf(role, of);
     // The role whose work others judge. It should have another model than they do.
     const judged = () => crew().find((role) => crew().some((one) => one.reviews === role.value));
-    const usual = (role, { model, effort }) => model === role.model && effort === role.effort;
+    function usual(role, now, of = ai) {
+      const { ai: from, model, effort } = usualOf(role, of);
+      return now.ai === from && now.model === model && now.effort === effort;
+    }
 
-    // The AI's own list, and any other model that a role has. The usual ones have a name in
-    // the droid's details, for before the list has come.
-    function models(of = ai) {
-      const list = lists.get(of.value) ?? [];
-      const names = new Map(of.crew.map((role, number) => [role.model, of.details.rows[number]?.[1]]));
-      const others = of.crew.flatMap((role) => [role.model, uses(role, of).model])
-        .filter((model) => !list.some((one) => one.value === model));
+    const choiceOf = (value) => choices.find((choice) => choice.value === value);
+    // The AIs a role can have, and those that the crew has now.
+    const offered = (of = ai) => mixes(of) ? choices.filter((one) => one.crew?.length && !mixes(one)) : [];
+    const inUse = (of = ai) => of?.crew?.length ? [...new Set(of.crew.map((role) => uses(role, of).ai))] : of ? [of.value] : [];
+
+    // One AI's own list, and any other of its models that a role has. The usual ones have a
+    // name in that droid's details, for before the list has come.
+    function models(value, of = ai) {
+      const list = lists.get(value) ?? [], maker = choiceOf(value);
+      const names = new Map(maker.crew.map((role, number) => [role.model, maker.details.rows[number]?.[1]]));
+      const others = [...maker.crew, ...of.crew.map((role) => uses(role, of)).filter((one) => one.ai === value)]
+        .map(({ model }) => model).filter((model) => !list.some((one) => one.value === model));
       return [...list, ...[...new Set(others)].map((model) => (
         { value: model, name: names.get(model) ?? model, description: "", efforts: LEVELS.slice(0, 3), newer: "" }))];
     }
-    const find = (model, of = ai) => models(of).find((one) => one.value === model);
+    const find = ({ ai: value, model }, of = ai) => models(value, of).find((one) => one.value === model);
 
     // An AI's tool can take seconds to say, so it is asked as soon as the AI is picked.
     const asking = new Map();
@@ -58,19 +76,41 @@ const ModelPicker = (() => {
       if (!asking.has(value)) {
         asking.set(value, ask(`models?of=${encodeURIComponent(value)}`)
           .then(({ models: said }) => said, () => [])  // no answer: it says so
-          .then((said) => { lists.set(value, said); asking.delete(value); changed(); }));  // it has names
+          .then((said) => {
+            lists.set(value, said);
+            asking.delete(value);
+            if ($("models").open && uses(crew()[at]).ai === value) showRole();  // it was picked before it had said
+            changed();  // it has names
+          }));
       }
       return asking.get(value);
     }
 
-    function give(role, model, effort) {
-      const { efforts } = find(model);
-      const next = { model, effort: efforts.includes(effort) ? effort : efforts.at(-1) ?? effort };
+    function give(role, next) {
+      const { efforts } = models(next.ai).find((one) => one.value === next.model);
+      if (!efforts.includes(next.effort)) next = { ...next, effort: efforts.at(-1) ?? next.effort };
       const set = new Map(mine());
       if (usual(role, next)) set.delete(role.value);
       else set.set(role.value, next);
       sets.set(ai.value, set);
       unread = null;
+    }
+
+    // Takes on what the text says for this droid, or gives false if it can't be read.
+    function take(text, of) {
+      const set = read(text, of, offered(of));
+      sets.set(of.value, new Map([...set ?? []].filter(([name, one]) => !usual(roleOf(of, name), one, of))));
+      return set !== null;
+    }
+
+    const written = () => [...mine()].map(([role, { ai: from, model, effort }]) => (
+      `${role}=${mixes(ai) ? `${from}/` : ""}${model}:${effort}`)).join(", ");
+
+    // Something was pressed that changes the crew.
+    function edit(change) {
+      play("click");
+      change();
+      keep(ai.value, written());
     }
 
     // -- what it shows ---------------------------------------------------- //
@@ -88,9 +128,18 @@ const ModelPicker = (() => {
       return button;
     }
 
+    const picture = (value) => `parts/droid-${value}.webp`;
+    function coin(value) {
+      const image = element("img", "");
+      image.alt = "";
+      image.src = picture(value);
+      return image;
+    }
+
     function showCrew() {
       [...$("crew").children].forEach((tile, number) => {
-        const role = crew()[number], now = uses(role), model = find(now.model);
+        const role = crew()[number], now = uses(role), model = find(now);
+        if (mixes(ai)) tile.querySelector("img").src = picture(now.ai);
         const [name, effort, tag] = tile.querySelector(".uses").children;
         name.textContent = model.name;
         effort.textContent = `${now.effort} effort`;
@@ -101,32 +150,46 @@ const ModelPicker = (() => {
     }
 
     function showWords() {
-      const role = crew()[at], model = find(uses(role).model), worker = judged();
+      const role = crew()[at], now = uses(role), model = find(now), worker = judged();
       const alike = crew().filter((one) => one.reviews && uses(one).model === uses(worker).model);
-      const newer = model.newer && find(model.newer);
+      const newer = model.newer && find({ ...now, model: model.newer });
       $("crew-words").textContent = unread !== null ? `This can't be read, so a run would stop: ${unread}`
-        : newer ? `${model.name} is an older version`
-          : alike.length ? `The ${worker.name} has the same model as the ${alike.map((one) => one.name).join(" and the ")}, so they are more likely to miss the same things`
-            : lists.has(ai.value) && !lists.get(ai.value).length ? `${ai.details.title} didn't say which models it has` : "";
+        : mixes(ai) && problems()[now.ai] ? problems()[now.ai]
+          : newer ? `${model.name} is an older version`
+            : alike.length ? `The ${worker.name} has the same model as the ${alike.map((one) => one.name).join(" and the ")}, so they are more likely to miss the same things`
+              : lists.has(now.ai) && !lists.get(now.ai).length ? `${choiceOf(now.ai).details.title} didn't say which models it has` : "";
       $("use-newer").hidden = !newer;
       if (newer) $("use-newer").textContent = `Use ${newer.name}`;
       $("usual").disabled = mine().size === 0 && unread === null;
       changed();
     }
 
+    // A mix has a key for each AI. Pressing one gives the role that AI's usual model for it.
+    function showAis() {
+      const role = crew()[at], all = offered().filter((one) => roleOf(one, role.value));
+      const keys = all.map((one) => radio("ai-key", coin(one.value), element("b", one.details.title)));
+      $("ais").hidden = !all.length;
+      $("ais").replaceChildren(...keys);
+      radios(keys, all, uses(role).ai, (value) => {
+        const from = choiceOf(value);
+        edit(() => give(role, usualOf(roleOf(from, role.value), from)));
+        showCrew();
+        showItsModels();
+      });
+    }
+
     function showModels() {
-      const role = crew()[at], now = uses(role).model;
+      const role = crew()[at], { ai: maker, model: now } = uses(role);
       const older = $("older-on").checked;
-      const all = models(), listed = all.filter((one) => (one.newer !== "") === older);
+      const all = models(maker), listed = all.filter((one) => (one.newer !== "") === older);
       const alone = all.filter((one) => !one.newer).length === 1;
       $("older").hidden = !all.some((one) => one.newer);
       $("model-list").classList.toggle("older", older);
       const buttons = listed.map((one) => radio("switch-row", element("i", ""), element("b", one.name),
-        element("small", older ? "" : alone && lists.get(ai.value)?.length ? "Its only current model" : one.description)));
+        element("small", older ? "" : alone && lists.get(maker)?.length ? "Its only current model" : one.description)));
       $("model-list").replaceChildren(...buttons);
       radios(buttons, listed, now, (value) => {
-        play("click");
-        give(role, value, uses(role).effort);
+        edit(() => give(role, { ...uses(role), model: value }));
         showEfforts();
         showCrew();
       });
@@ -134,7 +197,7 @@ const ModelPicker = (() => {
 
     function showEfforts() {
       const role = crew()[at], now = uses(role);
-      const levels = find(now.model).efforts.map((value) => ({ value }));
+      const levels = find(now).efforts.map((value) => ({ value }));
       const buttons = levels.map(({ value }) => radio("", element("i", ""), element("span", value)));
       const light = (effort) => buttons.forEach((button, number) => {
         const lit = number <= levels.findIndex(({ value }) => value === effort);
@@ -143,8 +206,7 @@ const ModelPicker = (() => {
       $("efforts").replaceChildren(...buttons);
       light(now.effort);
       radios(buttons, levels, now.effort, (value) => {
-        play("click");
-        give(role, uses(role).model, value);
+        edit(() => give(role, { ...uses(role), effort: value }));
         light(value);
         showCrew();
       });
@@ -156,18 +218,24 @@ const ModelPicker = (() => {
       $("role-does").textContent = role.description;
       $("spread").hidden = role === judged();
       $("spread").textContent = judged() ? `Use for all but the ${judged().name}` : "Use for all";
-      $("older-on").checked = find(uses(role).model).newer !== "";
+      showAis();
+      showItsModels();
+      showWords();
+    }
+
+    function showItsModels() {
+      $("older-on").checked = find(uses(crew()[at])).newer !== "";
       showModels();
       showEfforts();
-      showWords();
     }
 
     function draw() {
       $("models-title").textContent = `${ai.name} models`;
-      $("crew-face").src = `parts/droid-${ai.value}.webp`;
+      $("crew-face").src = picture(ai.value);
       $("crew-ai").textContent = ai.details.title;
       $("crew-maker").textContent = ai.details.maker;
-      const tiles = crew().map((role) => radio("crew-tile", element("b", role.name),
+      const coins = (role) => mixes(ai) ? [coin(uses(role).ai)] : [];
+      const tiles = crew().map((role) => radio("crew-tile", ...coins(role), element("b", role.name),
         part("span", "uses", element("b", ""), element("small", ""), element("em", ""))));
       $("crew").replaceChildren(...tiles);
       roles = radios(tiles, crew().map((role) => ({ value: role.value })), crew()[at].value, (value) => {
@@ -184,22 +252,18 @@ const ModelPicker = (() => {
     $("older-on").addEventListener("change", () => { play("click"); showModels(); });
     $("use-newer").addEventListener("click", () => {
       const role = crew()[at], now = uses(role);
-      play("click");
-      give(role, find(now.model).newer, now.effort);
+      edit(() => give(role, { ...now, model: find(now).newer }));
       showCrew();
       showRole();
       roles.focus();  // the key that was pressed has gone
     });
     $("spread").addEventListener("click", () => {
-      const { model, effort } = uses(crew()[at]);
-      play("click");
-      for (const role of crew()) if (role !== judged()) give(role, model, effort);
+      const now = uses(crew()[at]);
+      edit(() => { for (const role of crew()) if (role !== judged()) give(role, now); });
       showCrew();
     });
     $("usual").addEventListener("click", () => {
-      play("click");
-      sets.delete(ai.value);
-      unread = null;
+      edit(() => { sets.delete(ai.value); unread = null; });
       showCrew();
       showRole();
       roles.focus();
@@ -228,24 +292,35 @@ const ModelPicker = (() => {
     });
 
     return {
-      // The AIs, the picked one, and what the box starts with.
-      load(all, picked, text, byVariable) {
+      // The AIs, the picked one, what the box starts with, and what was kept for each droid. A
+      // `text` of null means nothing says what this one's crew is, so it is what was kept.
+      load(all, picked, text, byVariable, kept = {}) {
         choices = all;
         sets = new Map();
-        filled = byVariable && text !== "";
+        for (const choice of choices) if (choice.crew?.length && kept[choice.value]) take(kept[choice.value], choice);
+        filled = Boolean(byVariable && text);
         this.show(picked);
-        this.value = text;
+        if (text !== null) this.value = text;
       },
       // Another AI was picked. Each keeps its own, because no AI has another's models.
       show(value) {
-        const next = choices.find((choice) => choice.value === value) ?? null;
+        const next = choiceOf(value) ?? null;
         if (next !== ai) unread = null;
         ai = next;
         at = 0;
-        if (this.usable) learn(ai.value);
+        if (this.usable) for (const one of new Set([...inUse(), ...offered().map((choice) => choice.value)])) learn(one);
         changed();
       },
       get usable() { return crew().length > 0; },
+      // The AIs that would do the work.
+      get ais() { return inUse(); },
+      get mixed() { return ai !== null && mixes(ai); },
+      // What stops each droid. A mix is stopped by what stops any AI in it.
+      withMixes(known) {
+        const mixed = choices.filter(mixes).map((mix) => (
+          [mix.value, inUse(mix).map((value) => known[value]).filter(Boolean).join(" ")]));
+        return { ...known, ...Object.fromEntries(mixed.filter(([, problem]) => problem)) };
+      },
       get changes() { return unread === null ? mine().size : 1; },
       // What the hologram says of this droid: the models its roles have now, not only the
       // usual ones, and how to change them unless a run has them.
@@ -253,15 +328,15 @@ const ModelPicker = (() => {
         if (!choice.crew?.length) return choice.details;
         const changes = mine(choice).size;
         const rows = choice.crew.map((role) => {
-          const { model, effort } = uses(role, choice);
-          return [role.name, find(model, choice).name, `${effort} effort`];
+          const now = uses(role, choice);
+          return [role.name, find(now, choice).name, `${now.effort} effort`];
         });
         if (locked) return { ...choice.details, rows, note: changes ? `${changes} changed for this run.` : choice.details.note };
         return { ...choice.details, rows, note: `${changes ? `${changes} changed` : "Its usual models"}. Press the medallion to change them.` };
       },
       async open() {
         const wanted = ai;
-        await learn(wanted.value);
+        await Promise.all(inUse().map(learn));
         if (ai !== wanted || $("models").open) return;
         draw();
         $("models").showModal();
@@ -270,16 +345,12 @@ const ModelPicker = (() => {
       },
       get value() {
         if (unread !== null) return unread;
-        const said = [...mine()].map(([role, { model, effort }]) => `${role}=${model}:${effort}`).join(", ");
         // Left empty, the variable would fill it again. A lone comma sets nothing.
-        return said || (filled ? "," : "");
+        return written() || (filled ? "," : "");
       },
       set value(text) {
         if (ai === null) return;
-        const set = read(text, crew());
-        unread = set === null ? text : null;
-        sets.set(ai.value, new Map([...set ?? []].filter(([name, one]) => (
-          !usual(crew().find((role) => role.value === name), one)))));
+        unread = take(text, ai) ? null : text;
         changed();
       },
       set disabled(state) { if (state && $("models").open) $("models").close(); },

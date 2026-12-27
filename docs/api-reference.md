@@ -437,10 +437,11 @@ it in the background and holds **Run** on a problem. It should raise if it can't
 
 ### `CrewRole` (frozen dataclass)
 
-`CrewRole(value: str, name: str, description: str, model: str, effort: str, reviews: str = "")`
+`CrewRole(value: str, name: str, description: str, model: str, effort: str, reviews: str = "", ai: str = "")`
 
 One role in a choice's `crew`, with its usual model and effort. `value` is what the `crew`
-parameter calls it. `reviews` is the role whose work it judges.
+parameter calls it. `reviews` is the role whose work it judges. `ai` is the choice whose model
+it is, for a team that can mix them.
 
 ### `Model` (frozen dataclass)
 

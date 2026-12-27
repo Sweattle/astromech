@@ -22,7 +22,7 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, AgentStopped, BadAnswer, Role
 from .answers import list_in, tidy
-from .roles import RETRIES, crew, terms
+from .roles import MODELS, RETRIES, SPLICE, crew, team_by_ai, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
     git_ignores, git_problems, head_commit, open_log, path_parameter, read_job, text_parameter,
@@ -258,9 +258,14 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
         return [f"- {literal(item)}" for item in items] or ["- None"]
 
     def a_call(member: Mapping[str, Any]) -> str:
-        return f" and ${member['dollars']:g}"
+        return f" and ${member['dollars']:g}" if member["dollars"] else ""
 
-    in_tokens = "tokens" in contract["limits"]
+    limits = contract["limits"]
+    in_dollars, in_tokens = "dollars" in limits, "tokens" in limits
+    # In a mixed team only some say what they cost.
+    price = "at list price, for Claude Code's part" if in_dollars and in_tokens else "at list price"
+    stops = [*([f"spent ${limits['dollars']:g} {price}"] if in_dollars else []),
+             *([f"used {limits['tokens']:,} tokens"] if in_tokens else [])]
     lines = ["# Contract", "", "## The job, in your words", "",
              *(f"> {line}".rstrip() for line in contract["job"].splitlines()),
              "", "## It is done when", ""]
@@ -274,22 +279,21 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               *bullets(contract["suggestions"]),
               "", "## The team", "",
               *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
-                f"{member['minutes']:g} minutes{'' if in_tokens else a_call(member)} a call. "
+                f"{member['minutes']:g} minutes{a_call(member)} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
-              *_NOTES.get(contract.get("models", CLAUDE_CODE), ()),
+              *_notes(contract),
               "", "## Limits", "",
               "- A problem a reviewer finds goes straight back to the Coder. Each reviewer's "
               "first look is free. After that, every look that finds a problem is a strike",
-              f"- Build stops to ask you at {contract['limits']['strikes']} strikes, or once "
-              + (f"it has used {contract['limits']['tokens']:,} tokens" if in_tokens else
-                 f"it has spent ${contract['limits']['dollars']:g} at list price"),
-              f"- Unusable answers asked for again: {contract['limits']['retries']}",
+              f"- Build stops to ask you at {limits['strikes']} strikes, or once "
+              f"it has {' or '.join(stops)}",
+              f"- Unusable answers asked for again: {limits['retries']}",
               "- At the very most, without asking you: "
-              f"{contract['limits']['most_minutes'] / 60:.1f} hours"
-              + ("" if in_tokens else
-                 f" and ${contract['limits']['most_dollars']:g} at list price"),
+              f"{limits['most_minutes'] / 60:.1f} hours"
+              + (f" and ${limits['most_dollars']:g} {price}" if in_dollars else ""),
               "- If you then say yes to Round 2: the same again"
-              + ("" if in_tokens else f", up to ${contract['limits']['more_dollars']:g} more")
+              + (f", up to ${limits['more_dollars']:g} more"
+                 if limits.get("more_dollars") else "")
               + ". There is no Round 3",
               "", "## Pull request", "",
               f"- In {literal(contract['publish']['repo'])}, from branch "
@@ -300,6 +304,19 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               f"- Written by: {contract['planner']}",
               f"- Fingerprint: {fingerprint}", ""]
     return "\n".join(lines)
+
+
+def _notes(contract: Mapping[str, Any]) -> list[str]:
+    """What to know about the AIs. In a mixed team, each one's are under who has it."""
+    teams = team_by_ai(contract)
+    if contract.get("models") != SPLICE:
+        return [note for ai in teams for note in _NOTES.get(ai, ())]
+    titles = {choice.value: choice.details.title for choice in MODELS.choices}
+    lines = []
+    for ai, members in teams.items():
+        lines += [f"- {titles[ai]} is the {' and the '.join(one['role'] for one in members)}",
+                  *(f"  {note}" for note in _NOTES.get(ai, ()))]
+    return lines
 
 
 def _literal(text: str) -> str:

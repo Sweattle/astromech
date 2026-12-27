@@ -34,11 +34,9 @@ from .candidate import (
 )
 from .job import NOT_NEEDED, Job, JobStage, T
 from .record import Attempt, Record, Verdict, load_record
-from .roles import GOES, ROUNDS, STRIKES
+from .roles import GOES, ROUNDS, STRIKES, team_by_ai
 from .runlog import Level, Speaker
-from .setupcheck import (
-    ai_problems, get_ready, head_commit, on_server, unknown_models,
-)
+from .setupcheck import get_ready, head_commit, on_server, team_problems
 from .verdict import (
     CONFLICT, ENFORCER_FORMAT, PASS, REVIEW_FORMAT, check_enforcer, check_review,
     confirmer_prompt, enforcer_prompt, reviewer_prompt,
@@ -85,10 +83,9 @@ class Build(Job):
         self.same_contract()
 
     def ai_problems(self, claude: Sequence[str]) -> list[str]:
-        """What stops the contract's AI, or its models. Asking uses no tokens."""
-        models = self.contract.get("models", "")
-        return ai_problems(models, claude) or unknown_models(
-            models, [member["model"] for member in self.contract["team"]])
+        """What stops the contract's AIs, or their models. Asking uses no tokens."""
+        return team_problems({ai: [member["model"] for member in members]
+                              for ai, members in team_by_ai(self.contract).items()}, claude)
 
     def ask(self, speaker: Speaker, prompt: str, answer_format: Mapping[str, Any],
             check: Callable[[dict[str, Any]], T], claude: Sequence[str],

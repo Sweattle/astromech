@@ -275,21 +275,24 @@ function build() {
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
   $("droids").hidden = !about.droids;
+  const crewField = models && about.fields.find((field) => field.name === "crew");
   droid = null;
+  crewLoaded = false;
   if (about.droids) {
+    limitsFor = null;
+    problems = {};  // they were another runbook's
     addDroids(models ? { ...about.droids, value: models.value } : about.droids);
     if (models) boxes.set("models", hold);
-    else hold.disabled = true;  // an earlier runbook picked it
-  }
-  const crewField = models && about.fields.find((field) => field.name === "crew");
-  if (crewField) {
+    else hold.disabled = true;  // an earlier runbook picked it, and its crew
     crew ??= ModelPicker.on({
-      ask, play, changed: () => { showDroidWords(); hold.retell(); }, light: (dialog) => hold.light(dialog),
+      ask, play, changed: showCrew, light: (dialog) => hold.light(dialog), problems: () => problems, keep: keepCrew,
     });
-    crew.load(about.droids.choices, droid, crewField.value, crewField.by_variable);
-    boxes.set("crew", crew);
+    crewLoaded = true;
+    const given = crewField ? crewField.value || null : about.droids.crew ?? "";  // a later runbook has the run's
+    crew.load(about.droids.choices, droid, given, crewField?.by_variable, about.droids.kept);
+    if (crewField) boxes.set("crew", crew);
+    hold.pressable = boxes.has("crew") && crew.usable;
   }
-  if (about.droids) hold.pressable = boxes.has("crew") && crew.usable;
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
@@ -493,7 +496,9 @@ const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" 
 const LIMITS_EVERY_MS = 300000;
 let hold = null;       // the hold's own part, once a runbook has needed it
 let crew = null;       // the model picker, once a runbook has needed it
-let droid = null;      // the picked AI
+let crewLoaded = false;  // it has this runbook's droids
+let droid = null;      // the picked one
+let problems = {};     // AI -> what stops it from being used here
 let limitsFor = null;  // whose limits are showing
 let described = "";    // what the server says of the droid that is showing
 const CHECKS_AGAIN_MS = 1000;
@@ -506,7 +511,7 @@ function addDroids(droids) {
     const hologram = DroidHologram.on($("droids"), $("droid-bay"));
     hold = DroidHold.on($("droid-bay"), {
       changed: showDroid, play, quiet, hologram, pressed: () => crew.open(),
-      details: (choice, locked) => boxes.has("crew") ? crew.details(choice, locked) : choice.details,
+      details: (choice, locked) => crewLoaded ? crew.details(choice, locked) : choice.details,
     });
     getSounds().catch(() => {});  // it works without them
   }
@@ -514,25 +519,36 @@ function addDroids(droids) {
 }
 
 function showDroid(choice) {
-  droid = hold.value === null ? null : choice?.value ?? null;  // Splice has no limits
+  droid = choice?.value ?? null;
   described = choice?.description ?? "";
-  if (boxes.has("crew")) {
+  if (crewLoaded) {
     crew.show(droid);
-    hold.pressable = crew.usable;
+    hold.pressable = boxes.has("crew") && crew.usable;
   }
   showDroidWords();
   startChecks();
-  if (droid !== null) {
-    askLimits();
-  } else {
-    limitsFor = null;
-    showLimits([]);
-  }
   if (now) showButtons();
 }
 
+// The crew changed, or there are names for its models.
+function showCrew() {
+  if (!crewLoaded) return;  // the names came for a runbook that has gone
+  hold.problems = crew.withMixes(problems);
+  hold.retell();
+  showDroidWords();
+  if (whoseLimits() !== limitsFor) askLimits();
+  if (now) showButtons();
+}
+
+// Saves a droid's picks for the next time the panel opens, one after another so the last wins.
+let keeping = Promise.resolve();
+function keepCrew(value, text) {
+  keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text }))
+    .catch(() => trouble("Your picks work for now, but they couldn't be saved for next time."));
+}
+
 function showDroidWords() {
-  const changes = boxes.has("crew") ? crew.changes : 0;
+  const changes = crewLoaded ? crew.changes : 0;
   $("droid-says").textContent = hold.held || (changes ? `${described} ${changes} changed.` : described);
   $("droid-says").classList.toggle("held", hold.held !== "");
 }
@@ -555,7 +571,8 @@ async function lookAtChecks(question) {
   try { known = await ask(question); } catch { /* it is asked again below */ }
   if (mine !== checksAsked || about.page !== page) return;
   if (known) {
-    hold.problems = known.problems;
+    problems = known.problems;
+    hold.problems = crew.withMixes(problems);
     showDroidWords();
     if (now) showButtons();
   }
@@ -565,13 +582,28 @@ async function lookAtChecks(question) {
 addEventListener("focus", startChecks);  // you may have just signed in
 
 async function askLimits() {
-  if (droid === null) return;
-  const wanted = droid;
+  if (!crewLoaded) return;
+  const { ais } = crew, wanted = whoseLimits();
   if (limitsFor !== wanted) showLimits(null);  // never another droid's numbers
   limitsFor = wanted;
-  let limits = [];
-  try { limits = (await ask(`limits?of=${encodeURIComponent(wanted)}`)).limits; } catch { /* the page says it has none */ }
-  if (droid === wanted) showLimits(limits);
+  const all = await Promise.all(ais.map((ai) => ask(`limits?of=${encodeURIComponent(ai)}`)
+    .then(({ limits }) => limits, () => [])));  // the page says it has none
+  if (limitsFor === wanted) showLimits(crew.mixed ? worst(ais, all) : all[0] ?? []);
+}
+
+const whoseLimits = () => [droid, ...crew.ais].join();
+
+// A mix has one bar, for the limit that matters most of all that its AIs have. 5 hours is a
+// small part of a week, about an eighth, so its percentage counts for more. One that is nearly
+// used up comes before any that isn't, and between those the highest percentage wins.
+const FIVE_HOURS_COUNT = 5, NEARLY_USED_UP = 90;
+function worst(ais, all) {
+  const weight = ({ name, used }) => used >= NEARLY_USED_UP ? used * 100 : name === "5 hours" ? used * FIVE_HOURS_COUNT : used;
+  const [most] = all.flatMap((limits, number) => limits.map((limit) => ({ ...limit, ai: ais[number] })))
+    .filter(({ used }) => used !== null).sort((a, b) => weight(b) - weight(a));
+  if (!most) return [];
+  const { details } = about.droids.choices.find((choice) => choice.value === most.ai);
+  return [{ name: `${details.title} · ${most.name.toLowerCase()}`, used: most.used }];
 }
 
 // 20 lights, 5% each: the first 14 are green, the next 4 yellow and the last 2 red.
@@ -579,7 +611,9 @@ async function askLimits() {
 // One that couldn't be read comes without a number, and says "Not available".
 function showLimits(limits) {
   const limitOf = (name) => limits?.find((one) => one.name === name);
-  const names = limits?.length ? ["5 hours", "Week", "Month"].filter(limitOf) : ["5 hours", "Week"];
+  const order = ({ name }) => ["5 hours", "Week", "Month"].indexOf(name);
+  const names = limits?.length ? [...limits].sort((a, b) => order(a) - order(b)).map(({ name }) => name)
+    : crew.mixed ? ["Limits"] : ["5 hours", "Week"];
   $("limits").replaceChildren(...names.map((name) => {
     const limit = limitOf(name), used = limit?.used ?? null;
     const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");

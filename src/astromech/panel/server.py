@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from ..localpage import LocalPageHandler, LocalPageServer
 from .board import Board
 from .driver import Refused
+from .limits import READERS, SPLICE
 
 _HERE = Path(__file__).parent
 _KEY_HEADER = "X-Astromech-Key"
@@ -144,6 +145,9 @@ class _Handler(LocalPageHandler):
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
+        droid, crew = body.get("droid"), body.get("crew")
+        if path == "/keep-crew" and isinstance(droid, str) and isinstance(crew, str):
+            return (lambda: board.keep_crew(droid, crew)) if droid in {*READERS, SPLICE} else None
         version, number = body.get("version"), body.get("id")
         if type(version) is int:
             if path == "/delete-group" and type(number) is int:

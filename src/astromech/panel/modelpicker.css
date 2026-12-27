@@ -30,6 +30,8 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 .crew-tile:hover, .crew-tile:focus-visible { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
 .crew-tile[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
 .crew-tile[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
+.crew-tile:has(> img) { grid-template-columns: 44px minmax(0, 1fr) 156px; padding-left: 8px; }  /* Splice: whose model it is */
+.crew-tile > img { width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
 .crew-tile > b { font-size: 20px; }
 .crew-tile .uses { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; }
 .crew-tile .uses b { grid-column: 1 / -1; font-size: 19px; font-weight: 400; overflow-wrap: anywhere; }
@@ -41,6 +43,16 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #role-pane { display: flex; flex-direction: column; gap: 14px; }
 #role-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 88px; }
 #models #role-name { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: 0; text-transform: none; color: var(--text); }
+/* Splice's keys: an AI for the role */
+#ais { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
+#ais[hidden] { display: none; }
+.ai-key { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 0 8px; border: 0; text-align: left; line-height: 1.05; color: #0e0d0c;
+  background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%; }
+.ai-key img { flex: none; width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
+.ai-key b { font-size: 17px; }
+.ai-key:is(:hover, :focus-visible) { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
+.ai-key[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
+.ai-key[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
 #model-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
 #older { flex-direction: row-reverse; margin: -6px 0; padding: 10px 0; color: #c9c5ba; }
 #older input:hover, #older input:focus-visible { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }
@@ -72,6 +84,11 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #crew-words { font: 15px/1.3 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
 #models #usual:disabled { opacity: 1; filter: brightness(.45) saturate(.4); }  /* its light is out */
 
+/* Splice's keys take a row, so what is around them gives some up */
+@media (max-height: 760px) and (min-width: 901px) {
+  #role-head:has(+ #ais:not([hidden])) { height: 68px; }
+  #ais:not([hidden]) ~ #model-list { min-height: 200px; }
+}
 /* Too narrow for two columns: the role goes under the crew */
 @media (max-width: 900px) and (min-height: 521px), (max-width: 620px) {
   #models-body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 4px 30px 18px; }
@@ -81,6 +98,8 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 /* A phone: what was side by side goes one under the other */
 @media (max-width: 620px) {
   .crew-tile { grid-template-columns: minmax(0, 1fr); align-content: center; gap: 0; }
+  .crew-tile:has(> img) { grid-template-columns: 44px minmax(0, 1fr); gap: 0 10px; height: 76px; }
+  .crew-tile > img { grid-row: 1 / 3; }
   .crew-tile .uses { display: flex; flex-wrap: wrap; align-items: baseline; }
   #role-head { flex-direction: column; align-items: stretch; height: auto; }
   .switch-row { grid-template-columns: 36px minmax(0, 1fr); gap: 0 12px; }
@@ -95,7 +114,14 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
   #crew-says { min-height: 44px; }
   #crew-who, #models #role-does, #models .switch-row small { display: none; }
   .crew-tile { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); height: 44px; }
+  .crew-tile:has(> img) { grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; }
+  .crew-tile > img { width: 32px; height: 32px; }
+  .ai-key img { width: 26px; height: 26px; }
   .crew-tile > b, .crew-tile .uses b { font-size: 17px; }
+  .crew-tile:has(> img) > b { font-size: 15px; }
+  .ai-key b { font-size: 14px; }
+  #ais { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ai-key { gap: 5px; min-height: 44px; padding: 0 5px; }
   #models .crew-tile small { font-size: 13px; }
   #role-pane { gap: 8px; }
   #role-head { height: 48px; }

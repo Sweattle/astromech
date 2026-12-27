@@ -16,7 +16,7 @@ import pytest
 from samples.cli.bounded_team.agent import (
     CLAUDE_CODE, AgentStopped, NoAnswer, clean_environment, not_ready, run_agent, unsafe_for_cmd,
 )
-from samples.cli.bounded_team.roles import CREWS
+from samples.cli.bounded_team.roles import CREWS, SPLICE
 from samples.cli.bounded_team.runlog import RunLog
 from samples.cli.bounded_team.vendors import VENDORS, ask
 from tests.bounded_team import PYTHON
@@ -196,4 +196,4 @@ def test_a_cmd_file_is_never_given_what_it_would_misread(tmp_path: Path) -> None
 
 
 def test_every_ai_with_a_crew_is_in_the_table() -> None:
-    assert list(VENDORS) == list(CREWS)
+    assert [*VENDORS, SPLICE] == list(CREWS)

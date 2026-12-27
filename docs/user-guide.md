@@ -706,8 +706,8 @@ that passes is still accepted. If it is sent back instead, the round is over: af
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
 **Droid hold** picks which AI does the work: **AN-C2** is Claude Code, **C0-DX** is
-Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). Pick before you
-choose **Run**. The two keys swap between the droids you used last, and the **Droid Bay**
+Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
+which can have a different AI for each role. Pick before you choose **Run**. The two keys swap between the droids you used last, and the **Droid Bay**
 latch brings out the rest. With the keyboard, use Tab and the arrow keys, Space or Enter to
 pick, and Escape to put the bay away. During a run the latch says **Locked**.
 
@@ -717,8 +717,9 @@ model that droid uses for each role, with any you have changed. Escape turns it 
 **Press the medallion** to choose the [model and effort of each role](#each-roles-model).
 Press a role, then its model. You see the newest of each model, and **Older versions** has
 the rest. The words under the hold count what you changed, **Back to usual** undoes it, and
-each droid keeps its own choices until the page is loaded again. During a run it can't be
-pressed. The lists come from the AIs' own tools, which uses no tokens. Claude Code can't
+each droid keeps its own choices. They are saved as you make them, in `droid-crews.json`
+beside the SQLite file, so they are there the next time you open the panel. A crew that a
+runbook set gives comes first. During a run it can't be pressed. The lists come from the AIs' own tools, which uses no tokens. Claude Code can't
 list its models, so those come with Astromech.
 
 If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
@@ -726,9 +727,12 @@ say so and what to do, and **Run** stays off while that droid is picked. Sign in
 the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
 gives no answer, because you are offline, say, the panel says nothing and Plan finds out.
 
-**Splice** (5P-LC) is in the bay too, but it isn't available yet. You can look at it, and
-**Run** stays off until you pick another droid. It has no limits, so its bars say
-"Not available".
+**Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI, then
+one of its models. A role starts on that AI's usual model. Splice starts from Claude Code's
+usual crew. Only the AIs it is using can hold **Run** back. It has one bar, for the highest
+limit of any of them, with its name and how long the limit is for. A 5-hour percentage counts
+five times as much as a weekly or monthly one, so 30% of 5 hours comes before 50% of a week.
+A limit at 90% or more comes before any that isn't, and between those the highest wins.
 
 The bars are your own limits with the AI you picked, for the last 5 hours and for
 the week, and each light is 5%. If the AI's tool gives only one of them, there is one
@@ -739,7 +743,7 @@ panel can't read says "Not available", and so do both if the tool gives neither.
 A runbook of your own gets these too:
 
 - **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
-  are any of `ClaudeCode`, `Codex`, `Grok` and `Gemini`.
+  are any of `ClaudeCode`, `Codex`, `Grok`, `Gemini` and `Splice`.
 - **The hologram** shows each choice's `details`, a
   [`Details`](api-reference.md#details-frozen-dataclass). Without any, it shows the
   name and the description.
@@ -747,7 +751,8 @@ A runbook of your own gets these too:
   says which roles it has and their usual models, and its `models` is a function that returns
   the ones it could use. The picker fills `crew` in with what was changed, as
   `role=model:effort, ...`, or with a lone comma to change nothing where a variable would
-  have filled it.
+  have filled it. For Splice, give each role in its `crew` an `ai`, the choice its usual model
+  is from. The picker then writes `role=ai/model:effort`.
 - **What isn't ready** comes from each choice's `check`, a function that returns what is wrong
   and what to do, or `""`. If it can't tell, it should raise. Without one, nothing is checked.
 - **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
@@ -918,6 +923,10 @@ coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
 - **Effort** is optional: `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Not every model
   has them all.
 - **The names are for the AI you pick,** so change `crew` when you change AI.
+- **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
+  `Codex`, `Grok` or `Gemini`. A role you don't name keeps Claude Code's usual model.
+- **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
+  to tokens. Build stops to ask you at whichever comes first.
 
 To keep your choices in a [variable group](#variable-groups), use a variable in the set. Give
 it an empty value in the set's own variables, so a group only needs it to change something:

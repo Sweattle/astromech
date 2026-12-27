@@ -50,6 +50,9 @@ _OLDER_GROK = "grok-4.6"
 _HELIUM = "gemini-helium-high"
 _HYDROGEN = "gemini-4-hydrogen-medium"
 
+# Not an AI: each role can have any of them.
+SPLICE = "Splice"
+
 # The Coder has a different model from its reviewers, so they are less likely to share
 # a blind spot.
 CREWS = {
@@ -83,6 +86,7 @@ CREWS = {
         Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
         Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
 }
+CREWS[SPLICE] = CREWS[CLAUDE_CODE]  # what it starts from
 # What the `crew` parameter calls each role, and what it does.
 _JOBS = {
     "planner": "Writes the plan",
@@ -98,16 +102,37 @@ def _choice(models: str, droid: str, title: str, maker: str, check: Callable[[],
             find_models: Callable[[], Sequence[Model]]) -> Choice:
     """This AI for the panel, with who does what in its usual team."""
     team = CREWS[models]
-    crew = tuple(_for_panel(name, job, getattr(team, _place(name))) for name, job in _JOBS.items())
-    writers = [one.name for one in crew if "Edit" in getattr(team, _place(one.value)).tools]
+    crew = _crew_for_panel(team)
     return Choice(
         models, droid,
         f"{title}. {name_of(plain_model(team.coder))} codes, {name_of(plain_model(team.planner))} does "
         "the rest, unless you change them.",
-        Details(title, f"Made by {maker}",
-                tuple((one.name, name_of(one.model), f"{one.effort} effort") for one in crew),
-                f"Its usual models. Only the {' and the '.join(writers)} can change files."),
+        Details(title, f"Made by {maker}", _rows(crew), f"Its usual models. {_who_writes(team)}"),
         crew, check, find_models)
+
+
+def _splice() -> Choice:
+    """The choice that isn't an AI. It has no check: the panel uses those of the AIs in it."""
+    team = CREWS[SPLICE]
+    crew = tuple(replace(one, ai=getattr(team, _place(one.value)).models)
+                 for one in _crew_for_panel(team))
+    return Choice(
+        SPLICE, "5P-LC", "Splice. Each role can have a different AI.",
+        Details("Splice", "An AI for each role", _rows(crew),
+                f"What it starts from. {_who_writes(team)}"), crew)
+
+
+def _crew_for_panel(team: Crew) -> tuple[CrewRole, ...]:
+    return tuple(_for_panel(name, job, getattr(team, _place(name))) for name, job in _JOBS.items())
+
+
+def _rows(crew: Sequence[CrewRole]) -> tuple[tuple[str, ...], ...]:
+    return tuple((one.name, name_of(one.model), f"{one.effort} effort") for one in crew)
+
+
+def _who_writes(team: Crew) -> str:
+    writers = [role.speaker.value for role in (team.planner, *team.team) if "Edit" in role.tools]
+    return f"Only the {' and the '.join(writers)} can change files."
 
 
 def _for_panel(name: str, job: str, role: Role) -> CrewRole:
@@ -133,6 +158,7 @@ MODELS = Parameter(
         _choice(CODEX, "C0-DX", "Codex", "OpenAI", codex.not_ready, codex.models),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
+        _splice(),
     ))
 CREW = Parameter(
     "crew", f"Models that aren't the usual ones, such as coder={_SOL}:high")
@@ -159,7 +185,8 @@ RETRIES = 2
 
 
 def crew(models: str, changes: str = "") -> Crew:
-    """The AI's usual team, with the changes that Plan's `crew` parameter makes."""
+    """The AI's usual team, with the changes that Plan's `crew` parameter makes. For Splice
+    each change can name an AI too, as in coder=Codex/gpt-6.2-sol:high."""
     if models not in CREWS:
         raise PreIssuanceFailure(
             f"start a new run with --models {' or '.join(CREWS)}, not {models or 'nothing'}")
@@ -172,7 +199,11 @@ def crew(models: str, changes: str = "") -> Crew:
         place = _place(name)
         if place in changed:
             raise PreIssuanceFailure(f"crew: {name} is there twice")
-        changed[place] = _with_model(getattr(CREWS[models], place), name, wanted)
+        ai, slash, model = wanted.partition("/")
+        if models == SPLICE and slash and ai != SPLICE and ai in CREWS:
+            changed[place] = _with_model(getattr(CREWS[ai], place), name, model)
+        else:
+            changed[place] = _with_model(getattr(CREWS[models], place), name, wanted)
     return replace(CREWS[models], **changed)
 
 
@@ -204,14 +235,18 @@ def terms(run_id: str, repo: str, branch: str, models: str = CLAUDE_CODE,
     and the project's repo and branch."""
     team = crew(models, changes)
     minutes, dollars, more_dollars = _most_it_could_use(team)
-    # A crew that can't be held to dollars has none.
-    cost = ({"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars}
-            if dollars else {"tokens": TOKENS})
+    # Each limit is there if someone in the crew can be held to it.
+    cost: dict[str, float] = {}
+    if dollars:
+        cost |= {"dollars": DOLLARS, "most_dollars": dollars, "more_dollars": more_dollars}
+    if not all(role.dollars for role in team.team):
+        cost["tokens"] = TOKENS
     return {
         "models": models,
         "team": [
             {"role": role.speaker.value, "model": role.model, "effort": role.effort,
-             "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars}
+             "tools": list(role.tools), "minutes": role.minutes, "dollars": role.dollars,
+             **({"models": role.models} if models == SPLICE else {})}
             for role in team.team
         ],
         "limits": {"strikes": STRIKES, "rounds": ROUNDS, "retries": RETRIES,
@@ -224,7 +259,20 @@ def approved_role(contract: Mapping[str, Any], speaker: Speaker) -> Role:
     """This team member, with the model and limits the owner approved."""
     member = next(m for m in contract["team"] if m["role"] == speaker.value)
     return Role(speaker, member["model"], member["effort"], tuple(member["tools"]),
-                member["minutes"], member["dollars"], contract.get("models", CLAUDE_CODE))
+                member["minutes"], member["dollars"], _ai_of(member, contract))
+
+
+def team_by_ai(contract: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
+    """The members of the contract's team that each AI does the work of."""
+    found: dict[str, list[Mapping[str, Any]]] = {}
+    for member in contract["team"]:
+        found.setdefault(_ai_of(member, contract), []).append(member)
+    return found
+
+
+def _ai_of(member: Mapping[str, Any], contract: Mapping[str, Any]) -> str:
+    ai: str = member.get("models") or contract.get("models") or CLAUDE_CODE
+    return ai
 
 
 def _most_it_could_use(crew: Crew) -> tuple[float, float, float]:

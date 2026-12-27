@@ -25,6 +25,7 @@ from ..sets import (
 )
 from . import images
 from .checks import Checks
+from .crews import Crews
 from .driver import Driver, Refused
 from .kept import Kept
 from .limits import Limits
@@ -45,10 +46,11 @@ class Board:
     def __init__(
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
-        groups: Path | None = None,
+        groups: Path | None = None, crews: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
-        is where the picker looks for sets, and `groups` the variable groups' file."""
+        is where the picker looks for sets, `groups` the variable groups' file, and
+        `crews` the file for the models picked for each droid."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -66,6 +68,7 @@ class Board:
         self.limits = Limits()
         self._checks = Checks()
         self._models = Kept()
+        self._crews = Crews(crews)
 
     @property
     def driver(self) -> Driver:
@@ -406,7 +409,8 @@ class Board:
             if not self._drivers:
                 return shown
             shown |= self.driver.about()
-            shown["droids"] = self._droids()
+            if droids := self._droids():
+                shown["droids"] = {**droids, "kept": self._crews.all()}
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
@@ -454,6 +458,10 @@ class Board:
         find_out = next((one for one in every if one is not None), {}).get(name)
         return {"models": [asdict(model) for model in self._models.of(name, find_out)]
                 if find_out else []}
+
+    def keep_crew(self, droid: str, crew: str) -> None:
+        """The models picked for this droid, for the next time the panel opens."""
+        self._crews.keep(droid, crew)
 
     def _droid_order(self) -> list[Driver]:
         with self._lock:

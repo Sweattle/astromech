@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openPage } = require("./fake_page.js");
 
-const AIS = ["ClaudeCode", "Codex", "Grok", "Gemini"];
+const AIS = ["ClaudeCode", "Codex", "Grok", "Gemini", "Splice"];
 const SIGNED_OUT = "Codex is signed out";
 const checked = (problems = {}, asking = false) => () => ({ problems, asking });
 const noAnswer = () => { throw new Error("no answer"); };
@@ -52,24 +52,6 @@ function later() {
 }
 
 // -- what holds Run back --------------------------------------------------- //
-
-test("Splice can be looked at, but not run", async () => {
-  const { page, start, latch, keyOf, submit } = await opened();
-  assert.equal(start.disabled, false);
-  latch.click();
-  keyOf("Splice").click();
-  assert.equal(keyOf("Splice").attributes["aria-checked"], "true");
-  assert.equal(start.disabled, true);
-  assert.match(start.title, /Splice isn't available yet/);
-  assert.deepEqual(await submit(), []);  // Enter in a box doesn't get past it
-  assert.ok(!page.asked.some((one) => one.address === "limits?of=Splice"));  // it has no value
-
-  latch.click();
-  keyOf("Grok").click();
-  await page.settle();
-  assert.equal(start.disabled, false);
-  assert.deepEqual(await submit(), [{ models: "Grok" }]);
-});
 
 test("a droid that isn't ready holds Run, and only an answer lets it go", async () => {
   const { page, start, says, count, submit } = await opened({ checks: checked({ Codex: SIGNED_OUT }) });
@@ -222,7 +204,7 @@ const MOVES = {
 
 for (const [count, moves] of Object.entries(MOVES)) {
   test(`the arrow keys move the way they point among ${count} keys`, async () => {
-    const { page, rack, latch } = await opened({ about: runbook(AIS.slice(0, count - 1)) });  // and Splice
+    const { page, rack, latch } = await opened({ about: runbook(AIS.slice(0, count)) });
     latch.click();
     assert.equal(rack.children.length, Number(count));
     const picked = () => rack.children.map((key) => key.attributes["aria-checked"]).join();
@@ -344,6 +326,152 @@ test("the usual models are there when the AI doesn't say", async () => {
   await open();
   assert.equal(page.$("model-list").children.length, 2);
   assert.match(words.textContent, /didn't say which models it has/);
+});
+
+// -- Splice: an AI for each role ------------------------------------------------ //
+
+// Splice starts from Codex's crew, and Claude Code has models of its own.
+async function spliced({ value = "", locked = false, kept, picked = "Splice", ...more } = {}) {
+  const about = runbook(["ClaudeCode", "Codex", "Splice"]);
+  const usual = { ClaudeCode: ["opus", "sonnet"], Codex: ["sol", "luna"], Splice: ["sol", "luna"] };
+  for (const choice of about.droids.choices) {
+    choice.details = { title: choice.value, maker: "", rows: [], note: "" };
+    choice.crew = ["planner", "coder"].map((role, at) => (
+      { value: role, name: role, description: "", model: usual[choice.value][at], effort: "high", reviews: "", ai: choice.value === "Splice" ? "Codex" : "" }));
+  }
+  Object.assign(about.droids, { value: picked, kept });
+  about.fields = locked ? [] : [{ name: "models", value: picked }, { name: "crew", value }];
+  if (locked) about.droids.crew = value;
+  const page = openPage({ answers: { ...answers({ about }), models: () => ({ models: [] }), "keep-crew": () => null, ...more } });
+  await page.settle();
+  return {
+    page, words: page.$("crew-words"), start: page.$("start"),
+    async open() { page.$("droid-bay").querySelector(".press").click(); await page.settle(); },
+    async press(part, number) { page.$(part).children[number].click(); await page.settle(); },
+    async sent() {
+      page.$("form").send("submit");
+      await page.settle();
+      return page.asked.filter((one) => one.name === "start").at(-1)?.body.parameters;
+    },
+  };
+}
+
+test("each of Splice's roles can have another AI", async () => {
+  const { page, open, press, sent } = await spliced();
+  await open();
+  assert.equal(page.$("ais").hidden, false);
+  assert.equal(page.$("ais").children.length, 2);  // not Splice itself
+  await press("crew", 1);
+  await press("ais", 0);
+  assert.deepEqual(await sent(), { models: "Splice", crew: "coder=ClaudeCode/sonnet:high" });
+  assert.match(page.$("crew").children[1].querySelector("img").src, /droid-ClaudeCode/);
+  await press("model-list", 0);  // another model of that AI
+  assert.equal((await sent()).crew, "coder=ClaudeCode/opus:high");
+  await press("ais", 1);
+  assert.equal((await sent()).crew, "");  // as it was
+});
+
+test("what Splice's box holds is read back", async () => {
+  for (const [value, crew] of [["coder = ClaudeCode/opus:low", "coder=ClaudeCode/opus:low"], ["coder=ClaudeCode/opus", "coder=ClaudeCode/opus:high"], ["coder=sol", "coder=Codex/sol:high"]]) {
+    assert.equal((await (await spliced({ value })).sent()).crew, crew);
+  }
+});
+
+test("a droid that isn't a mix has no AIs to pick", async () => {
+  const { page, open } = await crewed();
+  await open();
+  assert.equal(page.$("ais").hidden, true);
+});
+
+test("Splice is only held back by the AIs it uses", async () => {
+  const { start, open, press, words } = await spliced({ checks: checked({ ClaudeCode: "Claude is signed out" }) });
+  assert.equal(start.disabled, false);
+  await open();
+  await press("ais", 0);
+  assert.equal(start.disabled, true);
+  assert.match(start.title, /Claude is signed out/);
+  assert.equal(words.textContent, "Claude is signed out");
+  await press("ais", 1);
+  assert.equal(start.disabled, false);
+});
+
+test("Splice shows the limit that matters most of the AIs it uses", async () => {
+  const used = { ClaudeCode: [["5 hours", 8], ["Week", 50]], Codex: [["5 hours", 9], ["Week", null]] };
+  const limits = (query) => ({ limits: used[new URLSearchParams(String(query).split("?").at(-1)).get("of")].map(([name, much]) => ({ name, used: much, resets: null })) });
+  const { page, open, press } = await spliced({ limits });
+  const shown = () => page.$("limits").children.map((row) => row.textContent);
+  assert.deepEqual(shown(), ["Codex · 5 hours9% used"]);  // it is all Codex
+  await open();
+  await press("ais", 0);
+  assert.deepEqual(shown(), ["ClaudeCode · week50% used"]);
+  used.Codex[0][1] = 11;  // 5 hours counts five times: 11% is more than 50% of a week
+  await press("ais", 1);
+  await press("ais", 0);
+  assert.deepEqual(shown(), ["Codex · 5 hours11% used"]);
+  for (const [week, fiveHours, wins] of [[89, 89, "Codex · 5 hours89% used"], [90, 89, "ClaudeCode · week90% used"], [100, 95, "ClaudeCode · week100% used"]]) {
+    used.ClaudeCode[1][1] = week;
+    used.Codex[0][1] = fiveHours;
+    await press("ais", 1);
+    await press("ais", 0);
+    assert.deepEqual(shown(), [wins]);
+  }
+});
+
+test("Splice says so when no limit can be read", async () => {
+  const { page } = await spliced();
+  assert.deepEqual(page.$("limits").children.map((row) => row.textContent), ["LimitsNot available"]);
+});
+
+test("a later runbook shows the crew that the run has", async () => {
+  const { page } = await spliced({ value: "coder=ClaudeCode/sonnet:low", locked: true });
+  const says = page.$("droids").querySelectorAll("p").find((one) => one.id === "droid-details-Splice").textContent;
+  assert.match(says, /coder: sonnet, low effort.*1 changed for this run/);
+  assert.equal(page.$("droid-bay").querySelector(".press").hidden, true);
+});
+
+// -- what is kept for next time ------------------------------------------------- //
+
+const KEPT = { Splice: "coder=ClaudeCode/opus:low", Codex: "coder=sol:low" };
+
+test("each press saves that droid's picks, and going back to usual clears them", async () => {
+  const { page, open, press } = await spliced();
+  const saved = () => page.asked.filter((one) => one.name === "keep-crew").map((one) => one.body);
+  await open();
+  await press("crew", 1);
+  assert.deepEqual(saved(), []);  // looking changes nothing
+  await press("ais", 0);
+  await press("efforts", 0);
+  page.$("usual").click();
+  await page.settle();
+  assert.deepEqual(saved(), ["coder=ClaudeCode/sonnet:high", "coder=ClaudeCode/sonnet:low", ""].map((crew) => ({ droid: "Splice", crew })));
+});
+
+test("what was kept comes back for each droid", async () => {
+  const { page, sent } = await spliced({ kept: KEPT });
+  assert.equal((await sent()).crew, KEPT.Splice);
+  page.$("droid-bay").querySelector(".latch").click();
+  page.$("droid-bay").querySelector(".rack").children.find((key) => key.dataset.value === "Codex").click();
+  await page.settle();
+  assert.deepEqual(await sent(), { models: "Codex", crew: KEPT.Codex });
+  assert.ok(!page.asked.some((one) => one.name === "keep-crew"));  // it is there already
+});
+
+test("a crew that the runbook set gives, or that a run has, beats what was kept", async () => {
+  assert.equal((await (await spliced({ kept: KEPT, value: "planner=ClaudeCode/opus:high" })).sent()).crew, "planner=ClaudeCode/opus:high");
+  const { page } = await spliced({ kept: KEPT, locked: true });  // the run has the usual one
+  assert.doesNotMatch(page.$("droid-says").textContent, /changed/);
+});
+
+test("kept picks that can't be read are left out", async () => {
+  assert.equal((await (await spliced({ kept: { Splice: "nobody=x" } })).sent()).crew, "");
+});
+
+test("it says so when picks can't be saved", async () => {
+  const { page, open, press, sent } = await spliced({ "keep-crew": noAnswer });
+  await open();
+  await press("ais", 0);
+  assert.match(page.$("trouble").textContent, /couldn't be saved/);
+  assert.equal((await sent()).crew, "planner=ClaudeCode/opus:high");
 });
 
 test("the medallion can't be pressed without a crew, or while a run has it", async () => {

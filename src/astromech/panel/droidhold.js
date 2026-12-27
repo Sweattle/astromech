@@ -14,11 +14,7 @@ const DroidHold = (() => {
     Gemini: { label: "Gemini", paint: "#4686ec", lit: "#4686ec", ink: "#201912aa", glow: "#fffafa", size: "-4 0 28 20", line: "M10 0c1 6 4 9 10 10-6 1-9 4-10 10C9 14 6 11 0 10 6 9 9 6 10 0z" },
     Splice: { label: "Splice", paint: "#ab2928", lit: "#ab2928", ink: "#201912aa", glow: "#ffe4bc", size: "0 0 24 24", line: "M1 4H7V5H8L17 16H23V21H17V19H16L7 8H1ZM1 16H7L9 13L11 16L8 20H1ZM13 9L17 4H23V9H18L15 12Z" },
   };
-  // Splice isn't an AI, and the server doesn't know it. It will be how you set the vendor,
-  // model and effort of each step, and those settings will open from here. Until then it is
-  // only to look at: while it shows, the hold has no value and a run can't start.
-  const SPLICE = { value: "Splice", name: "5P-LC", description: "Splice isn't available yet. Pick another droid to run.",
-    details: { title: "Splice", maker: "Not available yet", rows: [], note: "It will set the vendor, model and effort of each step." } };
+  const SPLICE = "Splice";  // a mix of the others, with an eye that lights
 
   const INSIDE = `<div class="well">
     <div class="shaft">
@@ -120,11 +116,10 @@ const DroidHold = (() => {
     coin.append(...reeds);
     bay.style.transform = `translateY(-${PITCH}%)`;
 
-    let known = new Map();  // value -> its choice, with Splice last
+    let known = new Map();  // value -> its choice
     let layout = PAIRS, baySpots = [];  // how the bay's keys are laid out, and where each one is
     let problems = {};      // value -> what stops that one from being used, and what to do
-    let picked = null;      // the AI that does the work
-    let shown = null;       // whose medallion is out: the same, unless it is Splice's
+    let shown = null;       // the picked one, whose medallion is out
     let near = [];          // the two with a key beside the medallion
     let faces = [null, null];  // whose picture is on each side of the medallion
     let open = false;       // the bay is out, or on its way
@@ -138,22 +133,17 @@ const DroidHold = (() => {
 
     // -- what is picked --------------------------------------------------- //
 
-    // Splice only gets a key here once you have looked at it.
-    function pair(wanted) {
-      const others = [...known.keys()].filter((value) => value !== SPLICE.value);
-      return [...new Set([...wanted, ...others])].filter((value) => known.has(value)).slice(0, 2);
-    }
+    const pair = (wanted) => [...new Set([...wanted, ...known.keys()])].filter((value) => known.has(value)).slice(0, 2);
 
     // Not while it is locked: a run that has its droid doesn't wait for this.
     const problemOf = (value) => locked ? "" : problems[value] ?? "";
-    const held = () => shown === SPLICE.value ? SPLICE.description : problemOf(shown);
+    const held = () => problemOf(shown);
     const told = () => [...known.values()].map((choice) => (
       { ...choice, details: details(choice, locked), problem: problemOf(choice.value) }));
 
     function show(next) {
       if (known.has(next) && !near.includes(next)) near = pair([next, shown, ...near]);
       shown = next;
-      if (next !== SPLICE.value) picked = next;
       showKeys();
       if (!turning) seat();
       showFace();
@@ -169,7 +159,7 @@ const DroidHold = (() => {
       button.disabled = locked;
       button.setAttribute("aria-describedby", `droid-details-${value}`);  // the hologram's words
       button.setAttribute("role", "radio");
-      button.setAttribute("aria-label", `${droid.label}, ${name}${value === SPLICE.value ? ", not available yet" : ""}`);
+      button.setAttribute("aria-label", `${droid.label}, ${name}`);
       for (const colour of ["paint", "lit", "ink", "glow"]) button.style.setProperty(`--${colour}`, droid[colour]);
       const cap = document.createElement("span"), plastic = document.createElement("span"), legend = document.createElement("span");
       cap.className = "key";
@@ -200,7 +190,7 @@ const DroidHold = (() => {
         if (value) image.src = `parts/droid-${value}.webp`;
         image.alt = known.get(value)?.name ?? "";
         side.setAttribute("aria-hidden", String(value !== shown));
-        side.classList.toggle("splice", value === SPLICE.value);
+        side.classList.toggle("splice", value === SPLICE);
       });
     }
 
@@ -212,7 +202,7 @@ const DroidHold = (() => {
     }
 
     function tell() {
-      said.textContent = shown === SPLICE.value ? SPLICE.description : [`${DROIDS[shown].label} picked`, held()].filter(Boolean).join(". ");
+      said.textContent = [`${DROIDS[shown].label} picked`, held()].filter(Boolean).join(". ");
     }
 
     function showLatch() {
@@ -267,7 +257,7 @@ const DroidHold = (() => {
 
     function eye(lit) {
       cancelAnimationFrame(eyeFrame);
-      const enabled = lit && shown === SPLICE.value;
+      const enabled = lit && shown === SPLICE;
       function set(level) {
         if (optic === level) return;
         optic = level;
@@ -606,10 +596,9 @@ const DroidHold = (() => {
       locked = state;
       place.classList.toggle("locked", locked);
       for (const button of place.querySelectorAll("button")) button.disabled = locked;
-      if (locked && (open || shown !== picked)) {  // back to what the run has
+      if (locked && open) {
         quiet();
         open = false;
-        if (shown !== picked) show(picked);
         arrive();
       }
       hologram.say(told());
@@ -637,7 +626,7 @@ const DroidHold = (() => {
       load({ choices, value }) {
         cutShort();
         open = false;
-        known = new Map([...choices, SPLICE].map((choice) => [choice.value, choice]));
+        known = new Map(choices.map((choice) => [choice.value, choice]));
         problems = {};  // they were another runbook's
         near = pair(near);
         hologram.load(told());
@@ -655,7 +644,7 @@ const DroidHold = (() => {
         show(value);
         arrive();
       },
-      get value() { return shown === SPLICE.value ? null : picked; },
+      get value() { return shown; },
       set value(next) {
         if (next === shown) return;
         cutShort();
