@@ -21,7 +21,9 @@ from samples.cli.bounded_team.candidate import begin_work, set_aside, tree_id
 from samples.cli.bounded_team.manager import check_checklist, check_verdict, checklist_prompt
 from samples.cli.bounded_team.record import JUDGES, Attempt, Record, Verdict
 from samples.cli.bounded_team.roles import terms
-from tests.bounded_team import PretendClaude, commit, git, make_work_copy
+from tests.bounded_team import PYTHON, PretendClaude, commit, git, make_work_copy
+
+pytestmark = pytest.mark.io
 
 DONE, FAILED, WAITING = 0, 1, 2  # Astromech's exit codes
 
@@ -83,7 +85,7 @@ class ReleaseRun:
         self.github = folder / "pretend-gh"
         self.github.mkdir()
         (self.github / "gh.py").write_text(_PRETEND_GH, encoding="utf-8")
-        self.gh = (sys.executable, str(self.github / "gh.py"), str(self.github))
+        self.gh = (*PYTHON, str(self.github / "gh.py"), str(self.github))
         self.printed = ""
 
         contract = {

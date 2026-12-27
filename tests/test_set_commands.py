@@ -102,6 +102,18 @@ def test_a_set_stops_at_an_approval_and_carries_on(tmp_path: Path, runbooks: str
     assert code == 0 and "42-Plan is done" in text and len(env.sink.records) == before
 
 
+def test_a_failed_stage_of_a_set_says_how_to_reopen_it(tmp_path: Path, runbooks: str) -> None:
+    env, path = SetEnv(), _write(tmp_path / "sets", runbooks)
+    module = tmp_path / f"{runbooks}.py"
+    module.write_text(RUNBOOKS.replace(
+        'write_text("done", encoding="utf-8")', "exists()"), encoding="utf-8")
+    code, text = env.cli("run", "--set", path, "--run-id", "42", "--environment", "Test")
+    assert code == 1, text
+    for text in (text, env.cli("status", "--set", path, "--run-id", "42")[1]):
+        [hint] = [line for line in text.splitlines() if "astromech reopen" in line]
+        assert "--name=Plan --run-id=42 --stage look" in hint and "--set=" in hint
+
+
 def test_a_missing_value_starts_nothing(tmp_path: Path, runbooks: str) -> None:
     env, path = SetEnv(), _write(tmp_path / "sets", runbooks, region=True)
     code, text = env.cli("run", "--set", path, "--run-id", "1", "--environment", "Test")
@@ -231,6 +243,7 @@ def test_group_picks_a_group_for_a_set_in_another_folder(
     assert (tmp_path / "groups.json").read_bytes() == saved
 
 
+@pytest.mark.io
 def test_the_panel_and_the_command_line_give_the_same_values(
     tmp_path: Path, runbooks: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

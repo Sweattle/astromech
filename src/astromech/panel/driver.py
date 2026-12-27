@@ -24,6 +24,7 @@ from typing import Any
 from ..audit import StoredAuditRecord
 from ..models import Choice
 from ..runner import NOTHING_TO_DO, SENT_BACK
+from ..runs import describe_failed
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
 from .limits import READERS
@@ -334,16 +335,28 @@ class Driver:
             return {**now, "state": "waiting", "message": shown["problem"],
                     "for_approval": shown["text"],
                     "buttons": ["new"] if shown["problem"] else ["approve", "new"]}
+        stage = next((s for s in status["stages"] if s["id"] == status["stage"]), None)
         if status["outcome"] == "failed":
-            return {**now, "state": "failed", "buttons": ["carry-on", "new"]}
+            if stage is None or stage["state"] != "failed":
+                return {**now, "state": "failed", "buttons": ["carry-on", "new"]}
+            # The failure is saved, so running again would only stop here again.
+            return {**now, "state": "failed", "buttons": ["new"],
+                    "message": _and_then(now["message"], describe_failed(stage)
+                                         + " Once it's reopened, choose Carry on. "
+                                           "Reopen it with:"),
+                    "command": self._commands.shown("reopen", run_id, f"--stage={stage['id']}")}
         if status["outcome"] == "paused":
             return {**now, "state": "paused", "buttons": ["carry-on", "new"]}
         # Nobody knows how a step ended. One that can be undone is safe to do
         # again. For any other a person has to look first, so no button carries
         # on; the page shows the command to use once they have.
-        stage = next((s for s in status["stages"] if s["id"] == status["stage"]), None)
-        if stage is not None and stage["reversibility"] in ("reversible", "read-only"):
+        # Nothing of this stage has been started: it was reopened, say.
+        if stage is not None and stage["state"] in ("intended", "not-started"):
             return {**now, "state": "unknown", "buttons": ["carry-on", "new"]}
+        if stage is not None and stage["reversibility"] in ("reversible", "read-only"):
+            return {**now, "state": "unknown", "buttons": ["carry-on", "new"],
+                    "message": _and_then(now["message"], f'"{stage["id"]}" can be undone, '
+                                                         "so Carry on does it again.")}
         return {**now, "state": "unknown", "buttons": ["new"],
                 "command": self._commands.shown("status", run_id)}
 
@@ -468,6 +481,10 @@ def _from_the_run(line: LogLine) -> LogLine:
         return line
     level = 3 if line.text.startswith("ERROR: ") else 2 if line.text.startswith("WARNING: ") else 1
     return replace(line, who=RUN, level=level)
+
+
+def _and_then(message: str | None, more: str) -> str:
+    return f"{message.rstrip('. ')}. {more}" if message else more
 
 
 def _result_file(log: Path) -> Path:

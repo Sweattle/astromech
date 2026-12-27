@@ -52,6 +52,8 @@ _T2 = _T0 + timedelta(minutes=10)
 pytest.importorskip("azure.data.tables")
 from azure.data.tables import TableClient  # noqa: E402
 
+pytestmark = pytest.mark.io
+
 _TABLE_PORT, _BLOB_PORT = 10002, 10000
 
 

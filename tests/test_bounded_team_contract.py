@@ -19,6 +19,8 @@ from samples.cli.bounded_team.agent import CLAUDE_CODE, BadAnswer
 from samples.cli.bounded_team.roles import CREWS
 from tests.bounded_team import PretendClaude, commit, git, make_work_copy
 
+pytestmark = pytest.mark.io
+
 GOOD: dict[str, Any] = {
     "requirements": [{"must": "The bug is gone", "proof": "A test\nfor it"}],
     "files": ["src/cli.py", "tests/test_new.py"],

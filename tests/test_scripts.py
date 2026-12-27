@@ -47,6 +47,8 @@ from astromech.scripts import (
 )
 from tests.test_runner import TTL, Env
 
+pytestmark = pytest.mark.io
+
 RESOURCE = "demo"
 
 

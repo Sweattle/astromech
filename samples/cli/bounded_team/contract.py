@@ -198,15 +198,17 @@ def _check_file(path: str, work: Path) -> str:
     given = PurePosixPath(tidy(path).replace("\\", "/"))
     top = work.resolve()
     real = (work / given).resolve()
-    if (given.is_absolute() or ":" in str(given) or ".." in given.parts
-            or not real.is_relative_to(top)):
+    if given.is_absolute() or ":" in str(given) or ".." in given.parts:
+        raise BadAnswer(f"{path} is outside the repository")
+    # Before asking where it leads: Windows can give a wrong answer for such a name.
+    if any(part.endswith((".", " ")) for part in given.parts):
+        raise BadAnswer(f"{path} has a name that ends in a dot or a space")
+    if not real.is_relative_to(top):
         raise BadAnswer(f"{path} is outside the repository")
     parts = real.relative_to(top).parts
     if any(part.lower() == ".git" or part.lower().startswith("git~")
            for part in (*given.parts, *parts)):
         raise BadAnswer(f"{path} belongs to Git")
-    if any(part.endswith((".", " ")) for part in given.parts):
-        raise BadAnswer(f"{path} has a name that ends in a dot or a space")
     if real.exists() and not real.is_file():
         raise BadAnswer(f"{path} is not a file: name the files themselves")
     name = "/".join(parts)

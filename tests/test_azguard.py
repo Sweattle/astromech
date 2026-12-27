@@ -173,6 +173,7 @@ def test_a_work_account_stops_the_stage_before_the_script_runs(
     assert not marker.exists()
 
 
+@pytest.mark.io
 def test_a_personal_account_lets_the_stage_run(
     tmp_path: Path, az_account: dict[str, Any],
 ) -> None:
@@ -183,6 +184,7 @@ def test_a_personal_account_lets_the_stage_run(
     assert az_account["calls"] == 1
 
 
+@pytest.mark.io
 def test_a_stage_without_needs_az_does_not_check(
     tmp_path: Path, az_account: dict[str, Any],
 ) -> None:

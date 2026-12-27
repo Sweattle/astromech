@@ -697,8 +697,9 @@ count.
 Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
 Each bar is one agent's share of the tokens this job has used, leaving out what came
 from the cache. The colour is the same on every bar: green, then yellow once the
-round has used more than 70% of what it may, and red over 90%. At 100% Build stops
-and asks you.
+round has used more than 70% of what it may, and red over 90%. At 100%, code
+that passes is still accepted. If it is sent back instead, the round is over: after
+Round 1 Build stops and asks you, and after Round 2 it gives up.
 
 **Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
 is Codex. Pick before you choose **Run**. The bars are your own limits with that
@@ -725,6 +726,9 @@ A runbook of your own gets these too:
 - **If a run needs a look** (its outcome is unknown) and the stage can be undone,
   **Carry on** does that stage again. If it can't be undone, or the runbook
   changed, the panel shows the command to use instead. Check first, then run it.
+- **If a stage failed after it started,** there is no **Carry on**, because the run
+  would stop there again. The panel shows the `reopen` command. Check first, then run
+  it, and **Carry on** comes back. See [A stage that failed](#a-stage-that-failed).
 - **A runbook that doesn't declare its [parameters](#parameters)** gets no boxes, except
   for those you give with `--parameter`.
 - **Each run's log** is in a `panel` folder beside the SQLite file. It holds
@@ -1145,13 +1149,31 @@ goes in the audit trail when the run stops.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | 0 | Done (for `approve`, `reopen`, `repin` and `plan`: the command did what it said) | Nothing |
-| 1 | Failed. The reason is printed and saved. (`audit`: chain broken or empty) | Fix the cause, run the same run id again |
+| 1 | Failed. The reason is printed and saved. (`audit`: chain broken or empty) | Fix the cause. If `status` shows the stage as `FAILED`, [reopen it](#a-stage-that-failed). Then run the same run id again |
 | 2 | Waiting for approval (`--wait-ok` makes this 0) | `approve`, then `run` again |
 | 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
 | 6 | Paused: someone [asked it to](#pausing-a-run), or Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to carry on |
 | 64 | Bad request: unknown runbook, run or stage, a missing setting, or a set value that is missing | Read the message and fix the command |
+
+#### A stage that failed
+
+What to do after exit 1 depends on whether the stage started. The command says which
+it is, and `status` shows it too:
+
+- **Nothing was started** (`status` shows "about to start" or "not started"). Fix the
+  cause, then run the same run id again.
+- **The stage is `FAILED`.** It may have changed something, so running again stops
+  there without trying it. Check the real system and fix the cause. Then reopen the
+  stage and run the same run id again:
+
+```bash
+astromech reopen --run-id 42 --stage apply --by ann --reason "quota raised, nothing changed"
+```
+
+A stage that can't be undone also needs `--confirm-irreversible`. The reason goes in
+the audit trail.
 
 With `--set`, `run` also ends 6 when a runbook finishes and leaves a web address
 for a person; give the command again to go on.
@@ -1327,6 +1349,7 @@ stage per gate.
 
 | You see | What it means | What to do |
 | --- | --- | --- |
+| Exit 1 | A stage failed. The reason is printed | Fix the cause. Reopen the stage if it is `FAILED`, then `run` again: see [A stage that failed](#a-stage-that-failed) |
 | Exit 2 | Waiting for approval | `astromech approve`, then `run` again |
 | Exit 3, "outcome unknown" | A stage started and never reported back | Check the real system. If nothing changed: `astromech reopen --stage <s> --by <you> --reason "..."` (add `--confirm-irreversible` for an irreversible stage), then `run` |
 | Exit 3, "Azure is not working on it now, and the change is not there" | A stage was started, the resource is idle and unchanged. The request was refused or never arrived | Check the real system, then `astromech reopen ... --confirm-irreversible` and `run` to send it again |

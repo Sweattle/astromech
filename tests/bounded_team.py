@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
+
+# Python for the pretend tools. On Windows the one in a virtual environment starts
+# a second Python, and they need nothing that is installed.
+PYTHON = (getattr(sys, "_base_executable", sys.executable), "-I", "-S")
 
 # Prints the next reply in its folder and keeps the prompt it was given.
 _PRETEND_CLAUDE = """
@@ -50,8 +57,12 @@ def commit(folder: Path, message: str) -> None:
         "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
 
 
-def make_work_copy(folder: Path) -> Path:
-    """A clean copy of a small repo, with a job file beside it."""
+@functools.cache
+def _template() -> tempfile.TemporaryDirectory[str]:
+    """The small repo and a clone of it, made once and then copied for each test:
+    starting Git takes far longer than copying a few small files."""
+    made = tempfile.TemporaryDirectory()
+    folder = Path(made.name)
     original = folder / "original"
     (original / "src").mkdir(parents=True)
     (original / "src" / "cli.py").write_text("x = 1\n", encoding="utf-8")
@@ -59,11 +70,24 @@ def make_work_copy(folder: Path) -> Path:
     git(original, "add", ".")
     commit(original, "first")
     git(folder, "clone", "-q", str(original), "work")
-    (folder / "job.txt").write_text("Fix the bug.\nLeave the rest alone.\n",
-                                    encoding="utf-8")
     copy = folder / "work"
     git(copy, "config", "user.name", "Someone")
     git(copy, "config", "user.email", "someone@example.com")
+    git(copy, "config", "remote.origin.url", "ORIGINAL")
+    return made
+
+
+def make_work_copy(folder: Path) -> Path:
+    """A clean copy of a small repo, with a job file beside it."""
+    shutil.copytree(_template().name, folder, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("*.sample"))
+    copy = folder / "work"
+    config = copy / ".git" / "config"
+    before, after = config.read_text(encoding="utf-8").split("ORIGINAL")
+    original = str(folder / "original").replace("\\", "\\\\")
+    config.write_text(f'{before}"{original}"{after}', encoding="utf-8")
+    (folder / "job.txt").write_text("Fix the bug.\nLeave the rest alone.\n",
+                                    encoding="utf-8")
     return copy
 
 
@@ -75,7 +99,7 @@ class PretendClaude:
         self._folder.mkdir()
         script = self._folder / "claude.py"
         script.write_text(_PRETEND_CLAUDE, encoding="utf-8")
-        self.command = (sys.executable, str(script), str(self._folder))
+        self.command = (*PYTHON, str(script), str(self._folder))
         self._lined_up = 0
 
     def reply(self, text: str) -> None:

@@ -596,9 +596,7 @@ function showOutcome() {
   const shown = now.state === "succeeded" || (now.state in titles && Boolean(now.message));
   $("outcome").hidden = !shown;
   $("outcome-title").textContent = titles[now.state] ?? "";
-  const again = now.state === "unknown" && now.buttons.includes("carry-on");
-  $("why").textContent = (now.message ?? "Every stage finished.")
-    + (again ? ` "${now.stage}" can be undone, so Carry on does it again.` : "");
+  $("why").textContent = now.message ?? "Every stage finished.";
   $("command").textContent = now.command ?? "";
   $("command").hidden = !now.command;
 }

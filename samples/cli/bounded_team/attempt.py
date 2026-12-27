@@ -125,16 +125,16 @@ class Build(Job):
             return (record.tokens - record.round_two_from_tokens) / float(limits["tokens"])
         return (record.dollars - record.round_two_from) / float(limits["dollars"])
 
-    def same_code(self, attempt: Attempt) -> None:
+    def same_code(self, attempt: Attempt, now: str | None = None) -> None:
         """Stop unless the code is exactly what this attempt handed in."""
-        different = self.leftovers(attempt.tree)
+        different = self.leftovers(attempt.tree, now)
         if different:
             self.stop("the code in the work copy is not what the Coder handed in: "
                       + ", ".join(different))
 
-    def not_agreed(self, base: str) -> list[str]:
+    def not_agreed(self, base: str, now: str) -> list[str]:
         """Files that were changed but aren't on the contract's list."""
-        return sorted({*self.leftovers(base)} - {f["path"] for f in self.contract["files"]})
+        return sorted({*self.leftovers(base, now)} - {f["path"] for f in self.contract["files"]})
 
 
 class Start(JobStage):
@@ -149,7 +149,10 @@ class Start(JobStage):
         branch = publish["into"]
         problems = [*get_ready(build.work, build.state, publish["repo"], branch, build.log),
                     *ai_problems(build.contract.get("models", ""), self._claude)]
-        if head_commit(build.work) != commit or on_server(build.work, branch) != commit:
+        server = on_server(build.work, branch)
+        if not server:
+            problems.append(f"could not find {branch} on the server: check the network")
+        if head_commit(build.work) != commit or server not in ("", commit):
             problems.append(f"{branch} has moved since the contract was written: plan it again")
         limits = build.contract["limits"]
         if (limits.get("strikes"), limits.get("rounds")) != (STRIKES, ROUNDS):
@@ -193,14 +196,15 @@ class Code(JobStage):
         build.say(f"Round {build.round}, attempt {go}")
 
         base = tree_of(build.work, build.contract["commit"])
-        build.get_back(attempts[-1].tree if attempts else base)
+        now = build.get_back(attempts[-1].tree if attempts else base)
         wrong = record.still_wrong()
         if wrong:
             # A Coder can't delete files, so it couldn't undo these itself.
-            extra = build.not_agreed(base)
+            extra = build.not_agreed(base, now)
             if extra:
                 build.say(f"Putting back what was not agreed: {', '.join(extra)}")
                 put_back(build.work, extra, base)
+                now = tree_id(build.work)
 
         prompt = "\n".join([_CODER, "The contract:", quote("contract", build.for_agents())])
         if wrong:
@@ -208,7 +212,7 @@ class Code(JobStage):
             fixed = [text for text in record.problems() if text not in open_now]
             prompt += "\n".join([
                 "", "", "An earlier attempt was rejected. Its change is still in the code:",
-                quote("change", difference(build.work, base, tree_id(build.work))),
+                quote("change", difference(build.work, base, now)),
                 *(part for verdict in wrong for part in (
                     "", f"What the {verdict.by} said must be put right:",
                     quote("findings", "\n".join(verdict.findings)))),
@@ -248,12 +252,13 @@ class AgreedFiles(JobStage):
             if attempt.passed(Speaker.ASTROMECH) is None:
                 ctx.record_output(_SENT_BACK)
             return
+        base, now = tree_of(build.work, build.contract["commit"]), tree_id(build.work)
         extra = [f"{path}: not a file the contract lets you change"
-                 for path in build.not_agreed(tree_of(build.work, build.contract["commit"]))]
+                 for path in build.not_agreed(base, now)]
         said = {finding for one in build.record.attempts for verdict in one.verdicts
                 for finding in verdict.findings}
         if not extra:
-            build.same_code(attempt)
+            build.same_code(attempt, now)
         build.judge(ctx, attempt, Speaker.ASTROMECH, extra,
                     again=any(one in said for one in extra))
 
@@ -280,8 +285,7 @@ class Review(JobStage):
                 self._judge is Speaker.ENFORCER and enforced is not None):
             ctx.record_output(NOT_NEEDED)
             return
-        build.get_back(attempt.tree)
-        build.same_code(attempt)
+        build.same_code(attempt, build.get_back(attempt.tree))
         tree, contract, earlier = attempt.tree, build.for_agents(), record.problems()
 
         base = tree_of(build.work, build.contract["commit"])
@@ -358,8 +362,7 @@ class Accept(JobStage):
             build.give_up(f"Round {build.round} is over: {build.stuck()}. Still wrong: "
                           + "; ".join(finding for verdict in record.still_wrong()
                                       for finding in verdict.findings))
-        build.get_back(last.tree)
-        build.same_code(last)
+        build.same_code(last, build.get_back(last.tree))
         build.say(f"Accepted on attempt {len(record.attempts)}")
         ctx.record_output(StageOutput(
             digests=(last.tree, build.fingerprint), text=f"accepted on attempt {len(record.attempts)}"))

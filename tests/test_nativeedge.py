@@ -232,6 +232,7 @@ import sys
 from astromech.nativeedge import NativeEdgeError, SubprocessRunner
 
 
+@pytest.mark.io
 def test_subprocess_runner_captures_stdout_and_zero_exit() -> None:
     runner = SubprocessRunner()
     argv = [sys.executable, "-c", "import sys; sys.stdout.write('hello-native')"]
@@ -240,6 +241,7 @@ def test_subprocess_runner_captures_stdout_and_zero_exit() -> None:
     assert "hello-native" in result.stdout
 
 
+@pytest.mark.io
 def test_subprocess_runner_captures_stderr_and_nonzero_exit() -> None:
     runner = SubprocessRunner()
     argv = [sys.executable, "-c", "import sys; sys.stderr.write('bad'); sys.exit(7)"]
@@ -248,6 +250,7 @@ def test_subprocess_runner_captures_stderr_and_nonzero_exit() -> None:
     assert "bad" in result.stderr
 
 
+@pytest.mark.io
 def test_subprocess_runner_passes_args_as_list_no_shell() -> None:
     # A shell would expand/evaluate this; a literal argv passes it verbatim to
     # the program, proving no shell is interposed.
@@ -258,12 +261,14 @@ def test_subprocess_runner_passes_args_as_list_no_shell() -> None:
     assert result.stdout == payload
 
 
+@pytest.mark.io
 def test_subprocess_runner_missing_executable_raises() -> None:
     runner = SubprocessRunner()
     with pytest.raises(NativeEdgeError):
         runner.run(["/nonexistent/definitely/not/a/real/binary-xyz", "-x"])
 
 
+@pytest.mark.io
 def test_subprocess_runner_timeout_raises_domain_error_without_argv() -> None:
     from astromech.nativeedge import ProcessTimeoutError
     runner = SubprocessRunner(timeout_seconds=0.5)
@@ -276,6 +281,7 @@ def test_subprocess_runner_timeout_raises_domain_error_without_argv() -> None:
     assert "time.sleep" not in str(ei.value)
 
 
+@pytest.mark.io
 def test_subprocess_runner_decodes_invalid_utf8_without_raising() -> None:
     runner = SubprocessRunner()
     argv = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')"]

@@ -54,7 +54,7 @@ Exit codes (the same ones `RunOutcome.exit_code` defines):
 
 ====  ====================================================================
 0     done (or, for approve / reopen / plan, the command did what it said)
-1     failed
+1     failed (the output says whether to run again or ``reopen`` the stage first)
 2     waiting for approval
 3     needs a look (outcome unknown, or the worker stopped part way)
 4     busy (another worker holds the resource's lease; nothing was done)
@@ -91,8 +91,8 @@ import io
 import json
 import logging
 import os
+import re
 import shlex
-import subprocess
 import sys
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
@@ -136,6 +136,7 @@ from .runs import (
     RunMismatchError,
     RunRecord,
     RunState,
+    describe_failed,
     describe_pause,
 )
 from .sets import SetError, unknown_parameters, web_address
@@ -1042,6 +1043,8 @@ def cmd_run(
     _print_stages(out, payload["stages"])
     out.end_group()
     _report_outcome(out, result.outcome, result.stage, result.message, args.run_id)
+    if result.outcome is RunOutcome.FAILED:
+        _say_what_next(out, payload["stages"], result.stage, args.run_id)
     code = result.outcome.exit_code
     if result.outcome is RunOutcome.WAITING_FOR_APPROVAL and args.wait_ok:
         code = 0
@@ -1119,6 +1122,24 @@ def _report_outcome(
                   f"{message or 'no reason recorded'}")
 
 
+def _say_what_next(
+    out: Output, stages: Sequence[Mapping[str, Any]], stage: str | None, run_id: str
+) -> None:
+    """After a failure: whether to run again, or to reopen the stage first."""
+    row = next((row for row in stages if row["id"] == stage), None)
+    if row is None:
+        return
+    if row["state"] in (OperationState.INTENDED.value, "not-started"):
+        out.line("Fix the cause, then run the same run id again.")
+    elif row["state"] == OperationState.FAILED.value:
+        out.line(f"{describe_failed(row)} Once it's reopened, run the same run id again. "
+                 f"Reopen it with: {_reopen_hint(run_id)}{stage} --by <your name> --reason <why>")
+
+
+def _reopen_hint(run_id: str) -> str:
+    return f"astromech reopen --run-id {run_id} --stage "
+
+
 def cmd_status(
     args: argparse.Namespace, runbook: Runbook, services: Callable[[], Services],
     out: Output,
@@ -1161,6 +1182,8 @@ def cmd_status(
         _show_for_approval(out, runbook, run, svc.audit_reader, payload)
     if message:
         out.issue("error" if code in (1, 3) else "warning", message)
+    if run.state is RunState.FAILED and pin.state != "changed":  # reopen would refuse
+        _say_what_next(out, rows, run.current_stage, run.run_id)
     _note_pin(out, run, pin)
     return _Result(code, payload)
 
@@ -1613,10 +1636,10 @@ def _open_book(
         usual = vars(build_parser({}).parse_args(["status"]))
         parts = [f"{flag}={value}" for flag, value in settings.items()
                  if value != str(usual[flag[2:].replace("-", "_")])]
-        if command == "repin":
-            extra = ("--by=<your name>", "--reason=<why>")
+        if command in ("repin", "reopen"):
+            extra = (*extra, "--by=<your name>", "--reason=<why>")
         line = ["astromech", command, f"--run-id={run_id}", *parts, *extra]
-        return subprocess.list2cmdline(line) if os.name == "nt" else shlex.join(line)
+        return _to_type(line)
 
     return Driver(
         runbook_id=runbook.runbook_id, version=runbook.version.fingerprint,
@@ -1660,13 +1683,15 @@ _STORE_FLAGS = (
 
 
 def _command_line(
-    args: argparse.Namespace, environ: Mapping[str, str], command: str, name: str,
+    args: argparse.Namespace, environ: Mapping[str, str], command: str, name: str | None,
     *extra: str,
 ) -> str:
-    """What a person would type to act on this trip's run of `name`."""
+    """What a person would type to act on this trip's run of `name`, or on the
+    run of the one --runbook if there is no set."""
     usual = vars(build_parser(environ).parse_args(["status"]))
-    parts = ["astromech", command, f"--set={args.set}", f"--name={name}",
-             f"--run-id={args.run_id}"]
+    which = ([f"--set={args.set}", f"--name={name}"] if args.set
+             else [f"--runbook={args.runbook}"] if args.runbook != usual["runbook"] else [])
+    parts = ["astromech", command, *which, f"--run-id={args.run_id}"]
     for flag in _STORE_FLAGS:
         key = flag[2:].replace("-", "_")
         value = getattr(args, key)
@@ -1680,7 +1705,21 @@ def _command_line(
         # It holds a key, so it isn't printed.
         parts.append("--table-connection-string=<the same as before>")
     parts += extra
-    return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
+    return _to_type(parts)
+
+
+def _to_type(words: Sequence[str]) -> str:
+    """The command, quoted so that a person can paste it: for PowerShell on Windows,
+    and for bash elsewhere."""
+    return " ".join(map(_for_powershell, words)) if os.name == "nt" else shlex.join(words)
+
+
+def _for_powershell(word: str) -> str:
+    if re.fullmatch(r"[\w./:\\=+~-]+", word):
+        return word
+    if not re.search(r'["$`]', word):
+        return f'"{word}"'  # cmd reads this the same way
+    return "'" + word.replace("'", "''") + "'"
 
 
 def _rewrite_hints(
@@ -1690,6 +1729,8 @@ def _rewrite_hints(
     # With the " --by " after it, so 42-Apply can't match inside 42-Apply-2.
     out.rewrites[f"astromech repin --run-id {run_id} --by "] = (
         _command_line(args, environ, "repin", name) + " --by ")
+    out.rewrites[_reopen_hint(run_id)] = (
+        _command_line(args, environ, "reopen", name) + " --stage ")
 
 
 def _where(trip: trips.Trip, step: trips.Step) -> dict[str, str]:
@@ -1800,6 +1841,8 @@ def _trip_run(
             out, result.outcome, result.stage, result.message, run_id,
             approve=_command_line(args, environ, "approve", book.name,
                                   f"--stage={result.stage}"))
+        if result.outcome is RunOutcome.FAILED:
+            _say_what_next(out, _stage_rows(runbook, result.run, svc), result.stage, run_id)
         if result.outcome is not RunOutcome.SUCCEEDED:
             break
         # It finished just now: an address its last stage left is for a person.
@@ -2272,6 +2315,9 @@ def main(
                 if getattr(args, option, None):
                     raise UsageError(f"--{option} needs --set")
             runbook = load_runbook(args.runbook)
+            if args.run_id:
+                out.rewrites[_reopen_hint(args.run_id)] = (
+                    _command_line(args, environ, "reopen", None) + " --stage ")
             result = _COMMANDS[args.command](args, runbook, services, out)
     except (UsageError, SetError, GroupError) as exc:
         out.issue("error", str(exc))

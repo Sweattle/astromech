@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +15,7 @@ from samples.cli.bounded_team.codex import only_looks
 from samples.cli.bounded_team.roles import CREWS, MODELS, ROLE_MODELS, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
+from tests.bounded_team import PYTHON
 from tests.test_bounded_team_build import (
     DONE, FILE, GOOD_CODE, MET, PASS, REJECT, WAITING, BuildRun,
 )
@@ -51,7 +51,7 @@ class PretendCodex:
         self._folder.mkdir()
         script = self._folder / "codex.py"
         script.write_text(_PRETEND_CODEX, encoding="utf-8")
-        self.command = (sys.executable, str(script), str(self._folder))
+        self.command = (*PYTHON, str(script), str(self._folder))
         self._lined_up = 0
 
     def reply(self, *events: dict[str, Any], changes: dict[str, str] | None = None) -> None:
@@ -98,6 +98,7 @@ class CodexBench(Bench):
         return {**super().parameters, "models": CODEX}
 
 
+@pytest.mark.io
 def test_the_choice_goes_in_the_contract_with_what_to_know_about_it(
     tmp_path: Path, pretend: PretendCodex,
 ) -> None:
@@ -116,6 +117,7 @@ def test_the_choice_goes_in_the_contract_with_what_to_know_about_it(
     assert "$" not in readable
 
 
+@pytest.mark.io
 def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.answer(
         {"summary": "Done", "conflict": ""},
@@ -149,6 +151,7 @@ def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
         "read": 18000, "cached": 15000, "limit": 0}
 
 
+@pytest.mark.io
 def test_it_asks_once_it_has_used_the_tokens(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.answer({"summary": "Done", "conflict": ""}, changes=GOOD_CODE, tokens=1_500_000)
     pretend.answer({**REJECT, "requirements": [MET]})
@@ -156,6 +159,7 @@ def test_it_asks_once_it_has_used_the_tokens(run: BuildRun, pretend: PretendCode
     assert "it has used 1,501,200 tokens" in run.log
 
 
+@pytest.mark.io
 def test_a_failed_call_stops_with_the_reason(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.reply({"type": "error", "message": "Reconnecting"},
                   {"type": "turn.failed", "error": {"message": "You've hit your usage limit"}})
@@ -164,6 +168,7 @@ def test_a_failed_call_stops_with_the_reason(run: BuildRun, pretend: PretendCode
     assert "Codex reported no token counts" in run.log
 
 
+@pytest.mark.io
 def test_an_answer_that_is_not_in_the_format_is_asked_for_again(
     run: BuildRun, pretend: PretendCodex,
 ) -> None:
@@ -175,6 +180,7 @@ def test_an_answer_that_is_not_in_the_format_is_asked_for_again(
     assert run.record["retries_used"] == 1
 
 
+@pytest.mark.io
 def test_codex_must_be_installed_and_signed_in(
     pretend: PretendCodex, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,6 +200,7 @@ def test_there_is_a_crew_for_every_choice() -> None:
         crew("Other")
 
 
+@pytest.mark.io
 def test_each_roles_model_can_be_set_and_goes_in_the_contract(
     tmp_path: Path, pretend: PretendCodex,
 ) -> None:

@@ -295,6 +295,7 @@ def _replace_from_a_process(path: str, etag: str, number: int) -> bool:
     return True
 
 
+@pytest.mark.io
 def test_only_one_process_wins_the_same_etag(tmp_path: Path) -> None:
     path = tmp_path / "s.db"
     backend = _backend(path)

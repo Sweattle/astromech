@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-xdist>=3.6", "mypy>=1.10", "pip-audit>=2.7", "pip-tools>=7.4"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-xdist>=3.6", "mypy>=1.10", "pip-audit>=2.7", "pip-tools>=7.4", "coverage>=7.10"]
 
 [project.scripts]
 astromech = "astromech.cli:main"
@@ -30,6 +30,26 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+markers = ["io: starts programs or uses the network (leave these out with -m 'not io')"]
+
+# Only `coverage run` reads these; plain `pytest` measures nothing. Left out by
+# coverage's own defaults: `if TYPE_CHECKING:`, `...` bodies, `# pragma: no cover`.
+[tool.coverage.run]
+source = ["src/astromech", "samples/cli/bounded_team"]
+# Many tests start Python programs of their own, and code run there counts too.
+patch = ["subprocess"]
+parallel = true
+# sys.monitoring: the newer, lower-overhead tracer in Python 3.12.
+core = "sysmon"
+# A program that runs none of our code must not warn on the stderr a test reads.
+disable_warnings = ["no-data-collected", "module-not-measured"]
+
+[tool.coverage.report]
+fail_under = 90
+# Without this the total is rounded first, and 89.5% would pass.
+precision = 2
+show_missing = true
+skip_covered = true
 
 [tool.mypy]
 python_version = "3.11"
