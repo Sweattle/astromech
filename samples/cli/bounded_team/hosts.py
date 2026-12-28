@@ -47,6 +47,10 @@ class Host(Protocol):
         """How the pull request that holds `commit` is doing. It only looks."""
         ...
 
+    def others(self, into: str, url: str) -> list[str]:
+        """The other open pull requests into this branch: each one's title and address."""
+        ...
+
     def merge(self, url: str, commit: str) -> None:
         """Merge it, if `commit` is still the last one on its branch."""
         ...

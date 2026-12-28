@@ -5,7 +5,7 @@
     verdict    the Release Manager goes through its list
     prepare    make the commit, and write the pull request for you to read
     open-pr    you approve, then the branch is pushed and the pull request opened
-    merge      its checks pass and you approve, then it is merged
+    merge      you approve, then it is merged once its checks have passed
 
 If the Release Manager says HOLD, the run ends. It doesn't go back to Build by
 itself: you decide what happens next.
@@ -44,6 +44,11 @@ from .setupcheck import (
 
 _MANAGER = Speaker.RELEASE_MANAGER
 _GH, _AZ = ("gh",), ("az",)  # the commands that sign in
+
+# How long an approved merge waits for the checks, and how often it looks.
+_CHECKS_SECONDS = 2 * 60 * 60.0
+_LOOK_SECONDS = 15.0
+_MISSES = 5  # looks in a row that get no answer, before it stops
 
 
 def host_for(repo: str, work: Path, gh: Sequence[str], az: Sequence[str]) -> Host:
@@ -258,35 +263,46 @@ class OpenPullRequest(JobStage):
 
 
 class MergePullRequest(JobStage):
-    """Merge the pull request, once its checks have passed and the owner says so."""
+    """Merge the pull request, once the owner says so and its checks have passed.
+
+    The owner can say so while the checks are still running."""
 
     def __init__(self, gh: Sequence[str] = _GH, az: Sequence[str] = _AZ) -> None:
         self._gh = tuple(gh)
         self._az = tuple(az)
-        self._seen: tuple[str, float, Standing] | None = None
+        self._seen: tuple[str, float, Standing, str] | None = None
 
     def for_approval(self, ctx: StageContext) -> str:
         """The panel asks every second, so the host is only asked now and then."""
         release = Release(ctx)
         url, now = release.record.url, time.monotonic()
         if self._seen is None or self._seen[0] != url or now > self._seen[1]:
+            host, warning = self._host(release), ""
             try:
-                standing = self._host(release).standing(url, release.record.commit)
+                standing = host.standing(url, release.record.commit)
+                if not standing.merged and (standing.waiting or not standing.problem):
+                    warning = _not_merged_yet(host, release.into, url)
+                again = 10 if standing.waiting else 60
             except PreIssuanceFailure as error:
-                standing = Standing(problem=str(error), waiting=True)
-            self._seen = url, now + (10 if standing.waiting else 60), standing
-        standing = self._seen[2]
-        if standing.problem:
+                standing, again = Standing(problem=str(error)), 10
+            self._seen = url, now + again, standing, warning
+        standing, warning = self._seen[2:]
+        if standing.waiting:
+            # It doesn't say which checks: a yes is refused if these words change under it.
+            about = (f"{self._host(release).name} hasn't finished its checks. You can approve "
+                     "now: it will only be merged if they pass.")
+        elif standing.problem:
             raise PreIssuanceFailure(standing.problem)
-        about = "It is already merged." if standing.merged else standing.checks
+        else:
+            about = "It is already merged." if standing.merged else standing.checks
         return (f"Merge this pull request into {release.into}:\n\n"
-                f"{release.record.result['title']}\n{url}\n\n{about}")
+                f"{release.record.result['title']}\n{url}\n\n{about}{warning}")
 
     def act(self, ctx: StageContext) -> None:
         release = Release(ctx)
         url, commit = release.record.url, release.record.commit
         host = self._host(release)
-        standing = host.standing(url, commit)  # it may have changed since the owner looked
+        standing = self._once_checked(release, host)
         if standing.problem:
             release.stop(f"{standing.problem}. Nothing was merged")
         ctx.ensure_lease()
@@ -295,8 +311,44 @@ class MergePullRequest(JobStage):
         release.say(f"Merged into {release.into}")
         ctx.record_output(StageOutput(digests=(commit,)))
 
+    def _once_checked(self, release: Release, host: Host) -> Standing:
+        """How the pull request is doing when its checks have finished. It may also have
+        changed since the owner looked."""
+        end, said, misses, sure = time.monotonic() + _CHECKS_SECONDS, "", 0, True
+        while True:
+            try:
+                standing = host.standing(release.record.url, release.record.commit)
+                misses = 0
+            except PreIssuanceFailure as error:
+                misses += 1
+                standing = Standing(problem=str(error), waiting=misses < _MISSES)
+            if standing.waiting:
+                sure = False
+                if time.monotonic() > end:
+                    return Standing(problem=f"{standing.problem}. It has waited long enough")
+                if standing.problem != said:
+                    said = standing.problem
+                    release.say(f"{said}. It will only be merged if the checks pass")
+            elif sure or standing.problem or standing.merged:
+                return standing
+            else:
+                sure = True  # look once more: another check can start when one ends
+            time.sleep(_LOOK_SECONDS)
+
     def _host(self, release: Release) -> Host:
         return host_for(release.repo, release.work, self._gh, self._az)
+
+
+def _not_merged_yet(host: Host, into: str, url: str) -> str:
+    """A warning about other pull requests into this branch. It never stops the merge."""
+    try:
+        others = host.others(into, url)
+    except PreIssuanceFailure as error:
+        return f"\n\nWARNING: can't tell if anything else is waiting to be merged: {error}"
+    if not others:
+        return ""
+    return (f"\n\nWARNING: also waiting to be merged into {into}. These checks haven't seen "
+            "them together:\n" + "\n".join(f"- {one}" for one in others))
 
 
 def _as_written(release: Release) -> str:

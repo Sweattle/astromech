@@ -129,6 +129,17 @@ class AzureDevOps:
             raise PreIssuanceFailure(
                 f"Azure DevOps gave an answer that makes no sense: {error}") from error
 
+    def others(self, into: str, url: str) -> list[str]:
+        found = self._ask("could not ask Azure DevOps for pull requests", self._pulls, {
+            "searchCriteria.targetRefName": f"refs/heads/{into}",
+            "searchCriteria.status": "active"})
+        try:
+            return [f"{one['title']} ({self._page(one)})"
+                    for one in found["value"] if self._page(one) != url]
+        except (KeyError, TypeError, ValueError) as error:
+            raise PreIssuanceFailure(
+                f"Azure DevOps gave an answer that makes no sense: {error}") from error
+
     def merge(self, url: str, commit: str) -> None:
         self._ask("Azure DevOps did not merge the pull request",
                   f"{self._pulls}/{url.rsplit('/', 1)[-1]}", {},

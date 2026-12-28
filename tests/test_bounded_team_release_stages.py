@@ -22,7 +22,7 @@ from samples.cli.bounded_team import job, release, ship, verdict
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.azuredevops import AzureDevOps
 from samples.cli.bounded_team.github import GitHub
-from samples.cli.bounded_team.hosts import PullRequest, Standing
+from samples.cli.bounded_team.hosts import CHANGED, CLOSED, PullRequest, Standing
 from samples.cli.bounded_team.record import (
     JUDGES, Attempt, Record, ReleaseRecord, Verdict, load_release,
 )
@@ -109,6 +109,7 @@ class PretendHost:
         self.pulls: list[PullRequest] = []
         self.said: list[dict[str, str]] = []  # what each pull request made here says
         self.now = Standing(checks="All checks passed.")
+        self.open: list[str] | str = []  # the others, or why it can't say
         self.merged: list[tuple[str, str]] = []
 
     def signed_in(self) -> bool:
@@ -127,6 +128,11 @@ class PretendHost:
     def standing(self, url: str, commit: str) -> Standing:
         self._answer()
         return self.now
+
+    def others(self, into: str, url: str) -> list[str]:
+        if isinstance(self.open, str):
+            raise PreIssuanceFailure(self.open)
+        return self.open
 
     def merge(self, url: str, commit: str) -> None:
         self.merged.append((url, commit))
@@ -617,15 +623,130 @@ def test_the_reviewed_commit_is_merged_once_the_checks_have_passed(opened: Desk)
     assert opened.host.merged == [(opened.record.url, opened.record.commit)]
 
 
-@pytest.mark.parametrize("standing", [
-    Standing(problem="checks are still running", waiting=True), Standing(problem="checks failed")])
-def test_merging_waits_for_the_checks(opened: Desk, standing: Standing) -> None:
-    opened.host.now = standing
-    with pytest.raises(FOR_NOW, match=standing.problem):  # there is nothing to approve yet
+def test_failed_checks_leave_nothing_to_approve(opened: Desk) -> None:
+    opened.host.now = Standing(problem="checks failed")
+    with pytest.raises(FOR_NOW, match="checks failed"):
         ship.MergePullRequest().for_approval(opened.context)
-    with pytest.raises(FOR_NOW, match=f"{standing.problem}. Nothing was merged"):
+    with pytest.raises(FOR_NOW, match="checks failed. Nothing was merged"):
         ship.MergePullRequest().act(opened.context)
     assert opened.host.merged == []
+
+
+RUNNING = Standing(problem="checks are still running", waiting=True)
+FINE = Standing(checks="All checks passed.")
+NO_ANSWER = "the host is down"
+
+
+@pytest.fixture
+def looks(opened: Desk, monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[float]]:
+    """Says what each look at the pull request finds. The last goes on for good, and
+    waiting takes no time."""
+    def plan(*found: Standing | str) -> list[float]:
+        clock, left = [0.0], list(found)
+
+        def standing(url: str, commit: str) -> Standing:
+            now = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(now, str):
+                raise PreIssuanceFailure(now)
+            return now
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        monkeypatch.setattr(opened.host, "standing", standing)
+        monkeypatch.setattr(
+            ship, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        return clock
+    return plan
+
+
+def test_the_owner_can_approve_while_the_checks_are_running(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    looks(RUNNING, RUNNING, RUNNING, FINE)
+    shown = ship.MergePullRequest().for_approval(opened.context)
+    assert "You can approve now: it will only be merged if they pass." in shown
+    assert opened.host.merged == []
+    ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == [(opened.record.url, opened.record.commit)]
+    assert opened.log.count("checks are still running") == 1  # not at every look
+
+
+@pytest.mark.parametrize("problem", ["checks failed", CHANGED, CLOSED])
+def test_an_early_yes_is_no_good_if_the_wait_ends_badly(
+    opened: Desk, looks: Callable[..., list[float]], problem: str,
+) -> None:
+    looks(RUNNING, Standing(problem=problem))
+    with pytest.raises(FOR_NOW, match="Nothing was merged"):
+        ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == [] and problem in opened.log
+
+
+def test_a_check_that_starts_when_another_ends_is_waited_for_too(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    looks(RUNNING, FINE, RUNNING, Standing(problem="checks failed"))
+    with pytest.raises(FOR_NOW, match="checks failed. Nothing was merged"):
+        ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == []
+
+
+def test_a_look_that_gets_no_answer_does_not_end_the_wait(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    looks(RUNNING, NO_ANSWER, NO_ANSWER, FINE)
+    ship.MergePullRequest().act(opened.context)
+    assert len(opened.host.merged) == 1
+
+
+def test_the_wait_ends_if_the_host_stays_away(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    clock = looks(RUNNING, NO_ANSWER)
+    with pytest.raises(FOR_NOW, match="the host is down. Nothing was merged"):
+        ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == [] and clock[0] < 120
+
+
+def test_checks_that_never_finish_are_not_waited_for_for_ever(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    clock = looks(RUNNING)
+    with pytest.raises(FOR_NOW, match="It has waited long enough. Nothing was merged"):
+        ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == [] and clock[0] >= 3600
+
+
+def test_a_worker_that_lost_the_run_while_waiting_merges_nothing(
+    opened: Desk, looks: Callable[..., list[float]],
+) -> None:
+    looks(RUNNING, FINE)
+    opened.ours = False
+    with pytest.raises(LeaseLostError):
+        ship.MergePullRequest().act(opened.context)
+    assert opened.host.merged == []
+
+
+@pytest.mark.parametrize("now", [RUNNING, FINE])
+def test_another_pull_request_waiting_to_be_merged_is_a_warning(
+    opened: Desk, now: Standing,
+) -> None:
+    opened.host.now, opened.host.open = now, ["Fix the lamp (https://hub.example/9)"]
+    shown = ship.MergePullRequest().for_approval(opened.context)
+    assert "WARNING: also waiting to be merged into main" in shown
+    assert "- Fix the lamp (https://hub.example/9)" in shown
+
+
+def test_the_warning_never_stops_the_merge(opened: Desk) -> None:
+    opened.host.open = "the list is down"
+    shown = ship.MergePullRequest().for_approval(opened.context)
+    assert "can't tell if anything else is waiting to be merged: the list is down" in shown
+    ship.MergePullRequest().act(opened.context)
+    assert len(opened.host.merged) == 1
+
+
+def test_no_warning_without_another_pull_request(opened: Desk) -> None:
+    assert "WARNING" not in ship.MergePullRequest().for_approval(opened.context)
 
 
 def test_a_check_that_fails_after_the_owner_looked_stops_the_merge(opened: Desk) -> None:

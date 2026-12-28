@@ -7,7 +7,9 @@ import hashlib
 import io
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,7 +50,12 @@ opened = folder / "opened.json"
 if command[:2] == ["auth", "status"]:
     sys.exit((folder / "signed-out").exists())
 if command[:2] == ["pr", "list"]:
-    print(opened.read_text() if opened.exists() else "[]")
+    others = folder / "others.json"
+    found = json.loads(opened.read_text()) if opened.exists() else []
+    if "--base" in command:
+        assert command[command.index("--base") + 1] == "main"
+        found += json.loads(others.read_text()) if others.exists() else []
+    print(json.dumps([{{"title": "Ours", **one}} for one in found]))
 if command[:2] == ["pr", "create"]:
     if (folder / "down").exists():
         sys.exit("GitHub is down")
@@ -222,13 +229,9 @@ def test_the_owner_has_the_last_word_on_the_merge(opened: ReleaseRun) -> None:
 
 
 @pytest.mark.parametrize(("checks", "found", "problem"), [
-    ([GOING], {}, "GitHub's checks are still running: python"),
     ([PASSED, BROKE, GOING], {}, "GitHub's checks failed: python"),
-    ([{"context": "old", "state": "PENDING"}], {}, "GitHub's checks are still running: old"),
     ([{"context": "old", "state": "ERROR"}], {}, "GitHub's checks failed: old"),
     ([PASSED], {"mergeable": "CONFLICTING"}, "clashes with newer changes"),
-    ([PASSED], {"mergeable": "UNKNOWN"}, "still getting the pull request ready"),
-    ([], {"createdAt": "2999-01-01T00:00:00Z"}, "still getting the pull request ready"),
     ([PASSED], {"headRefOid": "0" * 40}, "has changed since you read it"),
     ([PASSED], {"state": "CLOSED"}, "was closed without being merged"),
 ])
@@ -244,6 +247,50 @@ def test_a_pull_request_that_is_not_ready_is_not_merged(
     assert opened.run() == FAILED
     assert problem in opened.printed and "Nothing was merged" in opened.printed
     assert not (opened.github / "merged").exists()
+
+
+@pytest.mark.parametrize(("checks", "found", "waits_for"), [
+    ([GOING], {}, "GitHub's checks are still running: python"),
+    ([{"context": "old", "state": "PENDING"}], {}, "GitHub's checks are still running: old"),
+    ([PASSED], {"mergeable": "UNKNOWN"}, "still getting the pull request ready"),
+    ([], {"createdAt": "2999-01-01T00:00:00Z"}, "still getting the pull request ready"),
+])
+def test_an_early_yes_waits_for_the_checks(
+    opened: ReleaseRun, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, str]],
+    found: dict[str, str], waits_for: str,
+) -> None:
+    file = opened.github / "opened.json"
+    as_opened = file.read_text()
+    file.write_text(json.dumps([{**json.loads(as_opened)[0], **found}]))
+    _checks(opened, *checks)
+    shown = opened.shown()
+    assert shown["problem"] is None
+    assert "it will only be merged if they pass" in shown["text"]
+    assert opened.approve("merge") == DONE
+
+    def finish(_: float) -> None:
+        assert not (opened.github / "merged").exists()
+        file.write_text(as_opened)
+        _checks(opened, PASSED)
+
+    monkeypatch.setattr(
+        ship, "time", SimpleNamespace(monotonic=time.monotonic, sleep=finish))
+    assert opened.run() == DONE, opened.printed
+    assert (opened.github / "merged").exists()
+    logs = "".join(log.read_text(encoding="utf-8-sig") for log in opened.state.glob("*.log"))
+    assert waits_for in logs
+
+
+def test_the_owner_is_warned_of_another_pull_request(opened: ReleaseRun) -> None:
+    _checks(opened, PASSED)
+    assert "WARNING" not in opened.shown()["text"]  # its own doesn't count
+    (opened.github / "others.json").write_text(json.dumps(
+        [{"title": "Fix the lamp", "url": "https://github.example/pull/2"}]))
+    ship_stage = release.runbook.handler(release.runbook.definition.stage("merge"))
+    assert isinstance(ship_stage, ship.MergePullRequest)
+    ship_stage._seen = None
+    text = opened.shown()["text"]
+    assert "- Fix the lamp (https://github.example/pull/2)" in text and "Ours" not in text
 
 
 def test_a_merge_the_owner_made_themselves_is_enough(opened: ReleaseRun) -> None:
@@ -508,7 +555,6 @@ def _rule(status: str, *, blocking: bool = True) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("rules", "problem"), [
     ([], ""), ([_rule("approved"), _rule("rejected", blocking=False)], ""),
-    ([_rule("running")], "Azure DevOps is still waiting for: Build"),
     ([_rule("rejected")], "Azure DevOps' checks failed: Build"),
 ])
 def test_merging_on_azure_devops(
@@ -525,6 +571,31 @@ def test_merging_on_azure_devops(
     assert run.run() == (FAILED if problem else DONE), run.printed
     assert problem in run.printed
     assert azure.opened[0]["status"] == ("active" if problem else "completed")
+
+
+def test_an_early_yes_waits_for_azure_devops_too(
+    azure: PretendAzureDevOps, run: ReleaseRun, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run.manager()
+    run.run()
+    run.approve()
+    assert run.run() == WAITING, run.printed
+    azure.opened[0]["lastMergeSourceCommit"] = {"commitId": run.pushed}
+    azure.rules = [_rule("running")]
+    azure.opened.append({"pullRequestId": 8, "status": "active", "title": "Fix the lamp"})
+    text = run.shown()["text"]
+    assert "Azure DevOps hasn't finished its checks" in text
+    assert f"- Fix the lamp ({PAGE[:-1]}8)" in text and "Set x to 2 (" not in text
+    run.approve("merge")
+
+    def finish(_: float) -> None:
+        assert azure.opened[0]["status"] == "active"
+        azure.rules = [_rule("approved")]
+
+    monkeypatch.setattr(
+        ship, "time", SimpleNamespace(monotonic=time.monotonic, sleep=finish))
+    assert run.run() == DONE, run.printed
+    assert azure.opened[0]["status"] == "completed"
 
 
 def test_azure_devops_is_not_asked_for_a_second_one(
