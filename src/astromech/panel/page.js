@@ -439,7 +439,7 @@ function showUsage() {
       ? [element("span", "The numbers come when an agent finishes", "none")] : []));
     if (!bars.classList.contains("wave")) {
       bars.classList.add("wave");  // keeps the compact layout for the placeholder
-      drawBell(bars);
+      drawDark(bars);
     }
     return;
   }
@@ -470,18 +470,13 @@ function showUsage() {
   }));
 }
 
-// With no numbers to show, the bars make a bell curve.
-function drawBell(bars) {
-  const columns = 15, middle = (columns - 1) / 2, spread = middle / 2;
+// With no numbers to show, every LED is there and dark.
+function drawDark(bars) {
+  const columns = 15;
   bars.style.setProperty("--columns", columns);
-  bars.replaceChildren(...Array.from({ length: columns }, (_, at) => {
+  bars.replaceChildren(...Array.from({ length: columns }, () => {
     const column = document.createElement("div");
-    const distance = (at - middle) / spread;
-    const lit = Math.round(LIGHTS * Math.exp(-0.5 * distance ** 2));
-    for (let light = LIGHTS; light > 0; light--) {
-      const colour = light > lit ? "" : light > 12 ? "red" : light > 8 ? "yellow" : "green";
-      column.append(element("i", "", colour));
-    }
+    for (let light = 0; light < LIGHTS; light++) column.append(element("i", "", ""));
     return column;
   }));
 }

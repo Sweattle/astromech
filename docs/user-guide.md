@@ -696,7 +696,7 @@ it with `--run-id`; the id is on the left, under what the run is doing.
 count.
 
 **Who used the tokens** shows for a runbook with AI agents, such as the build team.
-Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
+Between jobs, and until the first agent finishes, its LEDs stay dark.
 Each bar is one agent's share of the new tokens this job has used: what it wrote, and what
 it read that wasn't in the cache. The bars add up to about 100%, and say nothing about the cache.
 **Of all input from cache** is a different number: of everything all the agents read, how much

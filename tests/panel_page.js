@@ -51,23 +51,19 @@ function later() {
   return { waiting, answer: () => new Promise((give, fail) => { waiting.push({ give, fail }); }) };
 }
 
-test("the usage LEDs make a stationary bell curve while there are no tokens to show", async () => {
+test("the usage LEDs are all dark while there are no tokens to show", async () => {
   const idle = { about: runbook(null), usage: { agents: [], last: false, limit: null, cached: null } };
   const { page } = await opened(idle, { reducedMotion: false });
   const bars = page.$("usage-bars");
   const colours = () => bars.children.map((column) => column.children.map((light) => light.className));
   const heights = (profile) => profile.map((column) => column.filter(Boolean).length);
-  const columns = bars.children.slice(), before = colours();
-  const tall = heights(before), middle = Math.floor(tall.length / 2);
-  assert.ok(middle >= 2);
-  assert.deepEqual(before, before.slice().reverse());
-  assert.ok(tall.slice(0, middle).every((height, at) => height < tall[at + 1]));
+  const dark = Array.from({ length: 15 }, () => Array(16).fill(""));
+  assert.deepEqual(colours(), dark);
 
   for (let worked = 1; worked <= 3; worked++) {
     page.answers.now = answers({ ...idle, worked }).now;
     await page.second();
-    assert.deepEqual(colours(), before);
-    assert.ok(bars.children.every((column, at) => column === columns[at]));
+    assert.deepEqual(colours(), dark);
   }
 
   const usage = { ...idle.usage, agents: [{ name: "Build", tokens: 3 }, { name: "Read", tokens: 1 }] };
@@ -76,7 +72,7 @@ test("the usage LEDs make a stationary bell curve while there are no tokens to s
   assert.deepEqual(heights(colours()), [12, 4]);
   page.answers.now = answers(idle).now;
   await page.second();
-  assert.deepEqual(colours(), before);
+  assert.deepEqual(colours(), dark);
 });
 
 // -- what holds Run back --------------------------------------------------- //
