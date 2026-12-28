@@ -12,6 +12,7 @@
 <script src="droidmachine.js" defer></script>
 <script src="droidhologram.js" defer></script>
 <script src="droidhold.js" defer></script>
+<script src="connection.js" defer></script>
 <script src="modelpicker.js" defer></script>
 <script src="page.js" defer></script>
 </head>
@@ -34,7 +35,6 @@
     <div id="job">
       <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
       <button id="new-job" type="button" class="switch" title="Put every runbook's run away and start again from the first" hidden><i></i><span><b>New job</b><small>Press to start over</small></span></button>
-      <button id="droid-setup" type="button" class="plain" title="Where the Qwen and DeepSeek droids run, and their endpoints, keys and models" hidden>Setup</button>
     </div>
     <section id="usage" aria-labelledby="usage-name" hidden>
       <h2 id="usage-name">Who used the tokens</h2>
@@ -66,10 +66,10 @@
         <div>
           <h2 id="heading-name">Runbook: <span id="runbook-title"></span><span class="dash"> - </span>Status: <span id="state" role="status">Connecting</span></h2>
           <small id="run-id"></small>
-          <p id="why"></p>
         </div>
         <button id="new" type="button" class="plain" title="Put this runbook's run away" hidden>New run</button>
       </div>
+      <p id="why" tabindex="0" aria-label="What the run says"></p>
       <button id="show-fix" type="button" class="plain" aria-expanded="false" aria-controls="command" hidden>Show fix</button>
       <code id="command" hidden></code>
       <section id="needs-you" aria-labelledby="needs-you-title" hidden>
@@ -156,8 +156,18 @@
   <div id="models-body">
     <section id="crew-pane" aria-label="Crew">
       <div id="crew-who"><img id="crew-face" alt=""><div><b id="crew-ai"></b><small id="crew-maker"></small></div></div>
+      <div id="link" role="radiogroup" aria-label="Connection" hidden>
+        <button id="link-tile" type="button" class="crew-tile" role="radio"><i id="link-bulb" class="bulb"></i><b>Connection</b><small id="link-brief"></small></button>
+      </div>
       <div id="crew" role="radiogroup" aria-label="Roles"></div>
     </section>
+    <form id="link-pane" aria-labelledby="link-name" novalidate hidden>
+      <div id="link-head"><h3 id="link-name">Connection</h3><p id="link-who"></p></div>
+      <div id="link-screen"><i id="link-lamp" class="bulb"></i><p id="link-says" role="status"></p></div>
+      <div id="link-boxes"></div>
+      <h3 id="link-model-word">Model</h3>
+      <div id="link-models" role="radiogroup" aria-labelledby="link-model-word"></div>
+    </form>
     <section id="role-pane" aria-labelledby="role-name">
       <div id="role-head"><div><h3 id="role-name"></h3><p id="role-does"></p></div><button id="spread" type="button" class="plain"></button></div>
       <div id="ais" role="radiogroup" aria-label="AI" hidden></div>
@@ -170,45 +180,8 @@
   <footer>
     <div id="crew-says"><span id="crew-words" role="status"></span><button id="use-newer" type="button" class="plain" hidden></button></div>
     <button id="usual" type="button" class="plain">Back to usual</button>
+    <button id="connect" type="submit" form="link-pane" class="plain main" hidden>Connect</button>
     <button id="models-done" type="button" class="plain">Done</button>
-  </footer>
-</dialog>
-
-<dialog id="setup" class="metal" aria-labelledby="setup-title">
-  <header><h2 id="setup-title">Droid setup</h2><button id="close-setup" type="button" class="plain">Close</button></header>
-  <p id="setup-trouble" role="alert" hidden></p>
-  <p id="setup-says" role="status"></p>
-  <div id="setup-body">
-    <form id="setup-form" novalidate>
-      <section aria-labelledby="setup-server-name">
-        <h3 id="setup-server-name">OpenCode server</h3>
-        <p>Where the Qwen and DeepSeek droids run. Start it with <code>opencode serve</code>.</p>
-        <label><span>Address</span><input id="setup-url" type="text" autocomplete="off" spellcheck="false"></label>
-        <label><span>Password</span><input id="setup-password" type="password" autocomplete="off"></label>
-      </section>
-      <section aria-labelledby="setup-qwen-name">
-        <h3 id="setup-qwen-name">Qwen <small>QW-3N</small></h3>
-        <p>Its endpoint, key and model, as the OpenCode server's config has them.</p>
-        <label><span>Endpoint</span><input id="setup-qwen-endpoint" type="text" autocomplete="off" spellcheck="false"></label>
-        <label><span>Key</span><input id="setup-qwen-key" type="password" autocomplete="off"></label>
-        <label><span>Model</span><input id="setup-qwen-model" type="text" autocomplete="off" spellcheck="false"></label>
-      </section>
-      <section aria-labelledby="setup-deepseek-name">
-        <h3 id="setup-deepseek-name">DeepSeek <small>DP-S3k</small></h3>
-        <p>Leave the endpoint empty to use the OpenCode server's own free tier.</p>
-        <label><span>Endpoint</span><input id="setup-deepseek-endpoint" type="text" autocomplete="off" spellcheck="false"></label>
-        <label><span>Key</span><input id="setup-deepseek-key" type="password" autocomplete="off"></label>
-        <label><span>Model</span><input id="setup-deepseek-model" type="text" autocomplete="off" spellcheck="false"></label>
-      </section>
-    </form>
-    <div id="setup-tested">
-      <p id="setup-qwen-tested" role="status"></p>
-      <p id="setup-deepseek-tested" role="status"></p>
-    </div>
-  </div>
-  <footer>
-    <button id="setup-test" type="button" class="plain">Test</button>
-    <button id="setup-save" type="submit" form="setup-form" class="plain main">Save</button>
   </footer>
 </dialog>
 

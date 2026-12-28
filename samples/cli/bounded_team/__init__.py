@@ -24,6 +24,9 @@
     copilot.py     the same, with GitHub Copilot CLI, including Fusion
     grok.py        the same, with Grok
     gemini.py      the same, with Gemini
+    agentloop.py   the same, for a droid that works through any endpoint
+    filetools.py   the file tools that agent has, and what keeps them in its folder
+    endpoint.py    those droids, and how each one is connected
     answers.py     handles words an AI wrote
     runlog.py      the live log
     agentlog.py    puts what an agent does into the live log

@@ -282,11 +282,12 @@ const model = (value, newer = "", efforts = ["low", "medium", "high"]) => ({ val
 const CREW = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]];
 
 // Some droids have a crew. `value` is what the crew box starts with.
-async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
+async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, connects = [], models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
   const about = runbook(ais);
   about.droids.value = about.fields[0].value = picked;
   for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot", "Qwen"].includes(one.value))) {
     choice.details = { title: choice.value, maker: "", rows: [], note: "" };
+    choice.connects = connects.includes(choice.value);
     choice.crew = crew.map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
   }
   about.fields.push({ name: "crew", value, by_variable: byVariable });
@@ -826,111 +827,122 @@ test("the centre panel names the runbook, and keeps a command behind Show fix", 
   assert.equal(page.$("command").hidden, false);
 });
 
-// -- the Droid setup ----------------------------------------------------------- //
+// -- where a droid is reached -------------------------------------------------- //
 
-const KEPT_SETUPS = {
-  trouble: "",
-  server: { url: "http://127.0.0.1:4096", password_set: true },
-  providers: {
-    Qwen: { endpoint: "http://qwen.example/v1", key_set: true, model: "qwen-1" },
-    DeepSeek: { endpoint: "", key_set: false, model: "deepseek-v4.1-flash-free" },
-  },
-};
+// What the server says of a connection. The page draws whatever it is given, so these aren't
+// the boxes of any real droid.
+const box = (name, more = {}) => ({ name, label: name.toUpperCase(), value: "", secret: false, kept: false, hint: "", ...more });
+const link = (more = {}) => ({
+  on: false, brief: "Not connected", says: "Say where.", models: [], model: "",
+  boxes: [box("where", { value: "http://usual", hint: "Such as this" }), box("secret", { secret: true, hint: "If it has one" })], ...more,
+});
+const two = [model("m-1"), model("m-2")];
 
-test("the Droid setup shows what is kept and never a key, and saves what is typed", async () => {
-  const problems = ["the OpenCode server isn't answering", ""];
-  const { page } = await opened();
-  Object.assign(page.answers, {
-    setups: () => KEPT_SETUPS,
-    "keep-setups": () => ({ message: "" }),
-    "test-setup": () => ({ problem: problems.shift() ?? "" }),
-  });
-  assert.equal(page.$("droid-setup").hidden, false);
-  page.$("droid-setup").send("click");
+// The picker, open on a droid that has to be connected and isn't.
+async function unlinked(more = {}) {
+  const all = await crewed({
+    ais: ["Qwen", "Codex"], picked: "Qwen", connects: ["Qwen"], crew: CREW.map(([role, , ...rest]) => [role, "", ...rest]), models: () => ({ models: [] }), ...more });
+  const { page } = all, about = page.answers.about();
+  page.answers.checks = checked({ Qwen: "Qwen isn't connected" });
+  page.answers.connection = () => link();
+  page.hear({ type: "focus" });  // it asks again what stops each droid
   await page.settle();
-  assert.equal(page.$("setup").open, true);
-  assert.equal(page.$("setup-url").value, "http://127.0.0.1:4096");
-  assert.equal(page.$("setup-password").value, "");  // never shown
-  assert.equal(page.$("setup-password").placeholder, "kept");
-  assert.equal(page.$("setup-qwen-endpoint").value, "http://qwen.example/v1");
-  assert.equal(page.$("setup-qwen-key").value, "");
-  assert.equal(page.$("setup-qwen-key").placeholder, "kept");
-  assert.equal(page.$("setup-qwen-model").value, "qwen-1");
-  assert.equal(page.$("setup-deepseek-endpoint").value, "");
-  assert.equal(page.$("setup-deepseek-key").placeholder, "");
-  assert.equal(page.$("setup-deepseek-model").value, "deepseek-v4.1-flash-free");
+  await all.open();
+  const sees = (id) => page.$(id).children.map((row) => row.children[1].textContent);
+  const type = (label, text) => {
+    const input = page.$("link-boxes").children.find((row) => row.textContent === label).children[1];
+    input.value = text;
+    input.send("input");
+  };
+  // From now on the server has the droid connected, with this as its usual model.
+  const connectedAs = (usual) => {
+    const now = structuredClone(about);
+    for (const role of now.droids.choices[0].crew) role.model = usual;
+    Object.assign(page.answers, { about: () => now, checks: checked(), models: () => ({ models: two }) });
+  };
+  const connect = async () => { page.$("link-pane").send("submit"); await page.settle(); };
+  const holds = () => page.$("link-boxes").children.map((row) => row.children[1]).map(({ type: kind, value, placeholder }) => [kind, value, placeholder]);
+  return { ...all, sees, type, holds, connect, connectedAs };
+}
 
-  page.$("setup-qwen-model").value = "qwen-2";
-  page.$("setup-qwen-key").value = "sk-2";
-  page.$("setup-form").send("submit");
-  await page.settle();
-  assert.deepEqual(page.asked.find((one) => one.name === "keep-setups").body, {
-    setups: {
-      server: { url: "http://127.0.0.1:4096", password: "" },  // the blank one keeps
-      providers: {
-        Qwen: { endpoint: "http://qwen.example/v1", key: "sk-2", model: "qwen-2" },
-        DeepSeek: { endpoint: "", key: "", model: "deepseek-v4.1-flash-free" },
-      },
-    },
-  });
-  assert.equal(page.$("setup-says").textContent, "");
-  assert.equal(page.$("setup-save").disabled, false);
-  // What was just saved is what gets tested, one droid after another.
-  assert.deepEqual(page.asked.filter((one) => one.name === "test-setup")
-    .map((one) => one.body.droid), ["Qwen", "DeepSeek"]);
-  assert.equal(page.$("setup-qwen-tested").textContent, "Qwen: the OpenCode server isn't answering");
-  assert.equal(page.$("setup-deepseek-tested").textContent, "DeepSeek: it works.");
+test("a droid that isn't connected opens on its connection, and one with none has no tile", async () => {
+  const { page, start, holds } = await unlinked();
+  assert.equal(start.disabled, true);
+  assert.equal(page.$("models").open, true);
+  assert.deepEqual(["link", "link-pane", "connect", "role-pane", "usual"].map((id) => page.$(id).hidden), [false, false, false, true, true]);
+  assert.equal(page.$("link-says").textContent, "Say where.");
+  assert.equal(page.$("link-brief").textContent, "Not connected");
+  assert.ok(page.$("link-bulb").classList.contains("bad"));
+  assert.deepEqual(holds(), [["text", "http://usual", "Such as this"], ["password", "", "If it has one"]]);
+  assert.equal(page.$("link-models").hidden, true);
+  assert.match(page.$("crew").textContent, /No model yet/);
+  assert.match(wordsOf(page, "Qwen"), /planner: No model yet\./);
+
+  const codex = await crewed();
+  await codex.open();
+  assert.deepEqual(["link", "link-pane", "role-pane"].map((id) => codex.page.$(id).hidden), [true, true, false]);
 });
 
-test("a saved setup lets Run go, and gives the crew its new model and list", async () => {
-  const { page, start, open, sent } = await crewed({
-    ais: ["Qwen"], picked: "Qwen", value: "coder=mine:low, enforcer=qwen-2:high", models: () => ({ models: [model("new")] }) });
-  page.answers.checks = checked({ Qwen: "Qwen isn't set up" });
-  page.hear({ type: "focus" });
-  await page.settle();
+test("connecting, then picking a model, lets Run go and gives every role that model", async () => {
+  const { page, start, press, sees, type, connect, connectedAs, sent } = await unlinked();
+  page.answers.connect = () => link({ models: two, says: "Pick one.", brief: "Pick a model" });
+  type("SECRET", " s3cret ");
+  await connect();
+  assert.deepEqual(page.asked.find((one) => one.name === "connect").body, { droid: "Qwen", given: { where: "http://usual", secret: "s3cret" } });
+  assert.deepEqual(sees("link-models"), ["M-1", "M-2"]);
   assert.equal(start.disabled, true);
 
-  const about = structuredClone(page.answers.about());
-  for (const role of about.droids.choices[0].crew) role.model = "qwen-2";
-  Object.assign(page.answers, {
-    about: () => about, checks: checked(), models: () => ({ models: [model("qwen-2"), model("qwen-3")] }),
-    setups: () => KEPT_SETUPS, "keep-setups": () => ({ message: "" }), "test-setup": () => ({ problem: "" }),
-  });
-  page.$("droid-setup").send("click");
+  page.answers["choose-model"] = () => link({ on: true, models: two, model: "m-2", says: "Connected.", brief: "Connected" });
+  connectedAs("m-2");
+  press("link-models", 1);
   await page.settle();
-  page.$("setup-form").send("submit");
-  await page.settle();
+  assert.deepEqual(page.asked.find((one) => one.name === "choose-model").body, { droid: "Qwen", model: "m-2" });
   assert.equal(start.disabled, false);  // nobody had to leave the window and come back
-  page.$("close-setup").click();
+  assert.ok(page.$("link-bulb").classList.contains("good"));
+  assert.equal(page.$("crew-words").textContent, "");
+  assert.match(page.$("crew").textContent, /plannerM-2high effort/);
+
+  press("crew", 0);  // the lit role: pressing it leaves the connection
+  assert.deepEqual(["link-pane", "role-pane"].map((id) => page.$(id).hidden), [true, false]);
+  assert.deepEqual(sees("model-list"), ["M-1", "M-2"]);
+  press("model-list", 0);
+  assert.equal(await sent(), "planner=m-1:high");  // only what isn't usual
+});
+
+test("what was typed outlasts a refusal, and a secret is never shown", async () => {
+  const { page, type, holds, connect } = await unlinked();
+  type("WHERE", "http://mine");
+  type("SECRET", "s3cret");
+  page.answers.connect = () => link({ says: "It refused the key." });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "It refused the key.");
+  assert.deepEqual(holds(), [["text", "http://mine", "Such as this"], ["password", "s3cret", "If it has one"]]);
+
+  page.answers.connect = () => link({
+    on: true, models: [model("m-1")], model: "m-1", says: "Connected.",
+    boxes: [box("where", { value: "http://mine" }), box("secret", { secret: true, kept: true })] });
+  await connect();
+  assert.deepEqual(holds(), [["text", "http://mine", ""], ["password", "", "Kept. Type to replace it"]]);
+});
+
+test("a connection the panel can't change says why, and stays as it was", async () => {
+  const { page, holds, connect } = await unlinked();
+  const before = holds();
+  page.answers.connect = () => ({ status: 409, body: { message: "A run is going" } });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "A run is going");
+  assert.deepEqual(holds(), before);
+  page.answers.connect = noAnswer;
+  await connect();
+  assert.equal(page.$("link-says").textContent, "The panel isn't answering.");
+  assert.equal(page.$("connect").disabled, false);
+});
+
+test("a model with no efforts has no gauge, so it can't be set to what does nothing", async () => {
+  const { page, open, press } = await crewed({ models: () => ({ models: [model("new", "", []), model("old")] }) });
   await open();
-  // The new list, and the one model that was picked by hand. The old list's has gone.
-  assert.deepEqual(page.$("model-list").children.map((row) => row.children[1].textContent), ["QWEN-2", "QWEN-3", "mine"]);
-  assert.match(wordsOf(page, "Qwen"), /planner: QWEN-2, high effort/);
-  assert.equal(await sent(), "coder=mine:low");  // what was picked stays, unless it is usual now
-});
-
-test("the Droid setup stays open over a refusal, so the typed words aren't lost", async () => {
-  const { page } = await opened();
-  Object.assign(page.answers, {
-    setups: () => KEPT_SETUPS,
-    "keep-setups": () => ({ status: 400, body: { message: "Qwen's endpoint isn't one" } }),
-  });
-  page.$("droid-setup").send("click");
-  await page.settle();
-  page.$("setup-form").send("submit");
-  await page.settle();
-  assert.equal(page.$("setup").open, true);
-  assert.match(page.$("setup-says").textContent, /endpoint isn't one/);
-  assert.equal(page.$("setup-save").disabled, false);
-});
-
-test("the Droid setup says so when the panel isn't answering, and hides without a droid", async () => {
-  const { page } = await opened();
-  page.answers.setups = noAnswer;
-  page.$("droid-setup").send("click");
-  await page.settle();
-  assert.equal(page.$("setup").open, false);
-  assert.match(page.$("trouble").textContent, /isn't answering/);
-  const bare = await opened({ about: runbook(null) });
-  assert.equal(bare.page.$("droid-setup").hidden, true);
+  assert.deepEqual(["effort-word", "efforts"].map((id) => page.$(id).hidden), [true, true]);
+  assert.doesNotMatch(page.$("crew").children[0].textContent, /effort/);
+  press("crew", 1);
+  assert.equal(page.$("efforts").hidden, false);
 });

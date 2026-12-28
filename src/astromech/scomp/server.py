@@ -7,10 +7,12 @@ only thing it can ask for: there is no address here that changes anything.
 from __future__ import annotations
 
 import json
+import re
 import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
@@ -48,13 +50,18 @@ class ScompServer(LocalPageServer):
     """Watches one log, or whichever one `log` names each time it is asked.
 
     With a `secret`, the page is only at /<secret>/, so another program on this
-    computer can't read it by finding the port."""
+    computer can't read it by finding the port.
+
+    `read` is for a log that is more than one file. It is given the position the page
+    has, "0" or whatever it gave last, and gives what `/lines` answers."""
 
     def __init__(
         self, log: Path | Callable[[], Path], port: int = 0, secret: str = "",
+        read: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         super().__init__(port, _Handler)
         self._log = log
+        self.read = read
         self.prefix = f"/{secret}" if secret else ""
 
     @property
@@ -87,12 +94,27 @@ class _Handler(LocalPageHandler):
         elif path in _ARTWORK:
             self.send(200, "image/webp", _ARTWORK[path].read_bytes())
         elif path == "/lines":
-            self._send_lines(self.server.log, parse_qs(address.query).get("from", ["0"])[0])
+            position = parse_qs(address.query).get("from", ["0"])[0]
+            if self.server.read is None:
+                self._send_lines(self.server.log, position)
+            else:
+                self._send_read(self.server.read, position)
         elif path.startswith("/cli/") and path[5:] in _CLIS:
             beside = self.server.log.with_suffix(f".{path[5:]}.cli")
             self._send_lines(beside, parse_qs(address.query).get("from", ["0"])[0])
         else:
             self.send(404, "text/plain", b"Not found")
+
+    def _send_read(self, read: Callable[[str], dict[str, Any]], position: str) -> None:
+        if not re.fullmatch("[0-9]{1,15}(,[0-9]{1,15})?", position):
+            self.send(400, "text/plain", b"from must be what the last answer gave")
+            return
+        try:
+            answer = read(position)
+        except Exception as error:  # noqa: BLE001 - the page says it has lost touch, and asks again
+            self.send(500, "text/plain; charset=utf-8", f"cannot read the log: {error}".encode())
+            return
+        self.send(200, "application/json", json.dumps(answer).encode())
 
     def _send_lines(self, log: Path, position: str) -> None:
         if not (position.isascii() and position.isdigit() and len(position) < 16):

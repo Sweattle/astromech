@@ -77,7 +77,8 @@ function append(stream, line) {
   const column = model.getLineMaxColumn(last);
   const parts = line.text.split(/\r\n|\r|\n|\u2028|\u2029/);
   const from = first ? 1 : last + 1;
-  const label = `${line.time.slice(0, 8)}  ${line.who}`.padEnd(25).replaceAll(" ", BLANK);
+  // What a command printed has no time. Its speaker stays under the others.
+  const label = `${line.time.slice(0, 8).padEnd(8)}  ${line.who}`.padEnd(25).replaceAll(" ", BLANK);
   parts.forEach((_, at) => margin.push(at ? "" : label));
   model.applyEdits([{ range: new monaco.Range(last, column, last, column),
     text: (first ? "" : "\n") + parts.join("\n") }]);

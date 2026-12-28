@@ -22,17 +22,19 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
-from ..models import Choice, Model
+from ..models import Choice, Connection, Model
 from ..runner import NOTHING_TO_DO, SENT_BACK
 from ..runs import describe_failed
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
 from .limits import DROIDS
 from .lights import lights
+from .printed import in_order
 from .times import read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
 _COMMAND_SECONDS = 120  # plan and approve; a run has no limit
+_NO_RUN = Path("no-run-yet")
 RUN = "Run"  # who a line is from when the line itself doesn't say
 EVIDENCE = "Approved in the Astromech panel"
 
@@ -221,7 +223,8 @@ class Driver:
         if run is None:  # what the last job had, if it can be picked again
             last = self._last_parameters(field)
             run = last if last.get(field.name) in [choice.value for choice in field.choices] else {}
-        return {"choices": _field_for_page(field)["choices"],
+        return {"choices": [_with_usual(shown, choice.connection) for shown, choice in zip(
+                    _field_for_page(field)["choices"], field.choices, strict=True)],
                 "value": run.get(field.name, field.value), "crew": run.get("crew", "")}
 
     def checks(self) -> dict[str, Callable[[], str]] | None:
@@ -238,6 +241,13 @@ class Driver:
         if field is None:
             return None
         return {choice.value: choice.models for choice in field.choices if choice.models}
+
+    def connections(self) -> dict[str, Connection] | None:
+        """How each droid that has to be told where it is reached is connected."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.connection for choice in field.choices if choice.connection}
 
     def _droid_field(self) -> Field | None:
         field = next((field for field in self._fields if field.name == "models"), None)
@@ -422,7 +432,8 @@ class Driver:
 
         It is two files read as one: what the command printed, and the log the
         runbook wrote itself, if there is one. `after` is how much of each the
-        page already has."""
+        page already has. New lines come as they are found; from the start, the two
+        are put in the order they happened."""
         with self._lock:
             log, run_id = self._log, self._run_id
         if log is None or run_id is None:
@@ -432,17 +443,30 @@ class Driver:
         restarted = printed.restarted or own.restarted
         if restarted:  # one file began again, so show both from the start
             printed, own = self._read_both(log, run_id, (0, 0))
-        shown = [line for line in printed.lines
-                 if self._log_folder is None or not _ON_THE_TILES.match(line.text)]
+
+        def show(line: LogLine) -> bool:
+            return self._log_folder is None or not _ON_THE_TILES.match(line.text)
+
+        said = [_from_the_run(line) for line in printed.lines]
+        if own.lines and (restarted or not same or after == (0, 0)):
+            lines = in_order(said, own.lines, self._read_trail(run_id), show)
+        else:
+            lines = [*filter(show, said), *own.lines]
         return {
             "log": log.name, "after": (printed.position, own.position),
             "restarted": restarted or not same,
-            "lines": [asdict(line) for line in [*map(_from_the_run, shown), *own.lines]],
+            "lines": [asdict(line) for line in lines],
         }
 
+    def trace(self, after: tuple[int, int]) -> dict[str, Any]:
+        """The same lines, for the Scomp Trace window. It is told the log's whole path."""
+        with self._lock:
+            name = self._log.name if self._log else ""
+        return {**self.lines(name, after), "log": str(self.trace_log() or _NO_RUN)}
+
     def trace_log(self) -> Path | None:
-        """The log Scomp Trace should show: the runbook's own, which has each CLI's
-        stream beside it, or else what the command printed."""
+        """The log Scomp Trace names: the runbook's own, which has each CLI's stream
+        beside it, or else what the command printed."""
         with self._lock:
             log, run_id = self._log, self._run_id
         name = f"{run_id}.log"
@@ -539,19 +563,31 @@ class Driver:
 
 
 def _field_for_page(field: Field) -> dict[str, Any]:
-    """The field as the page gets it. A choice's check and models are code, so they stay here."""
+    """The field as the page gets it. A choice's check, models and connection are code, so they
+    stay here."""
     shown = asdict(replace(field, choices=tuple(
-        replace(choice, check=None, models=None) for choice in field.choices)))
+        replace(choice, check=None, models=None, connection=None) for choice in field.choices)))
     for choice in shown["choices"]:
-        del choice["check"], choice["models"]
+        del choice["check"], choice["models"], choice["connection"]
     return shown
+
+
+def _with_usual(shown: dict[str, Any], connection: Connection | None) -> dict[str, Any]:
+    """A droid for the page: whether it has a connection, and the model chosen there for the
+    roles that name none."""
+    if connection is not None:
+        usual = connection.usual()
+        for role in shown["crew"]:
+            role["model"] = role["model"] or usual
+    return {**shown, "connects": connection is not None}
 
 
 def _from_the_run(line: LogLine) -> LogLine:
     """Name what Astromech prints. A runbook can also print lines that say who."""
     if line.date:
         return line
-    level = 3 if line.text.startswith("ERROR: ") else 2 if line.text.startswith("WARNING: ") else 1
+    # Python's own log has a name after the word, and Astromech has a colon.
+    level = 3 if re.match("ERROR[: ]", line.text) else 2 if re.match("WARNING[: ]", line.text) else 1
     return replace(line, who=RUN, level=level)
 
 

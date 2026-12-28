@@ -12,10 +12,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from ..groups import GroupError, Library, UsedGroup, read_library, write_library
-from ..opencode import (
-    DEEPSEEK, QWEN, Server, SetupError, TurnedAway, Unreachable, checked, ensure,
-    read as read_setups, usual, write as write_setups,
-)
+from ..models import Connection, Link
 from ..sets import (
     Book,
     RunbookSet,
@@ -53,13 +50,11 @@ class Board:
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
         groups: Path | None = None, crews: Path | None = None, jobs: Path | None = None,
-        providers: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
         is where the picker looks for sets, `groups` the variable groups' file, and
         `crews` the file for the models picked for each droid, and `jobs` the file
-        that remembers each set's newest job. `providers` is the file for the droids'
-        OpenCode setups."""
+        that remembers each set's newest job."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -78,7 +73,6 @@ class Board:
         self._checks = Checks()
         self._models = Kept()
         self._crews = Crews(crews)
-        self._providers = providers
         self._jobs = Jobs(jobs)
         self._job = ""  # the trip that New job began, if it has been pressed for this set
         self._path: Path | None = None  # the loaded set's file
@@ -443,8 +437,7 @@ class Board:
                 return shown
             shown |= self.driver.about()
             if droids := self._of_droids(Driver.droids):
-                shown["droids"] = {**droids, "choices": self._with_setups(droids["choices"]),
-                                   "kept": self._crews.all()}
+                shown["droids"] = {**droids, "kept": self._crews.all()}
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
@@ -498,88 +491,42 @@ class Board:
         """The models picked for this droid, for the next time the panel opens."""
         self._crews.keep(droid, crew)
 
-    # -- the droids' OpenCode setups ------------------------------------ #
+    # -- where the droids are reached ------------------------------------- #
 
-    def droid_setups(self) -> dict[str, Any]:
-        """What the Droid setup holds, for the page to show. A key or a password is only
-        said to be there, never shown. A file that can't be read is said, over the usual."""
-        with self._lock:
-            if self._providers is None:
-                raise Refused("This panel has nowhere to keep droid setups.")
-            try:
-                kept, trouble = read_setups(self._providers), ""
-            except SetupError as error:
-                kept, trouble = read_setups(None), str(error)
-            server = kept["server"]
-            return {"trouble": trouble,
-                    "server": {"url": server["url"], "password_set": bool(server["password"])},
-                    "providers": {droid: {"endpoint": one["endpoint"],
-                                          "key_set": bool(one["key"]), "model": one["model"]}
-                                  for droid, one in kept["providers"].items()}}
+    # These can take seconds, so none of them holds the lock while it asks.
 
-    def set_droid_setups(self, given: Mapping[str, Any]) -> dict[str, str]:
-        """Keep what the Droid setup's press gave, and tell the OpenCode server about each
-        droid that has an endpoint. The file is kept even when the server can't be told, so
-        the press says what happened rather than losing the values. A run reads the file at
-        each call, so it can't change while one is going."""
+    def connection(self, droid: str) -> dict[str, Any]:
+        """Where this droid's connection has got to."""
+        return asdict(self._connection(droid).show())
+
+    def connect(self, droid: str, given: Mapping[str, str]) -> dict[str, Any]:
+        """Connect it with what was typed."""
+        return self._change_link(droid, lambda link: link.connect(given))
+
+    def choose_model(self, droid: str, model: str) -> dict[str, Any]:
+        """Have this model do the droid's work, unless a role is given another."""
+        return self._change_link(droid, lambda link: link.choose(model))
+
+    def _connection(self, droid: str) -> Connection:
+        found = (self._of_droids(Driver.connections) or {}).get(droid)
+        if found is None:
+            raise Refused(f"{droid} has no connection to set.")
+        return found
+
+    def _change_link(self, droid: str, change: Callable[[Connection], Link]) -> dict[str, Any]:
+        """A run asks where its droid is at each call, so this can't change under one."""
+        link = self._connection(droid)
         with self._lock:
-            if self._providers is None:
-                raise Refused("This panel has nowhere to keep droid setups.")
             if any(driver.now()["state"] == "running" for driver in self._drivers):
-                raise Refused("A run is going, and it uses these setups. "
-                              "Save them when it has stopped.")
-            try:
-                current: Mapping[str, Any] | None = read_setups(self._providers)
-            except SetupError:
-                current = None  # what is kept can't be read; the press replaces it
-            try:
-                kept = checked(given, current)
-            except SetupError as error:
-                raise Refused(str(error)) from error
-            write_setups(self._providers, kept)
-        # The server can take seconds, and the page needs the lock to show anything.
-        server = Server(str(kept["server"]["url"]), str(kept["server"]["password"]))
-        told: list[str] = []
-        for droid in (QWEN, DEEPSEEK):
-            try:
-                ensure(server, droid, kept)
-            except (SetupError, Unreachable, TurnedAway) as error:
-                told.append(f"{droid}: {error}")
-            self._models.forget(droid)  # it may have others now
-        return {"message": ("Kept, but the OpenCode server wasn't told. "
-                            + "; ".join(told)) if told else ""}
-
-    def _with_setups(self, choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The droids for the page, where Qwen's and DeepSeek's usual model is the one that
-        their setup gives. The runbook reads the same file when it picks its crew."""
-        if self._providers is None:
-            return choices
-        try:
-            setups = read_setups(self._providers)
-        except SetupError:
-            return choices  # the droid's own check says so
-        shown = []
-        for choice in choices:
-            model = usual(choice["value"], setups) if choice["value"] in (QWEN, DEEPSEEK) else ""
-            if model and any(role["model"] != model for role in choice.get("crew") or ()):
-                crew = [{**role, "model": model} for role in choice["crew"]]
-                rows = [[role["name"], model, f"{role['effort']} effort"] for role in crew]
-                choice = {**choice, "crew": crew, "details": {**choice["details"], "rows": rows}}
-            shown.append(choice)
-        return shown
-
-    def test_droid_setups(self, droid: str) -> dict[str, str]:
-        """What the kept setups say of this droid, asked now: the runbook's own check, not
-        the answer kept from last time. It never waits long: a check that can't tell says
-        so, rather than guessing it works."""
-        check = (self._of_droids(Driver.checks) or {}).get(droid)
-        if check is None:
-            raise Refused(f"There is no droid called {droid} to test.")
-        try:
-            problem = check()
-        except Exception as error:  # noqa: BLE001 - the button says what it couldn't tell
-            problem = f"the check couldn't be made: {error}"
-        return {"problem": problem if isinstance(problem, str) else ""}
+                raise Refused("A run is going, and it may use this. Connect when it has stopped.")
+        said = change(link)
+        # Droids can share part of a connection, so what was known of any of them may be old.
+        together = self._of_droids(Driver.connections) or {}
+        for one in together:
+            self._models.forget(one)
+        checks = self._of_droids(Driver.checks) or {}
+        self._checks.forget(check for one, check in checks.items() if one in together)
+        return asdict(said)
 
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is
@@ -679,6 +626,16 @@ class Board:
 
     def trace_log(self) -> Path | None:
         return self._drivers[self._at].trace_log() if self._drivers else None
+
+    def trace(self, position: str) -> dict[str, Any]:
+        """New lines for the Scomp Trace window. `position` is how much of each log it has:
+        what this gave it last time, or 0."""
+        first, _, second = position.partition(",")
+        if not self._drivers:
+            return {"log": "no-run-yet", "lines": [], "position": "0", "restarted": position != "0"}
+        said = self._drivers[self._at].trace((int(first), int(second or 0)))
+        printed, own = said.pop("after")
+        return {**said, "position": f"{printed},{own}"}
 
     # -- the picker ----------------------------------------------------- #
 

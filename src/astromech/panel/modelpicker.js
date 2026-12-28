@@ -44,7 +44,8 @@ const ModelPicker = (() => {
   // `play` makes a sound, and `changed` is called when a role gets another model or effort.
   // `light` is given the dialog while it is open, and null once it isn't. `problems` gives what
   // stops each AI from being used here. `keep` saves what was picked for a droid.
-  function on({ ask, play, changed, light, problems, keep }) {
+  // `connected` is called when a droid's connection was changed here.
+  function on({ ask, play, changed, light, problems, keep, connected }) {
     const lists = new Map();  // AI -> the models it has, once it has said
     let choices = [];
     let ai = null;            // the choice whose crew is showing
@@ -53,7 +54,9 @@ const ModelPicker = (() => {
     let filled = false;       // a variable fills the box if it is left empty
     let locked = false;       // a run has the crew
     let at = 0;               // which role
+    let linking = false;      // the droid's connection is showing, not a role
     let roles = null;
+    const pane = ConnectionPane.on({ ask, play, told: showLink, changed: connected });
 
     const crew = () => ai?.crew ?? [];
     const mine = (of = ai) => sets.get(of?.value) ?? new Map();
@@ -82,7 +85,7 @@ const ModelPicker = (() => {
       // Nobody says which efforts those have, so it is the first three and any that a role has.
       const efforts = (model) => LEVELS.filter((level, number) => number < 3 || have.some((one) => one.model === model && one.effort === level));
       return [...list, ...[...new Set(others)].map((model) => (
-        { value: model, name: names.get(model) ?? model, description: "", efforts: efforts(model), newer: "" }))];
+        { value: model, name: (names.get(model) ?? model) || "No model yet", description: "", efforts: model ? efforts(model) : [], newer: "" }))];
     }
     const find = ({ ai: value, model }, of = ai) => models(value, of).find((one) => one.value === model);
 
@@ -99,7 +102,7 @@ const ModelPicker = (() => {
             asking.delete(value);
             if ($("models").open) {  // the AI was picked before it had said
               showCrew();
-              if (uses(crew()[at]).ai === value) {
+              if (!linking && uses(crew()[at]).ai === value) {
                 const group = ["model-list", "efforts"].map($).find((one) => one.contains(document.activeElement));
                 showItsModels();
                 group?.querySelector('[tabindex="0"]')?.focus();  // the keyboard's button is a new one
@@ -175,13 +178,36 @@ const ModelPicker = (() => {
       return image;
     }
 
+    // Some models don't say that they have any effort to set, so nothing is said of one.
+    const effortOf = (now, model) => model.efforts.length ? `${now.effort} effort` : "";
+
+    // The connection's tile. Until its own answer has come, what stops the droid says how it is.
+    function showLink() {
+      const { on, busy, brief } = pane.state ?? { on: !problems()[ai?.value], busy: false, brief: "" };
+      $("link-bulb").className = `bulb ${busy ? "busy" : on ? "good" : "bad"}`;
+      $("link-brief").textContent = brief || (on ? "Connected" : "Not connected");
+      $("link-tile").setAttribute("aria-checked", String(linking));
+    }
+
+    // Shows one of the two: the droid's connection, or the role that is lit.
+    function turnTo(connection) {
+      linking = connection;
+      $("link-pane").hidden = $("connect").hidden = !linking;
+      $("role-pane").hidden = $("usual").hidden = linking;
+      [...$("crew").children].forEach((tile, number) => tile.setAttribute("aria-checked", String(!linking && number === at)));
+      if (linking) pane.show(ai.details.title);
+      else showRole();
+      showLink();
+      showWords();
+    }
+
     function showCrew() {
       [...$("crew").children].forEach((tile, number) => {
         const role = crew()[number], now = uses(role), model = find(now);
         if (mixes(ai)) tile.querySelector("img").src = picture(now.ai);
         const [name, effort, tag] = tile.querySelector(".uses").children;
         name.textContent = model.name;
-        effort.textContent = `${now.effort} effort`;
+        effort.textContent = effortOf(now, model);
         tag.textContent = model.newer ? "older" : usual(role, now) ? "" : "changed";
         tag.classList.toggle("older", model.newer !== "");
       });
@@ -189,6 +215,12 @@ const ModelPicker = (() => {
     }
 
     function showWords() {
+      if (linking) {
+        const ready = pane.state?.on || !problems()[ai.value];
+        $("crew-words").textContent = ready ? "" : `${ai.details.title} can't run until it is connected`;
+        $("use-newer").hidden = true;
+        return;
+      }
       const role = crew()[at], now = uses(role), model = find(now), worker = judged();
       const fusion = ai.value === "Copilot" && worker && uses(worker).model.startsWith("fusion-");
       const alike = fusion ? [] : crew().filter((one) => one.reviews === worker?.value && uses(one).model === uses(worker).model);
@@ -237,6 +269,7 @@ const ModelPicker = (() => {
     function showEfforts() {
       const role = crew()[at], now = uses(role);
       const levels = find(now).efforts.map((value) => ({ value }));
+      $("effort-word").hidden = $("efforts").hidden = !levels.length;
       const buttons = levels.map(({ value }) => radio("", element("i", ""), element("span", value)));
       const lightUpTo = (effort) => buttons.forEach((button, number) => {
         const lit = number <= levels.findIndex(({ value }) => value === effort);
@@ -281,14 +314,21 @@ const ModelPicker = (() => {
       roles = radios(tiles, crew().map((role) => ({ value: role.value })), crew()[at].value, (value) => {
         play("click");
         at = crew().findIndex((role) => role.value === value);
-        showRole();
+        turnTo(false);
       });
+      // The lit role is the picked one already, so pressing it to leave the connection does this.
+      tiles.forEach((tile, number) => tile.addEventListener("click", () => {
+        if (linking && number === at) { play("click"); turnTo(false); }
+      }));
+      $("link").hidden = !ai.connects;
       showCrew();
-      showRole();
+      // One that can't be used yet opens where that is put right.
+      turnTo(Boolean(ai.connects) && (Boolean(problems()[ai.value]) || !usualOf(crew()[at], ai).model));
     }
 
     // -- presses ---------------------------------------------------------- //
 
+    $("link-tile").addEventListener("click", () => { if (!linking) { play("click"); turnTo(true); } });
     $("older-on").addEventListener("change", () => { play("click"); showModels(); });
     $("use-newer").addEventListener("click", () => {
       const role = crew()[at], now = uses(role);
@@ -347,6 +387,7 @@ const ModelPicker = (() => {
       show(value) {
         ai = choiceOf(value) ?? null;
         at = 0;
+        pane.of(ai?.connects ? value : null);
         this.learnAll();
         changed();
       },
@@ -354,7 +395,7 @@ const ModelPicker = (() => {
       learnAll() {
         if (this.usable) for (const one of new Set([...inUse(), ...offered().map((choice) => choice.value)])) learn(one);
       },
-      // The setups of these AIs changed, so they can have other models and another usual crew.
+      // The connections of these AIs changed, so they can have other models and another usual crew.
       // What was picked stays. The choices are changed in place, as the hold has them too.
       renew(fresh) {
         for (const { value, crew: team, details } of fresh) {
@@ -366,6 +407,7 @@ const ModelPicker = (() => {
           asking.delete(value);
         }
         this.learnAll();
+        if ($("models").open) showCrew();
         changed();
       },
       get usable() { return crew().length > 0; },
@@ -381,14 +423,14 @@ const ModelPicker = (() => {
       // What the picked one's crew has that isn't usual, in words, or nothing.
       get news() { return unread.has(ai?.value) ? CANT_READ : mine().size ? `${mine().size} changed.` : ""; },
       // What stops the AIs has changed.
-      problemsChanged() { if ($("models").open) showWords(); },
+      problemsChanged() { if ($("models").open) { showLink(); showWords(); } },
       // What the hologram says of this droid: the models its roles have now, not only the
       // usual ones. While they are `fixed`, what was picked for another droid isn't used.
       details(choice, fixed) {
         if (!choice.crew?.length || (fixed && choice !== ai)) return choice.details;
         const rows = choice.crew.map((role) => {
-          const now = uses(role, choice);
-          return [role.name, find(now, choice).name, `${now.effort} effort`];
+          const now = uses(role, choice), model = find(now, choice);
+          return [role.name, model.name, effortOf(now, model)].filter(Boolean);
         });
         return { ...choice.details, rows, note: noteOf(choice, fixed) };
       },
@@ -400,7 +442,8 @@ const ModelPicker = (() => {
         draw();
         $("models").showModal();
         light($("models"));
-        roles.focus();
+        if (linking) $("link-tile").focus();
+        else roles.focus();
       },
       get value() {
         if (unread.has(ai?.value)) return unread.get(ai.value);

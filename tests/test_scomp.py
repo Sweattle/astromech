@@ -186,6 +186,28 @@ def test_with_a_secret_only_its_address_shows_the_page(log: RunLog) -> None:
             server.shutdown()
 
 
+def test_a_log_of_more_than_one_file_is_read_by_whoever_knows_them(log: RunLog) -> None:
+    asked: list[str] = []
+
+    def read(position: str) -> dict[str, object]:
+        asked.append(position)
+        if position == "9,9":
+            raise OSError("it is gone")
+        return {"log": "both", "lines": [], "position": "3,4", "restarted": False}
+
+    with ScompServer(log.path, read=read) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert json.loads(_ask(server, "/lines")[2])["position"] == "3,4"
+            assert _ask(server, "/lines?from=3,4")[0] == 200
+            assert _ask(server, "/lines?from=9,9")[0] == 500
+            for bad in ("x", "1,", "1,2,3", "-1"):
+                assert _ask(server, f"/lines?from={bad}")[0] == 400
+        finally:
+            server.shutdown()
+    assert asked == ["0", "3,4", "9,9"]
+
+
 def test_other_computers_cannot_connect(server: ScompServer) -> None:
     assert server.server_address[0] == "127.0.0.1"
 

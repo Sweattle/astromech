@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +25,7 @@ class _Known:
     going: bool = True
     problem: str = ""
     again: bool = False  # someone asked while it was going
+    stale: bool = False  # what it asks about changed while it was going
 
 
 class Checks:
@@ -56,6 +57,17 @@ class Checks:
                 "asking": any(one.going for value, one in known.items() if value not in late),
             }
 
+    def forget(self, checks: Iterable[Check]) -> None:
+        """Ask these again the next time, however good the last answer was. One that is on
+        its way is asked again once it has come."""
+        with self._lock:
+            for check in checks:
+                known = self._known.get(check)
+                if known is not None and known.going:
+                    known.stale = True
+                else:
+                    self._known.pop(check, None)
+
     @staticmethod
     def _due(known: _Known | None) -> bool:
         if known is None:
@@ -78,7 +90,7 @@ class Checks:
             pass
         finally:
             with self._lock:
-                again = self._known[check].again
+                was = self._known[check]
                 self._known[check] = _Known(time.monotonic(), going=False, problem=problem)
-                if problem and again:  # it may have been put right since this one began
+                if was.stale or (problem and was.again):  # it may be right since this one began
                     self._start(check)

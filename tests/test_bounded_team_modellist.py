@@ -68,7 +68,8 @@ def test_geminis_models_are_listed_once_with_every_effort(monkeypatch: pytest.Mo
     assert crew(GEMINI, "coder=gemini-4-neon:xhigh").coder.model == "gemini-4-neon-xhigh"
 
 
-@pytest.mark.parametrize("choice", [one for one in MODELS.choices if one.crew], ids=lambda choice: choice.value)
+@pytest.mark.parametrize("choice", [
+    one for one in MODELS.choices if one.connection is None], ids=lambda choice: choice.value)
 def test_what_the_picker_writes_for_the_usual_crew_changes_nothing(choice: Any) -> None:
     every = ", ".join(f"{role.value}={role.ai and role.ai + '/'}{role.model}:{role.effort}"
                       for role in choice.crew)
