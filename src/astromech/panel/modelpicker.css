@@ -74,14 +74,15 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #efforts button:is(:hover, :focus-visible) i { filter: brightness(1.7); }
 
 /* Where the droid is reached, for one that has to be told. Its tile is over the crew's, with a
-   lamp that says if it can be used. */
+   lamp that says if it can be used: yellow and red also say how unsafe it is as it is. */
 #link { margin-bottom: 10px; padding: 8px; }
 #link, #link-screen { border: 3px solid #0000; }
 #link { border-image: url(parts/board.webp) 32 fill / 13px / 0 stretch; }
 #link .crew-tile { grid-template-columns: 34px minmax(0, 1fr) auto; width: 100%; height: 54px; padding: 0 14px 0 10px; }
 .bulb { display: block; width: 30px; height: 30px; border-radius: 50%; background: url(parts/lamp-red-off.webp) center / 100% 100%; }
-.bulb.bad { background-image: url(parts/lamp-red-on.webp); box-shadow: 0 0 12px 2px #ff3423; }
+.bulb:is(.bad, .high) { background-image: url(parts/lamp-red-on.webp); box-shadow: 0 0 12px 2px #ff3423; }
 .bulb.good { background-image: url(parts/lamp-green-on.webp); box-shadow: 0 0 12px 2px #2cf06c; }
+.bulb.some { background-image: url(parts/lamp-yellow-on.webp); box-shadow: 0 0 12px 2px #ffc928; }
 .bulb.busy { background-image: url(parts/lamp-blue-on.webp); box-shadow: 0 0 12px 2px #3a62ff; animation: bulb-busy 1s steps(2, jump-none) infinite; }
 @keyframes bulb-busy { from { filter: brightness(.35); } }
 @media (prefers-reduced-motion: reduce) { .bulb.busy { animation: none; } }
@@ -91,6 +92,9 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 #link-screen { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 84px; padding: 14px 20px; border-image: url(parts/screen.webp) 24 fill / 12px / 0 stretch; }
 #models #link-says { font: 15px/1.35 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
 #models #link-screen.good #link-says { color: #8df0ae; text-shadow: 0 0 9px #2cf06c55; }
+#models #link-screen.some #link-says { color: #ffe066; text-shadow: 0 0 9px #ffc92866; }
+#models #link-screen.high #link-says { color: #ff8b7d; text-shadow: 0 0 9px #ff342388; }
+#models #link-note { margin: -6px 6px 0; font-size: 15px; overflow-wrap: anywhere; }  /* close under the screen it adds to */
 #link-models { display: grid; }
 #link-boxes { display: grid; gap: 10px; }
 #link-boxes label { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 12px; align-items: center; margin: 0; }

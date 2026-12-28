@@ -12,17 +12,20 @@ How to sign in is all in `Endpoint.login`. A key is the only way there is so far
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import re
+import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from astromech import __version__
 from astromech.connections import NotKept, keep, kept
-from astromech.models import Box, Link, Model
+from astromech.models import Box, Link, Model, Risk
 
 from .modellist import EFFORTS
 
@@ -47,11 +50,22 @@ DROIDS = {droid.value: droid for droid in (
 
 _QUICK = 10  # seconds for a question that is only looked at
 _LONG = 20  # models. A longer list is some shop's, so only the droid's own are shown
+_MOST_SAID = 120  # letters of what an endpoint gives as its reason
+_SECRET = 8  # letters. A server that wants no key is often given a word, such as "none"
 _URL = re.compile(r"https?://[^\s/?#]+[^\s?#]*")
+# Of computers on a network of one's own. Tailscale's is one too, and has its own numbers.
+_HOME_NAMES = (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+# What a name is made of. Anything else may be turned into another name on the way: a "。" or a
+# "%2e" becomes a dot. A number on its own is an address, however it is written.
+_NAME = re.compile(r"(?!(?:[0-9]+|0x[0-9a-f]*)$)[a-z0-9._-]+")
 # What servers call the most a model can read at once. There is no standard for it.
 _SIZES = ("context_length", "max_model_len", "max_context_length", "context_window")
 _META_SIZES = ("n_ctx", "n_ctx_train")
 _CHAT = "chat-completions"  # the API used here, for a service that says which each model has
+
+# This computer, one on a network of one's own, or anywhere else.
+_Where = Literal["here", "near", "away"]
 
 
 class LinkError(Exception):
@@ -94,6 +108,39 @@ class Endpoint:
         name = {"User-Agent": f"Astromech/{__version__}"}
         return {**name, "Authorization": f"Bearer {self.key}"} if self.key else name
 
+    @property
+    def in_the_open(self) -> bool:
+        """Whether what is sent there can be read on the way: it is http, and leaves this
+        computer."""
+        return not self.url.lower().startswith("https:") and not on_this_computer(self.url)
+
+    @property
+    def risk(self) -> Risk:
+        """How unsafe it is on a network of one's own. Without a key anybody there can use the
+        model, and with one over http they would have to listen in."""
+        if _where(self.url) != "near":
+            return ""
+        if not self.key:
+            return "high"
+        return "some" if self.in_the_open else ""
+
+    def check_line(self) -> None:
+        """Raise a `LinkError` if nothing should be sent there. A model on another computer of
+        one's own seldom has https, so that is let by. So is its key: without one, everybody on
+        that network could use the model, and not only somebody who listens in."""
+        if self.in_the_open and _where(self.url) == "away":
+            raise LinkError("Use https for this address. With http, others could read what is sent.")
+
+    def without_key(self, text: str, most: int) -> str:
+        """What it said, on one line and no longer than this, to show or to log. Some repeat
+        the key when they refuse it, so that is taken out, and first: a cut could leave half
+        of it. A very short one is no secret, and could be part of any word."""
+        if len(self.key) >= _SECRET:
+            in_json = json.dumps(self.key)[1:-1]
+            for written in (self.key, in_json, in_json.replace("/", r"\/")):
+                text = text.replace(written, "[key]")
+        return " ".join(text.split())[:most]
+
     def listed(self) -> Found:
         """The models it says it has. Asking uses no tokens. The names are standard, and the
         rest is there if it says."""
@@ -101,19 +148,23 @@ class Endpoint:
         for name, value in self.login.items():  # it isn't sent on, if we are sent elsewhere
             request.add_unredirected_header(name, value)
         try:
-            with urllib.request.urlopen(request, timeout=_QUICK) as answer:
+            with _opener(self.url).open(request, timeout=_QUICK) as answer:
                 said = json.loads(answer.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise LinkError(f"The endpoint {'refused the key' if self.key else 'wants a key'}."
                                 ) from error
             if error.code == 403:  # it may be the key, or this address, or this program
-                said = " ".join(error.read().decode("utf-8", "replace").split())[:120]
+                said = self.without_key(error.read().decode("utf-8", "replace"), _MOST_SAID)
                 raise LinkError(f"The endpoint turned this away (403{said and f': {said}'})."
                                 ) from error
             raise NoList(f"The endpoint answered {error.code} when asked for its models. Check the "
                          "address, or type the models' names.") from error
         except (OSError, http.client.HTTPException) as error:
+            reason = getattr(error, "reason", None)
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                raise LinkError(f"This computer doesn't trust the certificate of {self.url}: "
+                                f"{reason.verify_message}.") from error
             raise LinkError(f"Nothing answers at {self.url}. Is it running?") from error
         except ValueError as error:  # not JSON, or an address with a bad port
             raise NoList("The endpoint didn't answer with a list of models. Check the address, or "
@@ -126,6 +177,37 @@ class Endpoint:
         if not models:
             raise NoList("The endpoint doesn't say which models it has. Type their names.")
         return Found(models, len(named) - len(models))
+
+
+def _where(url: str) -> _Where:
+    """It goes by how the address is written, and doesn't look the name up."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return "away"
+    try:
+        number = ipaddress.ip_address(host)
+    except ValueError:
+        if host == "localhost" or host.endswith(".localhost"):
+            return "here"
+        near = host.endswith(_HOME_NAMES) or "." not in host
+        return "near" if near and _NAME.fullmatch(host) else "away"
+    if isinstance(number, ipaddress.IPv6Address):
+        number = number.ipv4_mapped or number
+    if number.is_loopback or number.is_unspecified:  # 0.0.0.0 is this computer too
+        return "here"
+    return "near" if number.is_private or number in _TAILSCALE else "away"
+
+
+def on_this_computer(url: str) -> bool:
+    """Whether it never leaves this computer. A proxy has no part in that, and mustn't get the key."""
+    return _where(url) == "here"
+
+
+def _opener(url: str) -> urllib.request.OpenerDirector:
+    """What to ask it with: through this computer's proxy, if it has one, unless it is here."""
+    return urllib.request.build_opener(
+        *([urllib.request.ProxyHandler({})] if on_this_computer(url) else []))
 
 
 def _part(of: object, name: str) -> dict[str, Any]:
@@ -177,9 +259,7 @@ class EndpointLink:
             mine = kept(self.droid.value)
         except NotKept as error:
             raise LinkError(str(error)) from error
-        if not mine.get("endpoint"):
-            raise LinkError("Give it an endpoint, and press Connect.")
-        endpoint = Endpoint(str(mine["endpoint"]), str(mine.get("key") or ""))
+        endpoint = _endpoint(mine)
         return endpoint, self._look(endpoint, mine).models
 
     def show(self) -> Link:
@@ -192,9 +272,12 @@ class EndpointLink:
             url = given.get("endpoint", "").strip().rstrip("/")
             if not _URL.fullmatch(url):
                 raise LinkError("The endpoint should look like http://localhost:1234/v1.")
+            key = given.get("key", "").strip()
+            if not (key.isascii() and key.isprintable()):  # it couldn't be sent
+                raise LinkError("The key has a letter in it that no key has. Copy it again.")
             # One key is never sent to another endpoint.
             same = str(before.get("key") or "") if before.get("endpoint") == url else ""
-            mine: dict[str, Any] = {"endpoint": url, "key": given.get("key") or same,
+            mine: dict[str, Any] = {"endpoint": url, "key": key or same,
                                     "names": _listed(given.get("names", "")),
                                     "size": _whole(given.get("size", "")),
                                     "efforts": _known_efforts(given.get("efforts", ""))}
@@ -218,6 +301,9 @@ class EndpointLink:
 
     def _look(self, endpoint: Endpoint, mine: Mapping[str, Any]) -> Found:
         """The endpoint's own models and those that were typed."""
+        if not endpoint.url:
+            raise LinkError("Give it an endpoint, and press Connect.")
+        endpoint.check_line()
         names, size = list(mine.get("names") or []), int(mine.get("size") or 0)
         efforts = tuple(mine.get("efforts") or ())
         try:
@@ -240,16 +326,24 @@ class EndpointLink:
             mine = kept(self.droid.value)
         except NotKept as error:
             mine, problem = {}, problem or str(error)
-        found = Found({})
+        endpoint, found = _endpoint(mine), Found({})
         try:
-            if not mine.get("endpoint"):
-                raise LinkError("Give it an endpoint, and press Connect.")
-            found = self._look(Endpoint(str(mine["endpoint"]), str(mine.get("key") or "")), mine)
+            found = self._look(endpoint, mine)
         except LinkError as error:
             problem = problem or str(error)
             ask_names = ask_names or isinstance(error, NoList)
-        models, usual = found.models, str(mine.get("model") or "")
-        unsized = usual in models and not models[usual].size
+        usual = str(mine.get("model") or "")
+        model = found.models.get(usual)
+        boxes = self._boxes(mine, model, ask_names)
+        if problem:  # what is there is only sure when nothing is wrong
+            return Link(False, "Not connected", problem, boxes)
+        on = model is not None
+        brief, says = _connected(endpoint, found.models) if on else _to_pick(found.models, usual)
+        return Link(on, brief, says, boxes, tuple(_for_picker(found.models)), usual if on else "",
+                    endpoint.risk if on else "", self._note(found, model))
+
+    def _boxes(self, mine: Mapping[str, Any], model: Known | None, ask_names: bool) -> tuple[Box, ...]:
+        """What there is to type. What the endpoint says of its models isn't asked for."""
         boxes = [Box("endpoint", "Endpoint", str(mine.get("endpoint") or self.droid.endpoint),
                      hint="Such as http://localhost:11434/v1"),
                  Box("key", "Key", secret=True, kept=bool(mine.get("key")),
@@ -257,38 +351,51 @@ class EndpointLink:
         if ask_names or mine.get("names"):
             boxes.append(Box("names", "Model names", ", ".join(mine.get("names") or []),
                              hint="With a comma between them"))
-        if ask_names or unsized or mine.get("size"):
+        if ask_names or mine.get("size") or (model and not model.size):
             boxes.append(Box("size", "Context size", str(mine.get("size") or ""),
                              hint="How many tokens it can read at once"))
-
-        if ask_names or mine.get("efforts") or (usual in models and not models[usual].efforts):
+        if ask_names or mine.get("efforts") or (model and not model.efforts):
             boxes.append(Box("efforts", "Efforts", ", ".join(mine.get("efforts") or []),
                              hint="If it has any, such as low, high"))
+        return tuple(boxes)
 
-        on = usual in models and not problem
-        if problem:
-            brief, says = "Not connected", problem
-        elif on:
-            brief, says = "Connected", f"Connected. {_count(models)} to pick from.{self._left_out(found)}"
-            if unsized:
-                says += (" Nothing says how much this one can read at once, so a long job "
-                         "could run out of room.")
-        else:
-            gone = f"{usual} isn't there any more. " if usual else ""
-            pick = f"Pick one of its {_count(models)}." if len(models) > 1 else (
-                f"It has {next(iter(models))} now. Pick that to use it.")
-            brief, says = "Pick a model", f"{gone}{pick}{self._left_out(found)}"
-        shown = {} if problem else models  # what is there is only sure when nothing is wrong
-        return Link(on, brief, says, tuple(boxes), tuple(_for_picker(shown)),
-                    usual if usual in shown else "")
-
-    def _left_out(self, found: Found) -> str:
-        """Where the rest of a list went, or nothing if all of it is there."""
+    def _note(self, found: Found, model: Known | None) -> str:
+        """Where the rest of a list went, and whether the size of the model in use is unknown."""
+        notes = []
         why = [f"{many} {what}" for many, what in (
             (found.unusable, "can't be used through this address"),
             (found.others, f"aren't {self.droid.title} models")) if many]
-        every = len(found.models) + found.unusable + found.others
-        return f" The endpoint lists {every}: {' and '.join(why)}." if why else ""
+        if why:
+            every = len(found.models) + found.unusable + found.others
+            notes.append(f"The endpoint lists {every}: {' and '.join(why)}.")
+        if model and not model.size:
+            notes.append("Nothing says how much this one can read at once, so a long job could "
+                         "run out of room.")
+        return " ".join(notes)
+
+
+def _endpoint(mine: Mapping[str, Any]) -> Endpoint:
+    """The one that was kept. Its address is empty if there is none."""
+    return Endpoint(str(mine.get("endpoint") or ""), str(mine.get("key") or ""))
+
+
+def _connected(endpoint: Endpoint, models: Mapping[str, Known]) -> tuple[str, str]:
+    """That it can be used, in brief and in full, and what would make it safer."""
+    if endpoint.risk == "some":
+        return "Not private", "Connected, but not private. Use https to hide your key and code."
+    if endpoint.risk == "high":
+        https = " Consider using https." if endpoint.in_the_open else ""
+        return "No key", ("Connected, but unprotected. Set a key on the server, then enter it "
+                          f"here.{https}")
+    return "Connected", f"Connected. {_count(models)} to pick from."
+
+
+def _to_pick(models: Mapping[str, Known], usual: str) -> tuple[str, str]:
+    """That a model has to be picked, in brief and in full. `usual` is one that has gone."""
+    gone = f"{usual} isn't there any more. " if usual else ""
+    pick = f"Pick one of its {_count(models)}." if len(models) > 1 else (
+        f"It has {next(iter(models))} now. Pick that to use it.")
+    return "Pick a model", f"{gone}{pick}"
 
 
 def _for_picker(models: Mapping[str, Known]) -> list[Model]:

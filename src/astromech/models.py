@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from types import MappingProxyType
-from typing import Callable, Iterator, Mapping, Protocol, Sequence
+from typing import Callable, Iterator, Literal, Mapping, Protocol, Sequence
 
 _STAGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -124,10 +124,15 @@ class Box:
     hint: str = ""
 
 
+# How unsafe a connection is to use as it is: not at all, somewhat, or very.
+Risk = Literal["", "some", "high"]
+
+
 @dataclass(frozen=True)
 class Link:
     """Where an AI's connection has got to, for the panel to draw. It is `on` when the AI can
-    be used. `brief` is that in a word or two, and `says` is what to know or do next.
+    be used. `brief` is that in a word or two, and `says` is what to know or do next. Its
+    lamp shows the `risk`. `note` is what else is worth knowing, under that.
 
     `boxes` are what to type about where it is. `models` are those it has there, and `model`
     the one that does the work unless a role is given another."""
@@ -138,6 +143,8 @@ class Link:
     boxes: tuple[Box, ...] = ()
     models: tuple[Model, ...] = ()
     model: str = ""
+    risk: Risk = ""
+    note: str = ""
 
 
 class Connection(Protocol):

@@ -40,7 +40,7 @@ from astromech.processtree import StopSignals
 
 from .agent import _LOOK_SECONDS, AgentStopped, BadAnswer, Role, _working
 from .answers import last_object
-from .endpoint import LINKS, Endpoint, Known, LinkError, nearest_effort
+from .endpoint import LINKS, Endpoint, Known, LinkError, nearest_effort, on_this_computer
 from .filetools import Files, ToolError, function
 from .runlog import Level, RunLog, Speaker
 from .worklog import WorkLog
@@ -58,6 +58,7 @@ _SAME = 4  # times to do the very same thing in a row before it is a circle
 _STEPS = 250  # turns in one call, whatever the time
 _TRIES = 4  # at one turn, while the endpoint is busy or unwell
 _LONGEST_WAIT = 120  # seconds. An endpoint that asks for more isn't busy: a limit is used up
+_MOST_SAID = 300  # letters of what an endpoint says is wrong
 _ROOM = .85  # how much of what it can read a talk may fill. The rest is for what it writes
 _LEFT_OUT = "[left out to save room. Call the tool again if you need it]"
 _CONNECT_SECONDS = 15
@@ -330,7 +331,7 @@ class _Talk:
     def _take(self, event: Mapping[str, Any], turn: _Turn, parts: dict[int, dict[str, str]]) -> None:
         """One piece of the reply. Text and calls come a few letters at a time."""
         if problem := event.get("error"):
-            raise _Busy(f"the endpoint says {_why(problem)}")
+            raise _Busy(f"the endpoint says {self._endpoint.without_key(_why(problem), _MOST_SAID)}")
         self._note_model(event.get("model"))
         if isinstance(usage := event.get("usage"), dict):
             self._count(usage)
@@ -416,7 +417,7 @@ class _Talk:
                 **self._endpoint.login})
             answer = self._line.getresponse()
             if answer.status != 200:
-                _refused(answer)
+                _refused(answer, self._endpoint)
             if "json" in (answer.getheader("Content-Type") or ""):
                 yield json.loads(answer.read())
                 return
@@ -475,12 +476,13 @@ def _effort(role: Role, model: Known, log: RunLog) -> str:
 
 def _line_to(url: str) -> tuple[http.client.HTTPConnection, str]:
     """A line that `hang_up` can close, and what to ask for on it. It goes through this
-    computer's proxy, if it has one for that address."""
+    computer's proxy, if it has one for that address and the address isn't on this computer."""
     at = urllib.parse.urlsplit(url)
     host, secure = at.hostname or "", at.scheme == "https"
     kind = http.client.HTTPSConnection if secure else http.client.HTTPConnection
     proxy = urllib.request.getproxies().get(at.scheme)
-    if not proxy or urllib.request.proxy_bypass(host):
+    # A proxy has no part in what stays here, and would be given the key and the code.
+    if not proxy or on_this_computer(url) or urllib.request.proxy_bypass(host):
         return kind(host, at.port, timeout=_CONNECT_SECONDS), at.path
     through = urllib.parse.urlsplit(proxy if "//" in proxy else f"//{proxy}")
     line = kind(through.hostname or "", through.port, timeout=_CONNECT_SECONDS)
@@ -490,13 +492,13 @@ def _line_to(url: str) -> tuple[http.client.HTTPConnection, str]:
     return line, at.path
 
 
-def _refused(answer: http.client.HTTPResponse) -> None:
+def _refused(answer: http.client.HTTPResponse, endpoint: Endpoint) -> None:
     """Raise what a reply that isn't a yes means."""
     said = answer.read().decode("utf-8", "replace")
     with suppress(ValueError):
         found = json.loads(said)
         said = _why(found.get("error") or found) if isinstance(found, dict) else said
-    said = " ".join(said.split())[:300]
+    said = endpoint.without_key(said, _MOST_SAID)
     low = said.lower()
     if answer.status in (400, 413, 422) and (
             "context" in low or ("maximum" in low and "token" in low)):

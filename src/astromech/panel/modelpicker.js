@@ -183,9 +183,10 @@ const ModelPicker = (() => {
 
     // The connection's tile. Until its own answer has come, what stops the droid says how it is.
     function showLink() {
-      const { on, busy, brief } = pane.state ?? { on: !problems()[ai?.value], busy: false, brief: "" };
-      $("link-bulb").className = `bulb ${busy ? "busy" : on ? "good" : "bad"}`;
-      $("link-brief").textContent = brief || (on ? "Connected" : "Not connected");
+      const { lamp, brief } = pane.state ?? (problems()[ai?.value]
+        ? { lamp: "bad", brief: "Not connected" } : { lamp: "good", brief: "Connected" });
+      $("link-bulb").className = `bulb ${lamp}`;
+      $("link-brief").textContent = brief;
       $("link-tile").setAttribute("aria-checked", String(linking));
       $("models-done").classList.toggle("main", Boolean(linking && pane.state?.settled));
     }
@@ -440,9 +441,11 @@ const ModelPicker = (() => {
         await Promise.all(inUse().map(learn));
         // The lists can take seconds, and another dialog may be open by now.
         if (locked || ai !== wanted || document.querySelector("dialog[open]")) return;
+        pane.forget();
         draw();
         $("models").showModal();
         light($("models"));
+        pane.look();  // its tile says how safe it is, even while a role is showing
         if (linking) $("link-tile").focus();
         else roles.focus();
       },

@@ -1,8 +1,8 @@
 """What this person has set for the AIs that have to be told where they are reached.
 
 A `Choice` with a `connection` keeps what it was told here: a section of its own in one
-file, which may hold passwords, so only its owner can read it. What is in a section is the
-connection's own business. The panel says where the file is, in the environment, so the runs
+file, which may hold passwords, so only its owner can read it (on Windows, whoever the folder
+lets in). What is in a section is the connection's own business. The panel says where the file is, in the environment, so the runs
 it starts and the checks it makes all read the same one.
 """
 

@@ -730,13 +730,14 @@ Press a role, then its model. You see the newest of each model, and **Older vers
 the rest. The words under the hold count what you changed, **Back to usual** undoes it, and
 each droid keeps its own choices. They are saved as you make them, in `droid-crews.json`
 beside the SQLite file, so they are there the next time you open the panel. A crew that a
-runbook set gives comes first. During a run it can't be pressed. The lists come from the AIs'
-own tools, which uses no tokens. Claude Code can't list its models, so those come with
-Astromech.
+runbook set gives comes first. It can't be pressed during a run, or in a later runbook such as
+Build, but pointing at it still shows who has each role. The lists come from the AIs' own tools,
+or from the endpoint for Qwen and DeepSeek, which uses no tokens. Claude Code can't list its
+models, so those come with Astromech.
 
-If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
-say so and what to do, and **Run** stays off while that droid is picked. Sign in, come back to
-the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
+If a droid's tool isn't installed or is signed out, or it isn't connected, the hologram and the
+words under the hold say so and what to do, and **Run** stays off while that droid is picked.
+Sign in, come back to the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
 gives no answer, because you are offline, say, the panel says nothing and Plan finds out.
 
 **Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI, then
@@ -751,7 +752,8 @@ The bars are your own limits with the AI you picked, for the last 5 hours and fo
 the week, and each light is 5%. If the AI's tool gives only one of them, there is one
 bar: not every account has both. Grok has one limit, for the week or the month, depending
 on your plan. The panel asks the tool every few minutes, which uses no tokens. A limit the
-panel can't read says "Not available", and so do both if the tool gives neither.
+panel can't read says "Not available", and so do both if the tool gives neither. They always do
+for Qwen and DeepSeek, as an endpoint doesn't say what is left.
 
 A runbook of your own gets these too:
 
@@ -808,11 +810,22 @@ A runbook of your own gets these too:
 #### Connecting Qwen and DeepSeek
 
 These two work with any endpoint that speaks the OpenAI chat completions API: a server on your
-own computer, such as Ollama, LM Studio, llama.cpp or vLLM, or a service on the internet.
+own computer or another on your network, such as Ollama, LM Studio, llama.cpp or vLLM, or a
+service on the internet.
 Astromech runs the agent itself, so there is nothing else to install.
 
-Press the medallion. **Connection**, over the crew, has a lamp that is green once the droid can
-be used. Until then the picker opens there.
+Press the medallion. **Connection**, over the crew, has a lamp that shows how it is. Until the
+droid can be used, the picker opens there.
+
+| Lamp | Says | Meaning |
+| --- | --- | --- |
+| Green | Connected | It can be used |
+| Yellow | Not private | It can be used, but over `http` on your network |
+| Red | No key | It can be used, but so can anyone else on your network |
+| Red | Not connected, or Pick a model | It can't be used yet. The screen says what to do |
+| Blue | Connecting | The endpoint is being asked, as it is each time the picker opens |
+
+**Splice** has no lamp for these. Pick Qwen or DeepSeek itself to see how safe its connection is.
 
 1. Give the **Endpoint**, up to and with its `/v1` if it has one, such as
    `http://localhost:11434/v1`. Give its **Key** if it needs one. Then press **Connect**.
@@ -825,9 +838,26 @@ the endpoint doesn't say, there is a box for the **Context size**. If it doesn't
 efforts a model has, the picker shows none and none is asked for. If you know that it has some,
 type them in **Efforts**, such as `low, high`.
 
-The screen says how many models the endpoint lists and why any were left out. Being on the list
-doesn't mean that your key may use it: some services list everything to everyone, and only say
-no when a model is asked for something.
+What an address may be depends on where the model is:
+
+- **On your own computer,** `http` is fine, since nothing leaves it. These requests never go
+  through a proxy.
+- **On another computer of your network,** `http` works, but somebody who listens in could read
+  the key and what is sent. `https`, or an SSH tunnel to `localhost`, stops that. Give the server
+  a key, and one you use nowhere else: without it, anyone on the network can use the model.
+  If this computer uses a proxy, these requests go through it, unless `NO_PROXY` names the server.
+- **On the internet,** only `https` works.
+
+The address itself has to show that it is on your network, as the name isn't looked up. These
+do: private IP addresses, Tailscale's (`100.64.0.0/10`), names of one word, and names that end in
+`.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net`. For any other name, use the computer's
+IP address or `https`. With `https`, this computer has to trust the server's certificate, so add
+one that you made yourself to those it trusts.
+
+If any models were left out, it says under the screen how many the endpoint lists and why. It
+also says there if nobody gives the size of the model in use. Being on the list doesn't mean
+that your key may use a model: some services list everything to everyone, and only say no when
+one is asked for something.
 
 Each agent's part of the log says which model and effort were asked for, which model the
 endpoint says is answering, and how many tokens of thinking it reported. What the model thought
@@ -841,10 +871,18 @@ them. Astromech does each of those things itself, and refuses anything outside t
 in `.git`. There is no tool that runs a command or goes online. What they read is sent to the
 endpoint.
 
-What you give is kept in `droid-connections.json` beside the SQLite file. On Linux and macOS
-only you can read it. A key is never shown, an empty box keeps the one that is there, and it is
-never sent to another endpoint than the one it was given for. You can't connect while a run is
-going. From the command line, without the panel, set `ASTROMECH_DROID_CONNECTIONS` to that file.
+What you give is kept in `droid-connections.json` beside the SQLite file, and the key in it is
+plain text. On Linux and macOS no other user can read it. On Windows the folder's permissions
+decide who can, and that may include the accounts that Codex's sandbox runs its agents under. So
+keep the SQLite file in a folder that only you can open. Agents that run as you, such as Grok's,
+can still read it.
+
+A key is never shown, and one of 8 letters or more is taken out of any error the endpoint sends.
+An empty box keeps the key that is there, but only for the same address. If you change the
+address, even from `http` to `https`, type the key again. You can't connect while a run is going.
+
+From the command line, set `ASTROMECH_DROID_CONNECTIONS` to that file for Plan, Build and
+Release, and pass `--models Qwen` or `--models DeepSeek` to Plan. The team's limit is in tokens, as with Codex.
 
 ### Runbook sets
 
@@ -979,7 +1017,8 @@ coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
   has them all.
 - **The names are for the AI you pick,** so change `crew` when you change AI.
 - **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
-  `Codex`, `Grok`, `Gemini` or `Copilot`. A role you don't name keeps Claude Code's usual model.
+  `Codex`, `Grok`, `Gemini`, `Copilot`, `Qwen` or `DeepSeek`. A role you don't name keeps Claude
+  Code's usual model.
 - **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
   to tokens. Build stops to ask you at whichever comes first.
 
@@ -1007,9 +1046,10 @@ one is refused.
 - **Before its first AI call,** Build checks that AI and those models again, and so does a
   Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
   run it again.
-- **Codex, Grok, Gemini and Copilot:** a model you don't have stops the run at the start.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
+- **Every other AI:** a model you don't have stops the run at the start. For Qwen and DeepSeek,
+  names you typed yourself can't be checked, so a wrong one stops the run when it is first used.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
 - **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and

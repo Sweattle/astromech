@@ -39,11 +39,16 @@ const ConnectionPane = (() => {
       radios(buttons, link.models, link.model, (model) => { play("click"); use("choose-model", { droid, model }); });
     }
 
+    const lampNow = () => busy ? "busy" : link?.on ? link.risk || "good" : "bad";
+
     function showWords() {
-      const lamp = busy ? "busy" : link?.on ? "good" : "bad";
+      const lamp = lampNow();
       $("link-lamp").className = `bulb ${lamp}`;
-      $("link-screen").classList.toggle("good", lamp === "good");
+      $("link-screen").className = lamp;
       $("link-says").textContent = busy ? "Asking which models there are..." : link?.says ?? "";
+      const note = busy ? "" : link?.note ?? "";
+      $("link-note").textContent = note;
+      $("link-note").hidden = !note;
       showKeys();
     }
 
@@ -80,7 +85,7 @@ const ConnectionPane = (() => {
       if (mine !== asked || whose !== droid) return;
       busy = false;
       if (said === null) {
-        link = { boxes: [], models: [], model: "", ...link, on: false, brief: "Not connected", says: trouble };
+        link = { boxes: [], models: [], model: "", ...link, on: false, brief: "Not connected", says: trouble, note: "" };
         showWords();
         return;
       }
@@ -97,8 +102,16 @@ const ConnectionPane = (() => {
       use("connect", { droid, given: Object.fromEntries(boxes.map(([name, input]) => [name, input.value.trim()])) });
     });
 
+    // Asks how it is, unless that is known.
+    function look() {
+      if (droid !== null && link === null && !busy) use(`connection?of=${encodeURIComponent(droid)}`);
+    }
+
     return {
-      // Another droid's, or none. It is asked for when it is first shown.
+      look,
+      // The server may have stopped or started since it was last asked. What was typed stays.
+      forget() { if (!busy) link = null; },
+      // Another droid's, or none. It is asked for when the picker opens.
       of(value) {
         if (droid === value) return;
         droid = value;
@@ -110,13 +123,13 @@ const ConnectionPane = (() => {
       show(title) {
         $("link-who").textContent = `How ${title} is reached`;
         draw();
-        if (link === null && !busy) use(`connection?of=${encodeURIComponent(droid)}`);
+        look();
       },
-      // What it knows of itself: nothing until it has been shown.
+      // What it knows of itself: nothing until it has been asked.
       get state() {
         if (link === null && !busy) return null;
         const on = Boolean(link?.on);
-        return { on, busy, brief: busy ? "Connecting" : link.brief, settled: on && !busy && !changedHere() };
+        return { on, lamp: lampNow(), brief: busy ? "Connecting" : link.brief, settled: on && !busy && !changedHere() };
       },
     };
   }

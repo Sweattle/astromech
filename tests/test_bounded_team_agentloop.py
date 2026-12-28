@@ -4,6 +4,7 @@ What a model may say, well or badly, is the subject, and what is done about it."
 from __future__ import annotations
 
 import http.client
+import itertools
 import json
 import threading
 import urllib.request
@@ -337,6 +338,24 @@ def test_what_will_not_get_better_stops_at_once(
         ask(work)
 
 
+@pytest.mark.parametrize("turn", [
+    (401, {"error": {"message": "bad key sk-not-a-real-one"}}),
+    (500, {"error": {"message": f"{'x' * 290} sk-not-a-real-one"}}),
+    [{"error": {"message": "bad key sk-not-a-real-one"}}]])
+def test_a_key_that_an_endpoint_repeats_is_not_told_or_logged(
+        end: Pretend, work: Path, monkeypatch: pytest.MonkeyPatch, turn: Any) -> None:
+    monkeypatch.setattr(type(LINKS["Qwen"]), "reach", lambda link: (
+        Endpoint("http://x/v1", "sk-not-a-real-one"), {"a-qwen": Known()}))
+    monkeypatch.setattr(agentloop, "_TRIES", 2)
+    clock = itertools.count()
+    monkeypatch.setattr(agentloop, "time", SimpleNamespace(
+        sleep=lambda seconds: None, monotonic=lambda: next(clock) * .5))
+    end.turns = [turn, turn]
+    with pytest.raises(AgentStopped) as stopped:
+        ask(work)
+    assert "[key]" in str(stopped.value) and "sk-" not in str(stopped.value) + logged(work)
+
+
 @pytest.mark.parametrize("wait, says", [
     ("121", "2 minutes"), ("3929", "1 hour"), ("90000", "1 day"), ("200000", "2 days")])
 def test_a_limit_that_is_used_up_is_not_waited_for(
@@ -436,7 +455,12 @@ def test_a_model_that_cannot_be_reached_stops_the_call(
     ("http://localhost:1/v1/x", {}, "localhost", 1, "/v1/x"),
     ("https://api.example/x", {}, "api.example", 443, "/x"),
     ("http://far.example/x", {"http": "http://proxy:8"}, "proxy", 8, "http://far.example/x"),
-    ("https://far.example/x", {"https": "proxy:8"}, "proxy", 8, "/x")])
+    ("https://far.example/x", {"https": "proxy:8"}, "proxy", 8, "/x"),
+    # What is on this computer is asked directly, whatever the proxy is for.
+    ("http://127.0.0.1:1/v1/x", {"http": "http://proxy:8"}, "127.0.0.1", 1, "/v1/x"),
+    ("http://localhost:1/v1/x", {"http": "http://proxy:8"}, "localhost", 1, "/v1/x"),
+    ("http://[::1]:1/v1/x", {"http": "http://proxy:8"}, "::1", 1, "/v1/x"),
+    ("https://localhost:1/v1/x", {"https": "http://proxy:8"}, "localhost", 1, "/v1/x")])
 def test_the_line_goes_through_a_proxy_if_there_is_one(
         monkeypatch: pytest.MonkeyPatch, url: str, proxies: dict[str, str], host: str, port: int,
         path: str) -> None:
@@ -445,3 +469,5 @@ def test_the_line_goes_through_a_proxy_if_there_is_one(
     line, asked = agentloop._line_to(url)
     assert (line.host, line.port, asked) == (host, port, path)
     assert isinstance(line, http.client.HTTPSConnection) == url.startswith("https")
+    tunnelled = host == "proxy" and url.startswith("https")
+    assert vars(line)["_tunnel_host"] == ("far.example" if tunnelled else None)

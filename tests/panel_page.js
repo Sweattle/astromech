@@ -972,6 +972,67 @@ test("the key to press next is the one that is lit", async () => {
   assert.deepEqual(lit()[1], false);  // a role's own page is as it was
 });
 
+for (const [what, risk, brief, lamp] of [
+  ["isn't private", "some", "Not private", "some"], ["has no key", "high", "No key", "high"], ["is safe", "", "Connected", "good"],
+]) {
+  test(`a connection that works and ${what} says so on its tile, before it is opened`, async () => {
+    const { page, open } = await crewed({ ais: ["Qwen"], picked: "Qwen", connects: ["Qwen"] });
+    page.answers.connection = () => link({ on: true, risk, brief, says: "Mind this.", models: two, model: "m-1" });
+    await open();
+    assert.equal(page.$("link-pane").hidden, true);  // a role is showing
+    assert.equal(page.$("link-brief").textContent, brief);
+    assert.ok(page.$("link-bulb").classList.contains(lamp));
+    page.$("link-tile").click();
+    await page.settle();
+    assert.ok(page.$("link-screen").classList.contains(lamp));
+    assert.equal(page.asked.filter((one) => one.name === "connection").length, 1);
+    assert.ok(page.$("models-done").classList.contains("main"));  // it can still be used
+  });
+}
+
+test("each time the picker opens, it asks again how the connection is", async () => {
+  const { page, open } = await crewed({ ais: ["Qwen"], picked: "Qwen", connects: ["Qwen"] });
+  const tile = () => [page.$("link-brief").textContent, page.$("link-bulb").className];
+  page.answers.connection = () => link({ on: true, brief: "Connected", says: "Fine.", models: two, model: "m-1" });
+  await open();
+  assert.deepEqual(tile(), ["Connected", "bulb good"]);
+
+  page.$("models").close();
+  page.answers.connection = () => link({ says: "Nothing answers." });  // the server has stopped
+  await open();
+  assert.deepEqual(tile(), ["Not connected", "bulb bad"]);
+  page.$("link-tile").click();
+  await page.settle();
+  assert.equal(page.$("link-says").textContent, "Nothing answers.");
+});
+
+test("what else is worth knowing is under the warning, and goes with the answer it came in", async () => {
+  const { page, connect } = await unlinked();
+  const note = () => [page.$("link-note").hidden, page.$("link-note").textContent];
+  const none = [true, ""], noted = [false, "It lists 145."];
+  const answer = (more) => { page.answers.connect = () => link({ on: true, risk: "high", says: "No key.", models: two, model: "m-1", ...more }); };
+  assert.deepEqual(note(), none);  // an answer without one
+
+  answer({ note: "It lists 145." });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "No key.");
+  assert.deepEqual(note(), noted);
+
+  answer({ note: "" });
+  const asking = connect();
+  assert.deepEqual(note(), none);  // while it asks
+  await asking;
+  assert.deepEqual(note(), none);
+
+  answer({ note: "It lists 145." });
+  await connect();
+  assert.deepEqual(note(), noted);
+  page.answers.connect = noAnswer;
+  await connect();
+  assert.equal(page.$("link-says").textContent, "The panel isn't answering.");
+  assert.deepEqual(note(), none);
+});
+
 test("a connection the panel can't change says why, and stays as it was", async () => {
   const { page, holds, connect } = await unlinked();
   const before = holds();

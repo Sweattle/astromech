@@ -449,18 +449,24 @@ What the panel needs of a connection. It draws what the `Link` says, and knows n
 - `choose(model: str) -> Link` has that model do the work.
 
 The last three can take seconds. They say what went wrong in the `Link`, and don't raise.
-`astromech.connections` keeps what was typed, in one file that only its owner can read:
+`astromech.connections` keeps what was typed, in one file. On Linux and macOS only its owner
+can read it. On Windows it has the permissions of the folder it is in, so others who can read
+that folder can read it, and keys in it are plain text. It is read and written with
 `kept(section)` and `keep({section: values})`. The panel says where that file is, in
 `ASTROMECH_DROID_CONNECTIONS`.
 
 ### `Link` and `Box` (frozen dataclasses)
 
-`Link(on: bool, brief: str, says: str, boxes: tuple[Box, ...] = (), models: tuple[Model, ...] = (), model: str = "")`
+`Link(on: bool, brief: str, says: str, boxes: tuple[Box, ...] = (), models: tuple[Model, ...] = (), model: str = "", risk: Risk = "", note: str = "")`
 
 `Box(name: str, label: str, value: str = "", secret: bool = False, kept: bool = False, hint: str = "")`
 
 A `Link` is `on` when the AI can be used. `boxes` are what to type about where it is, and
 `models` are those it has there. Never put a secret in a `Box`: `kept` says that there is one.
+
+`Risk` is `Literal["", "some", "high"]`, and `risk` colours the lamp while the AI can still be
+used: `""` is green, `"some"` yellow and `"high"` red. `note` is what else is worth knowing,
+drawn under `says`.
 
 ### `CrewRole` (frozen dataclass)
 
