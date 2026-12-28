@@ -851,6 +851,43 @@ Describe 'A rerun goes back to waiting for Azure (the restart gap)' {
     }
 }
 
+Describe 'A run the Python CLI started from a set' {
+    It 'keeps its set, environment and pause request when a stage is reopened and run here' {
+        $ctx = New-TestContext
+        $world = New-World
+        $world.throwIn = 'rejected'
+        $book = New-TestRunbook $world -TagPolicy 'reversible'
+        [void](Invoke-TestRun $ctx $book)
+        [void](Approve-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'bob')
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'failed'
+
+        $read = {
+            param($ctx)
+            Get-AstroEntity $ctx $ctx.StateTable (ConvertTo-AstroKeySegment (Get-AstroRunKey 'tag-group' 'run1')) 'run'
+        }
+        # The columns only the CLI fills in.
+        InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; read = "$read" } {
+            $row = & ([scriptblock]::Create($read)) $ctx
+            $row.Entity.trip = '42'
+            $row.Entity.environment = 'Test'
+            $row.Entity.pause_asked_by = 'alice'
+            Set-AstroEntity $ctx $ctx.StateTable $row.Entity $row.ETag | Should -BeTrue
+        }
+
+        [void](Reset-AstroStage -Context $ctx -Runbook $book -RunId 'run1' -StageId 'tag' -By 'bob' -Reason 'fixed the name')
+        $world.throwIn = $null
+        (Invoke-TestRun $ctx $book).outcome | Should -Be 'succeeded'
+
+        $after = InModuleScope Astromech.Automation -Parameters @{ ctx = $ctx; read = "$read" } {
+            (& ([scriptblock]::Create($read)) $ctx).Entity
+        }
+        $after.state | Should -Be 'succeeded'
+        $after.trip | Should -BeExactly '42'
+        $after.environment | Should -BeExactly 'Test'
+        $after.pause_asked_by | Should -BeExactly 'alice'
+    }
+}
+
 Describe 'Irreversible steps are never repeated by themselves' {
     BeforeEach {
         $ctx = New-TestContext
