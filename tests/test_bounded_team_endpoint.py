@@ -89,7 +89,10 @@ def test_one_model_is_used_and_of_several_one_has_to_be_picked(
     assert link.on and link.model == QWEN.usual() == "only" and not_ready("Qwen") == ""
     assert link.models[0].efforts == ("low", "high") and "room" not in link.says
     endpoints.says[HOME] = models("b", "a")
-    assert "Pick one of its 2 models" in QWEN.show().says  # the one it used has gone
+    assert "only isn't there any more. Pick one of its 2 models." in QWEN.show().says  # the one it used has gone
+    endpoints.says[HOME] = models("new")  # another was loaded: nobody chose it, so it waits
+    assert QWEN.show().says == "only isn't there any more. It has new now. Pick that to use it."
+    endpoints.says[HOME] = models("b", "a")
     link = QWEN.connect({"endpoint": HOME})
     assert not link.on and link.brief == "Pick a model" and QWEN.usual() == ""
     assert [model.value for model in link.models] == ["a", "b"]

@@ -267,6 +267,25 @@ def test_an_answer_given_with_work_that_failed_is_not_taken(end: Pretend, work: 
     assert any("Not taken" in one for one in end.told(1))
 
 
+@pytest.mark.parametrize("given, says", [
+    # What Qwen once put in a box that should have been empty, at the end of a good job.
+    ({"answer": "</parameter>\n<parameter =conflict>"}, "answer has pieces of the tool call"),
+    ({"answer": "All done.\n</parameter>\n"}, "answer has pieces of the tool call"),
+    ({"answer": "ok", "more": [{"x": "<tool_call>"}]}, "more has pieces of the tool call"),
+    ({"other": "x"}, "answer is missing")])
+def test_an_answer_with_scraps_or_gaps_is_asked_for_again(
+        end: Pretend, work: Path, given: dict[str, Any], says: str) -> None:
+    end.turns = [reply(call("give_answer", **given)), ANSWER]
+    assert ask(work) == {"answer": "42"}
+    assert says in end.told(1)[0] and f"FAILED: give_answer: {says}" in logged(work)
+
+
+@pytest.mark.parametrize("said", ["", "It reads <parameter> tags, then stops.", "a < b", "<b>x</b>"])
+def test_an_answer_that_only_speaks_of_tags_is_taken(end: Pretend, work: Path, said: str) -> None:
+    end.turns = [reply(call("give_answer", answer=said))]
+    assert ask(work) == {"answer": said}
+
+
 def test_a_reader_cannot_write(end: Pretend, work: Path) -> None:
     end.turns = [reply(call("write_file", path="a.txt", text="x")), ANSWER]
     ask(work, role(LOOKS))

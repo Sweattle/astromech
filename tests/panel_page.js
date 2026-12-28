@@ -925,6 +925,32 @@ test("what was typed outlasts a refusal, and a secret is never shown", async () 
   assert.deepEqual(holds(), [["text", "http://mine", ""], ["password", "", "Kept. Type to replace it"]]);
 });
 
+test("the key to press next is the one that is lit", async () => {
+  const { page, press, type, connect, connectedAs } = await unlinked();
+  const keys = () => ["connect", "models-done"].map((id) => [page.$(id).textContent, page.$(id).classList.contains("main")]);
+  const lit = () => keys().map(([, on]) => on);
+  assert.deepEqual(keys()[0], ["Connect", true]);
+  page.answers.connect = () => link({ models: two, says: "Pick one.", brief: "Pick a model" });
+  await connect();
+  assert.equal(keys()[0][0], "Check again");
+  assert.deepEqual(lit(), [false, false]);  // a model has to be picked first
+
+  page.answers["choose-model"] = () => link({ on: true, models: two, model: "m-1" });
+  connectedAs("m-1");
+  press("link-models", 0);
+  await page.settle();
+  assert.deepEqual(lit(), [false, true]);
+  type("SECRET", "new");
+  assert.equal(keys()[0][0], "Connect");
+  assert.deepEqual(lit(), [true, false]);
+  type("SECRET", "");
+  assert.deepEqual(lit(), [false, true]);  // taken back, so there is nothing to use
+  type("WHERE", "http://other");
+  assert.deepEqual(lit(), [true, false]);
+  press("crew", 1);
+  assert.deepEqual(lit()[1], false);  // a role's own page is as it was
+});
+
 test("a connection the panel can't change says why, and stays as it was", async () => {
   const { page, holds, connect } = await unlinked();
   const before = holds();

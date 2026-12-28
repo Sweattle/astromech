@@ -24,6 +24,7 @@ from __future__ import annotations
 import http.client
 import json
 import queue
+import re
 import socket
 import threading
 import time
@@ -63,6 +64,8 @@ _CONNECT_SECONDS = 15
 # What a server may call the model's thinking. DeepSeek wants it back, and only a server that
 # sent some is given it. It is never logged.
 _THINKING = ("reasoning_content", "reasoning")
+_TAG = r"</?\s*(?:parameter|function|tool_call)\b[^<>]*>"
+_SCRAP, _SCRAP_AT_END = re.compile(rf"\s*{_TAG}"), re.compile(rf"{_TAG}\s*$")
 
 
 class _Busy(Exception):
@@ -144,6 +147,7 @@ class _Talk:
         self._files, self._work, self._log = files, work, log
         self._tools = [*files.described(), function(
             _ANSWER, "Give your answer. This ends your work.", answer_format)]
+        self._needs = [str(name) for name in answer_format.get("required") or ()]
         self._effort = _effort(role, model, log)
         log.write(Speaker.ASTROMECH, f"Asking {role.model} at {urllib.parse.urlsplit(endpoint.url).netloc}"
                                      f" with {self._effort or 'no'} effort{'' if self._effort else ' set'}")
@@ -221,17 +225,26 @@ class _Talk:
                 self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": said})
         raise AgentStopped(f"the {name} took {_STEPS} turns without an answer")
 
-    @staticmethod
-    def _answer(call: Mapping[str, str], failed: bool) -> tuple[dict[str, Any] | None, str]:
-        """Its answer, or what to tell it of one that can't be taken."""
+    def _answer(self, call: Mapping[str, str], failed: bool) -> tuple[dict[str, Any] | None, str]:
+        """Its answer, or what to tell it of one that can't be taken. It still has all of its
+        work in mind, so this costs far less than starting the job again."""
         if failed:
             return None, "Not taken: something you asked for with it wasn't done. Put that right first."
         try:
             answer = json.loads(call["arguments"])
         except ValueError:
             answer = None
-        return (answer, "") if isinstance(answer, dict) else (
-            None, "Not taken: that isn't a JSON object in the format of this tool. Call it again.")
+        if not isinstance(answer, dict):
+            wrong = "that isn't a JSON object in the format of this tool"
+        elif missing := [name for name in self._needs if name not in answer]:
+            wrong = f"{', '.join(missing)} is missing"
+        elif garbled := [name for name, value in answer.items() if _has_scraps(value)]:
+            wrong = (f"{', '.join(garbled)} has pieces of the tool call itself in it. Give only what "
+                     "belongs there, or an empty string for nothing")
+        else:
+            return answer, ""
+        self._work.write(f"FAILED: {_ANSWER}: {wrong}", Level.WARNING)
+        return None, f"Not taken: {wrong}. Call it again."
 
     def _do(self, call: Mapping[str, str], cut_short: bool) -> tuple[bool, str]:
         """Do one thing it asked for. Whether that worked, and what to tell it."""
@@ -433,6 +446,17 @@ class _Talk:
                 one["content"] = _LEFT_OUT
                 any_left_out = True
         return any_left_out
+
+
+def _has_scraps(value: object) -> bool:
+    """Whether text begins or ends with a tag of a tool call. Models write their calls in tags,
+    which the server takes apart. After a slip of the model's some can be left in a value,
+    where they would pass for something it said."""
+    if isinstance(value, list):
+        return any(map(_has_scraps, value))
+    if isinstance(value, dict):
+        return any(map(_has_scraps, value.values()))
+    return isinstance(value, str) and bool(_SCRAP.match(value) or _SCRAP_AT_END.search(value))
 
 
 def _tokens(talk: object) -> int:

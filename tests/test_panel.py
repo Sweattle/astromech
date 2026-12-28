@@ -418,6 +418,11 @@ def _change(state: str) -> dict[str, Any]:
             "reversibility": "irreversible"}
 
 
+def test_a_failure_is_told_without_the_ledgers_word_for_it(tmp_path: Path) -> None:
+    driver = _with_status(tmp_path, outcome="failed", message="lro-failed: the disk is full")
+    assert driver.now()["message"].startswith("the disk is full")
+
+
 def test_a_failed_stage_that_cant_be_undone_says_to_check_first(tmp_path: Path) -> None:
     now = _with_status(tmp_path, outcome="failed", stages=[_change("failed")]).now()
     assert (now["buttons"], now["command"]) == (["new"], "reopen 7 --stage=change")
@@ -1295,7 +1300,7 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
     kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
-    assert sum(name.endswith(".mp3") for name in parts) == 6
+    assert sum(name.endswith(".mp3") for name in parts) == 7
     for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]

@@ -274,7 +274,10 @@ class EndpointLink:
                 says += (" Nothing says how much this one can read at once, so a long job "
                          "could run out of room.")
         else:
-            brief, says = "Pick a model", f"Pick one of its {_count(models)}.{self._left_out(found)}"
+            gone = f"{usual} isn't there any more. " if usual else ""
+            pick = f"Pick one of its {_count(models)}." if len(models) > 1 else (
+                f"It has {next(iter(models))} now. Pick that to use it.")
+            brief, says = "Pick a model", f"{gone}{pick}{self._left_out(found)}"
         shown = {} if problem else models  # what is there is only sure when nothing is wrong
         return Link(on, brief, says, tuple(boxes), tuple(_for_picker(shown)),
                     usual if usual in shown else "")

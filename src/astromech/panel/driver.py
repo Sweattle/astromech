@@ -367,7 +367,9 @@ class Driver:
         now = {
             "run_id": run_id, "stage": status["stage"], "stages": status["stages"],
             "resource": status["resource_id"], "parameters": status["run"]["parameters"],
-            "message": status["message"], "buttons": [], "command": None,
+            # The start is the ledger's own word for a failure that is certain.
+            "message": (status["message"] or "").removeprefix("lro-failed: ") or None,
+            "buttons": [], "command": None,
             "for_approval": None,
         }
         if going or status["outcome"] == "busy":

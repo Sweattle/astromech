@@ -20,7 +20,7 @@ const ConnectionPane = (() => {
       input.spellcheck = false;
       input.value = typed.get(name) ?? value;
       input.placeholder = kept ? "Kept. Type to replace it" : hint;
-      input.addEventListener("input", () => typed.set(name, input.value));
+      input.addEventListener("input", () => { typed.set(name, input.value); showKeys(); });
       row.append(element("span", label), input);
       boxes.push([name, input]);
       return row;
@@ -44,8 +44,19 @@ const ConnectionPane = (() => {
       $("link-lamp").className = `bulb ${lamp}`;
       $("link-screen").classList.toggle("good", lamp === "good");
       $("link-says").textContent = busy ? "Asking which models there are..." : link?.says ?? "";
+      showKeys();
+    }
+
+    // Something was typed that hasn't been used. A box with a secret starts empty.
+    const changedHere = () => (link?.boxes ?? []).some(({ name, value }) => (typed.get(name) ?? value).trim() !== value);
+
+    // The key that is lit is the one to press next. With nothing new to use, connecting only
+    // looks again, so it is Done that is lit, or neither while a model has to be picked.
+    function showKeys() {
+      const needed = changedHere() || !link?.models.length;
       $("connect").disabled = busy;
-      $("connect").textContent = link?.on ? "Connect again" : "Connect";
+      $("connect").textContent = needed ? "Connect" : "Check again";
+      $("connect").classList.toggle("main", needed);
       told();
     }
 
@@ -102,7 +113,11 @@ const ConnectionPane = (() => {
         if (link === null && !busy) use(`connection?of=${encodeURIComponent(droid)}`);
       },
       // What it knows of itself: nothing until it has been shown.
-      get state() { return link === null && !busy ? null : { on: Boolean(link?.on), busy, brief: busy ? "Connecting" : link.brief }; },
+      get state() {
+        if (link === null && !busy) return null;
+        const on = Boolean(link?.on);
+        return { on, busy, brief: busy ? "Connecting" : link.brief, settled: on && !busy && !changedHere() };
+      },
     };
   }
 

@@ -187,6 +187,7 @@ const ModelPicker = (() => {
       $("link-bulb").className = `bulb ${busy ? "busy" : on ? "good" : "bad"}`;
       $("link-brief").textContent = brief || (on ? "Connected" : "Not connected");
       $("link-tile").setAttribute("aria-checked", String(linking));
+      $("models-done").classList.toggle("main", Boolean(linking && pane.state?.settled));
     }
 
     // Shows one of the two: the droid's connection, or the role that is lit.
@@ -329,7 +330,7 @@ const ModelPicker = (() => {
     // -- presses ---------------------------------------------------------- //
 
     $("link-tile").addEventListener("click", () => { if (!linking) { play("click"); turnTo(true); } });
-    $("older-on").addEventListener("change", () => { play("click"); showModels(); });
+    $("older-on").addEventListener("change", showModels);  // the page plays its sound
     $("use-newer").addEventListener("click", () => {
       const role = crew()[at], now = uses(role);
       edit(() => giveModel(role, find({ ...now, model: find(now).newer })));

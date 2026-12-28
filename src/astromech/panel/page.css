@@ -273,8 +273,13 @@ input:disabled { opacity: .7; }
 .tick { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 0 0 10px; }
 .field-with-tick { min-width: 0; }
 #fields > .tick { grid-column: 1 / -1; }
-.tick input { flex: none; width: 56px; height: 25px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 13px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 100% 200%; }
-.tick input:checked { background-position: 0 100%; }
+/* A cap that slides in a slot, over a lamp that says ON. Its picture has the eleven places the
+   cap goes through side by side, and this steps from one to the next. */
+.tick input { flex: none; width: 62px; height: 30px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 5px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 1100% 100%; transition: background-position .16s steps(10); }
+.tick input:checked { background-position: 100% 0; }
+.tick input:active:enabled { transform: translateY(1px); }
+.tick input:disabled { cursor: default; filter: brightness(.7) saturate(.7); }
+@media (prefers-reduced-motion: reduce) { .tick input { transition: none; } }
 #foot .tick { margin: 0; }
 
 /* On the right: the monitor and the lights */
