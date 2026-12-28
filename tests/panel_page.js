@@ -282,10 +282,10 @@ const model = (value, newer = "", efforts = ["low", "medium", "high"]) => ({ val
 const CREW = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]];
 
 // Some droids have a crew. `value` is what the crew box starts with.
-async function crewed({ value = "", byVariable = false, picked = "Codex", crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
-  const about = runbook();
+async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
+  const about = runbook(ais);
   about.droids.value = about.fields[0].value = picked;
-  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini"].includes(one.value))) {
+  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot"].includes(one.value))) {
     choice.details = { title: choice.value, maker: "", rows: [], note: "" };
     choice.crew = crew.map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
   }
@@ -347,12 +347,20 @@ test("going back to usual stops a variable from filling it again", async () => {
   assert.equal(await sent(), ",");
 });
 
-test("a coder with its reviewer's model is pointed out", async () => {
-  const { open, press, words } = await crewed({ value: "coder=new" });
-  await open();
-  press("crew", 1);
-  assert.match(words.textContent, /^The coder has the same model as the enforcer/);
-});
+for (const picked of ["Codex", "Copilot"]) {
+  for (const chosen of ["new", "fusion-standard", "fusion-high", "fusion-max"]) {
+    test(`${picked}: matching ${chosen} models warn unless Copilot chooses with Fusion`, async () => {
+      const { open, press, words } = await crewed({
+        picked, ais: [...AIS, "Copilot"], value: `coder=${chosen}, enforcer=${chosen}`,
+        models: () => ({ models: [model("new"), model(chosen)] }),
+      });
+      await open();
+      press("crew", 1);
+      if (picked === "Copilot" && chosen.startsWith("fusion-")) assert.equal(words.textContent, "");
+      else assert.match(words.textContent, /^The coder has the same model as the enforcer/);
+    });
+  }
+}
 
 test("each droid keeps its own models", async () => {
   const { latch, keyOf, sent } = await crewed({ value: "coder=new:high" });

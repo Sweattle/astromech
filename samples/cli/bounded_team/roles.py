@@ -16,8 +16,8 @@ from astromech.models import Choice, CrewRole, Details, Model, Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.opencode import DEEPSEEK, QWEN
 
-from . import codex, gemini, grok, opencode
-from .agent import CLAUDE_CODE, CODEX, GEMINI, GROK, Role, not_ready
+from . import codex, copilot, gemini, grok, opencode
+from .agent import CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, Role, not_ready
 from .modellist import CLAUDE_EFFORTS, EFFORTS, claude_models, name_of
 from .runlog import Speaker
 
@@ -76,6 +76,13 @@ CREWS = {
         Role(Speaker.CODE_REVIEWER, _SOL, "high", _LOOK, 15, 0, CODEX),
         Role(Speaker.RELEASE_MANAGER, _SOL, "high", _LOOK, 15, 0, CODEX),
         Role(Speaker.IMPLEMENTATION_LENS, _SOL, "high", _LOOK, 15, 0, CODEX)),
+    COPILOT: Crew(
+        Role(Speaker.PLANNER, _SOL, "high", _READ, 15, 0, COPILOT),
+        Role(Speaker.CODER, _OLDER_SOL, "medium", (*_READ, "Edit", "Write"), 30, 0, COPILOT),
+        Role(Speaker.ENFORCER, _SOL, "high", _READ, 15, 0, COPILOT),
+        Role(Speaker.CODE_REVIEWER, _SOL, "high", _READ, 15, 0, COPILOT),
+        Role(Speaker.RELEASE_MANAGER, _SOL, "high", _READ, 15, 0, COPILOT),
+        Role(Speaker.IMPLEMENTATION_LENS, _SOL, "high", _READ, 15, 0, COPILOT)),
     GROK: Crew(
         Role(Speaker.PLANNER, _GROK, "high", _READ, 15, 0, GROK),
         Role(Speaker.CODER, _OLDER_GROK, "medium", (*_READ, "Edit", "Write"), 30, 0, GROK),
@@ -185,7 +192,7 @@ MODELS = Parameter(
     "models", "Which AI does the work", default=CLAUDE_CODE, choices=(
         _choice(CLAUDE_CODE, "CC-2", "Claude Code", "Anthropic", not_ready, claude_models),
         _choice(CODEX, "C0-DX", "Codex", "OpenAI", codex.not_ready, codex.models),
-        _not_wired("Copilot", "C0-PLT", "GitHub"),
+        _choice(COPILOT, "C0-PLT", "Copilot", "GitHub", copilot.not_ready, copilot.models),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
         _choice(QWEN, "QW-3N", "Qwen", "Alibaba",

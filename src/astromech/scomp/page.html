@@ -10,24 +10,28 @@
 <script src="page.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>Scomp Trace</h1>
-  <span id="log-name"></span>
-  <span id="state" role="status">Connecting</span>
-  <button id="find" type="button">Find</button>
-</header>
-<nav id="streams" aria-label="Streams"></nav>
-<main>
-  <div id="river" aria-label="Log lines"></div>
-  <div id="changes" hidden>
-    <div id="files"></div>
-    <div id="side">
-      <p id="about">Nothing has been changed yet</p>
-      <div id="diff"></div>
-    </div>
+<div class="chassis">
+  <div class="plate">
+    <header>
+      <h1>Scomp Trace</h1>
+      <span id="log-name"></span>
+      <span id="state" role="status">Connecting</span>
+      <button id="find" class="plain" type="button">Find</button>
+    </header>
+    <nav id="streams" aria-label="Streams"></nav>
   </div>
-</main>
-<p id="empty">Waiting for the first line</p>
-<button id="live" type="button" hidden>Jump to live</button>
+  <main class="screen">
+    <div id="river" aria-label="Log lines"></div>
+    <div id="changes" hidden>
+      <div id="files"></div>
+      <div id="side">
+        <p id="about">Nothing has been changed yet</p>
+        <div id="diff"></div>
+      </div>
+    </div>
+    <p id="empty">Waiting for the first line</p>
+    <button id="live" class="plain main" type="button" hidden>Jump to live</button>
+  </main>
+</div>
 </body>
 </html>

@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import sys
+import threading
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
 from ..opencode import DEEPSEEK, QWEN
+from ..scomp import ScompServer
 from .board import Board
 from .driver import Refused
 from .limits import DROIDS
@@ -49,9 +51,31 @@ _PAGES = {
 
 class PanelServer(LocalPageServer):
     def __init__(self, board: Board, port: int = 0) -> None:
+        # Set first: a port that is taken closes the server from inside the next line.
+        self._trace: ScompServer | None = None
+        self._tracing = threading.Lock()
         super().__init__(port, _Handler)
         self.board = board
         self.key = secrets.token_urlsafe(32)
+
+    def scomp_url(self) -> str:
+        """Where Scomp Trace shows the current run. It starts the first time it's asked
+        for, and follows the panel from one run to the next."""
+        with self._tracing:
+            if self._trace is None:
+                self._trace = ScompServer(
+                    lambda: self.board.trace_log() or Path("no-run-yet"),
+                    secret=secrets.token_urlsafe(16))
+                threading.Thread(target=self._trace.serve_forever, daemon=True).start()
+            return self._trace.page_url
+
+    def server_close(self) -> None:
+        with self._tracing:
+            if self._trace is not None:
+                self._trace.shutdown()
+                self._trace.server_close()
+                self._trace = None
+        super().server_close()
 
     def server_bind(self) -> None:
         # On Windows another program could ask to share this port, and be sent the
@@ -147,6 +171,8 @@ class _Handler(LocalPageHandler):
         run_id, stage = body.get("run_id"), body.get("stage")
         parameters, resource = body.get("parameters"), body.get("resource")
         page, at, name = body.get("page"), body.get("at"), body.get("name")
+        if path == "/scomp":
+            return lambda: {"url": self.server.scomp_url()}
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
         droid, crew = body.get("droid"), body.get("crew")

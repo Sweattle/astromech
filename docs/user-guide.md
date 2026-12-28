@@ -680,7 +680,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
+until you choose **Carry on**. Click the monitor to open [Scomp Trace](#scomp-trace) for the current run in its own window. It follows the panel from one run to the next, at a private address that stops working when the panel closes. A browser that won't open a window shows the plain log over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -713,11 +713,11 @@ of its own, as before. It asks first if a runbook finished and the last one hasn
 while a run is going.
 
 **Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
-Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
-which can have a different AI for each role. **QW-3N** (Qwen) and **DP-S3k** (DeepSeek) run
-through an [OpenCode](https://opencode.ai) server, under **Setup** by the job, and
-**C0-PLT** (GitHub Copilot) has its key but can't run a job yet. **Run** stays off while a
-picked droid isn't ready. Pick before you choose **Run**. The two keys swap
+Codex, **GR-0K** is [Grok](#grok), **GM-N1** is [Gemini](#gemini), and **C0-PLT** is
+[Copilot](#github-copilot-cli-and-fusion). **5P-LC** is Splice, which can have a different
+AI for each role. **QW-3N** (Qwen) and **DP-S3k** (DeepSeek) run through an
+[OpenCode](https://opencode.ai) server, under **Setup** by the job. **Run** stays off while
+a picked droid isn't ready. Pick before you choose **Run**. The two keys swap
 between the droids you used last, and the **Droid Bay** latch brings out the rest. With the
 keyboard, use Tab and the arrow keys, Space or Enter to pick, and Escape to put the bay away.
 During a run the latch says **Locked**.
@@ -948,7 +948,7 @@ coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
   has them all.
 - **The names are for the AI you pick,** so change `crew` when you change AI.
 - **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
-  `Codex`, `Grok` or `Gemini`. A role you don't name keeps Claude Code's usual model.
+  `Codex`, `Grok`, `Gemini` or `Copilot`. A role you don't name keeps Claude Code's usual model.
 - **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
   to tokens. Build stops to ask you at whichever comes first.
 
@@ -976,13 +976,40 @@ one is refused.
 - **Before its first AI call,** Build checks that AI and those models again, and so does a
   Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
   run it again.
-- **Codex, Grok and Gemini:** a model you don't have stops the run at the start.
+- **Codex, Grok, Gemini and Copilot:** a model you don't have stops the run at the start.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
 - **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and
   `gemini-4-neon-high` are the same.
+
+#### GitHub Copilot CLI and Fusion
+
+Install GitHub Copilot CLI, sign in with `copilot login`, and pick **C0-PLT** in the Droid
+Bay or pass `--models Copilot` to Plan. The Coder starts with GPT-6.1 Sol and the other roles
+with GPT-6.2 Sol. Authentication, models and monthly quota come from the CLI's own server;
+asking for them uses no AI tokens. Astromech reads no sign-in files or inherited API tokens.
+
+Press the medallion to choose each role's model. When your account advertises them, the
+picker also offers **Copilot Fusion Standard**, **High** and **Max**. For example:
+
+```text
+coder=fusion-high, code-reviewer=gpt-6.2-sol:high
+```
+
+Fusion picks the underlying models and reasoning itself; the separate effort choice does
+not apply to it. The selected tier is kept in the approved contract. Fusion is an optional
+choice, and its several model calls all count toward the team's token limit. In Splice,
+write `coder=Copilot/fusion-high`.
+
+Each role runs a fresh prompt-mode CLI process through the same runner as the other droids.
+It gets only file tools; only the Coder can edit. CLI permissions refuse edits outside the
+work copy or inside `.git`, and deny commands, web access and memory. Built-in MCP servers
+and custom instructions are disabled. Copilot's own settings and hooks still apply; it is
+the CLI, rather than an operating-system sandbox, that enforces tool permissions. Its
+process tree is ended when the call finishes or reaches its time limit. Scomp Trace has
+a separate Copilot CLI stream.
 
 #### Grok
 

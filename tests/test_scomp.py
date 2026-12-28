@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import astromech
 from astromech.cli import EXIT_USAGE, main
 from astromech.scomp import ScompServer, find_log, read_news, watch
 
@@ -124,6 +125,16 @@ def test_the_page_and_its_files_are_served(server: ScompServer) -> None:
         assert headers["Content-Security-Policy"].startswith("default-src 'self'")
 
 
+@pytest.mark.parametrize("name", [
+    "frame-gunmetal.webp", "key.webp", "nameplate.webp", "plate.webp", "readout.webp", "screen.webp",
+])
+def test_the_panel_artwork_is_served(server: ScompServer, name: str) -> None:
+    parts = Path(astromech.__file__).parent / "panel" / "parts"
+    status, headers, body = _ask(server, f"/parts/{name}")
+    assert (status, headers["Content-Type"]) == (200, "image/webp")
+    assert body == (parts / name).read_bytes()
+
+
 def test_new_lines_arrive_while_the_run_is_going(server: ScompServer, log: RunLog) -> None:
     position = 0
     for text in ["first", "second"]:
@@ -135,6 +146,15 @@ def test_new_lines_arrive_while_the_run_is_going(server: ScompServer, log: RunLo
         position = news["position"]
 
 
+def test_copilots_stream_is_separate_from_the_runs_log(server: ScompServer, log: RunLog) -> None:
+    log.write("Astromech", "Owner's log")
+    RunLog(log.path.with_suffix(".copilot.cli")).write("Coder", "Copilot's own output")
+    status, _, body = _ask(server, "/cli/copilot?from=0")
+    assert status == 200
+    assert [line["text"] for line in json.loads(body)["lines"]] == ["Copilot's own output"]
+    assert "Copilot's own output" not in _ask(server, "/lines")[2].decode()
+
+
 def test_a_website_using_its_own_name_for_this_computer_is_refused(
     server: ScompServer, log: RunLog,
 ) -> None:
@@ -143,6 +163,27 @@ def test_a_website_using_its_own_name_for_this_computer_is_refused(
     assert status == 403
     assert b"secret" not in body
     assert _ask(server, "/lines", host=f"localhost:{server.server_port}")[0] == 200
+
+
+def test_with_a_secret_only_its_address_shows_the_page(log: RunLog) -> None:
+    log.write("Coder", "hello")
+    with ScompServer(lambda: log.path, secret="s3cret") as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def status(address: str) -> int:
+                asked = HTTPConnection("127.0.0.1", server.server_port)
+                asked.request("GET", address)
+                code = asked.getresponse().status
+                asked.close()
+                return code
+
+            assert server.page_url == f"{server.url}s3cret/"
+            assert status("/s3cret/lines") == status("/s3cret/") == 200
+            assert status("/s3cret/parts/key.webp") == 200
+            assert status("/parts/key.webp") == status("/other/parts/key.webp") == 404
+            assert status("/lines") == status("/s3cretlines") == status("/other/lines") == 404
+        finally:
+            server.shutdown()
 
 
 def test_other_computers_cannot_connect(server: ScompServer) -> None:
@@ -157,7 +198,10 @@ def test_nothing_can_be_changed(server: ScompServer, log: RunLog, method: str) -
     assert log.path.read_bytes() == before
 
 
-@pytest.mark.parametrize("path", ["/build-1.log", "/../cli.py", "/reader.py", "/page.html"])
+@pytest.mark.parametrize("path", [
+    "/build-1.log", "/../cli.py", "/reader.py", "/page.html",
+    "/parts/room.webp", "/parts/../page.css",
+])
 def test_no_other_file_is_served(server: ScompServer, path: str) -> None:
     assert _ask(server, path)[0] == 404
 

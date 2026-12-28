@@ -1,6 +1,6 @@
 """How much of your limits with each AI is used, from the tools themselves.
 
-No question uses any tokens, and none reads how you signed in. Codex, Grok and Gemini
+No question uses any tokens, and none reads how you signed in. Codex, Copilot, Grok and Gemini
 answer in JSON. Claude Code answers in words, so if those words change there is no
 answer: the panel says so and never guesses.
 """
@@ -245,20 +245,82 @@ def from_gemini(said: Mapping[str, Any]) -> list[Limit]:
     return limits
 
 
+def _read_copilot() -> list[Limit]:
+    copilot = find_copilot()
+    return ask_copilot(copilot) if copilot else []
+
+
+def ask_copilot(copilot: Sequence[str]) -> list[Limit]:
+    return from_copilot(copilot_says(copilot, "account.getQuota"))
+
+
+def find_copilot() -> tuple[str, ...] | None:
+    found = shutil.which("copilot")
+    return (found,) if found else None
+
+
+def copilot_says(copilot: Sequence[str], method: str) -> dict[str, Any]:
+    """One metadata question to the CLI's server, as with Codex. No model is asked."""
+    tree = ProcessTree([*copilot, "--headless", "--stdio", "--no-auto-update", "--log-level", "none"],
+                       cwd=Path(tempfile.gettempdir()), env=copilot_environment(),
+                       stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, hidden=True)
+    with tree.process as process:
+        too_long = threading.Timer(_WAIT_SECONDS, tree.kill)
+        try:
+            too_long.start()
+            assert process.stdin is not None and process.stdout is not None
+            raw = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).encode()
+            process.stdin.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+            process.stdin.flush()
+            while True:
+                length = 0
+                while line := process.stdout.readline():
+                    if line in (b"\r\n", b"\n"):
+                        break
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":", 1)[1])
+                if not 0 < length <= 16_000_000:
+                    return {}
+                said = json.loads(process.stdout.read(length))
+                if said.get("id") == 1:
+                    result = said.get("result")
+                    return result if isinstance(result, dict) else {}
+        finally:
+            too_long.cancel()
+            tree.kill()
+
+
+def copilot_environment() -> dict[str, str]:
+    return {name: value for name, value in _environment(
+        "COPILOT", "GITHUB_COPILOT", "CLAUDE", "ANTHROPIC").items()
+            if name.upper() not in ("GH_TOKEN", "GITHUB_TOKEN")} | {
+        "COPILOT_AUTO_UPDATE": "false", "COPILOT_PLUGIN_DIR_ONLY": "true",
+        "COPILOT_DISABLE_LOGIN_SHELL_ENV": "true",
+    }
+
+
+def from_copilot(said: Mapping[str, Any]) -> list[Limit]:
+    snapshot = said.get("quotaSnapshots", {}).get("premium_interactions")
+    if not isinstance(snapshot, dict) or snapshot.get("isUnlimitedEntitlement"):
+        return []
+    left, resets = snapshot.get("remainingPercentage"), snapshot.get("resetDate")
+    used = round(100 - left) if isinstance(left, (int, float)) and not isinstance(left, bool) else None
+    return [{"name": "Month", "used": used,
+             "resets": datetime.fromisoformat(resets).timestamp() * 1000 if resets else None}]
+
+
 def _environment(*without: str) -> dict[str, str]:
     """Without settings that change who is signed in, as the desktop apps set."""
     return {name: value for name, value in os.environ.items()
-            if name in ("CODEX_HOME", "GROK_HOME") or not name.startswith(without)}
+            if name in ("CODEX_HOME", "GROK_HOME", "COPILOT_HOME") or not name.startswith(without)}
 
 
 # The AIs the panel has a droid for, by the value a runbook's `models` parameter has.
 READERS: dict[str, Callable[[], list[Limit]]] = {
     "ClaudeCode": _read_claude, "Codex": _read_codex, "Grok": _read_grok,
-    "Gemini": _read_gemini}
+    "Gemini": _read_gemini, "Copilot": _read_copilot}
 # It has a droid too, but it is a mix of them, so it has no limits of its own.
 SPLICE = "Splice"
 # These have a droid, and run through the OpenCode server, which has no limits to read.
 SERVERS = ("Qwen", "DeepSeek")
-# These have a droid, and nothing to run yet.
-NOT_WIRED = ("Copilot",)
-DROIDS = frozenset({*READERS, SPLICE, *SERVERS, *NOT_WIRED})
+DROIDS = frozenset({*READERS, SPLICE, *SERVERS})

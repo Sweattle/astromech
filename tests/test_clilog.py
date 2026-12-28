@@ -34,6 +34,15 @@ def test_claude_messages_are_readable() -> None:
     assert readable(line) == "Reading it.\n> Read\n  file_path: a.py"
 
 
+def test_copilot_messages_and_file_tools_are_readable() -> None:
+    assert readable(json.dumps({"type": "assistant.message", "data": {
+        "content": "Changing the starting value."}})) == "Changing the starting value."
+    assert readable(json.dumps({"type": "tool.execution_start", "data": {
+        "toolName": "view", "arguments": {"path": "cli.py"}}})) == '> view\n{"path": "cli.py"}'
+    assert readable(json.dumps({"type": "tool.execution_complete", "data": {
+        "success": False, "error": {"message": "refused"}}})) == 'FAILED {"message": "refused"}'
+
+
 def test_a_line_it_does_not_know_is_kept_as_it_came() -> None:
     assert readable('{"type": "something-new", "n": 1}\n') == '{"type": "something-new", "n": 1}'
     assert readable("not JSON\n") == "not JSON"

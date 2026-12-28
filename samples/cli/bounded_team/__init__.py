@@ -21,6 +21,7 @@
     vendors.py     the AIs that can do the work, and what each offers
     agent.py       asks one AI agent for one answer, with Claude Code
     codex.py       the same, with Codex
+    copilot.py     the same, with GitHub Copilot CLI, including Fusion
     grok.py        the same, with Grok
     gemini.py      the same, with Gemini
     answers.py     handles words an AI wrote
