@@ -135,6 +135,7 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     work = WorkLog(log, role.speaker, folder, edits)
     final: dict[str, Any] = {}
     said: list[str] = []
+    names = set(answer_format.get("required") or ())
 
     def add(line: str) -> None:
         event = read_event(line)
@@ -145,7 +146,7 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
         elif isinstance(step, dict) and step.get("step_type") == "agent_response":
             said.append(str(step.get("text_delta") or ""))
             if step.get("state") == "DONE":
-                work.says("".join(said))
+                work.says(_without_answer("".join(said), names))
                 said.clear()
         elif isinstance(step, dict) and step.get("step_type") == "tool":
             _check_tool(step, role, folder, log)
@@ -156,9 +157,12 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     prompt = f"{prompt}\n\n{_where(folder)}"
     message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     with _private() as (private, environment):
-        warned = run_agent(_command(agy, role, answer_format, folder, private), message, role,
-                           folder, keeping(log, role.speaker, "gemini", add),
-                           environment)
+        keep = keeping(log, role.speaker, "gemini", add)
+        try:
+            warned = run_agent(_command(agy, role, answer_format, folder, private), message,
+                               role, folder, keep, environment)
+        finally:
+            keep.finish()
     if final.get("status") != "SUCCESS":
         reason = final.get("error") or warned or final.get("status") or "it gave no reason"
         raise AgentStopped(f"the {role.speaker.value} stopped: {reason}")
@@ -172,6 +176,24 @@ def ask(role: Role, prompt: str, answer_format: Mapping[str, Any], *, folder: Pa
     log.write(Speaker.ASTROMECH, f"The {role.speaker.value} finished in "
                                  f"{time.monotonic() - began:.0f}s")
     return answer
+
+
+def _without_answer(said: str, names: set[str]) -> str:
+    """What it said, without any JSON object that has all of the answer's required names."""
+    if not names:
+        return said
+    kept, done = [], 0
+    for brace in re.finditer("{", said):
+        if brace.start() < done:
+            continue
+        try:
+            value, end = json.JSONDecoder().raw_decode(said, brace.start())
+        except ValueError:
+            continue
+        if isinstance(value, dict) and names <= value.keys():
+            kept.append(said[done:brace.start()])
+            done = end
+    return "\n".join([*kept, said[done:]])
 
 
 def _where(folder: Path) -> str:

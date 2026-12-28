@@ -24,20 +24,65 @@ _MOST_LINES = 200  # of one thing, such as the output of one command
 _WRITING = Lock()  # reviewers can run at the same time, and share a file
 
 
-def keeping(
-    log: RunLog, speaker: Speaker, cli: str, add: Callable[[str], None],
-) -> Callable[[str], None]:
+def keeping(log: RunLog, speaker: Speaker, cli: str, add: Callable[[str], None]) -> Keep:
     """`add`, but each line is also kept in this run's file for `cli`, such as "codex"."""
-    stream = RunLog(log.path.with_suffix(f".{cli}{SUFFIX}"))
+    return Keep(RunLog(log.path.with_suffix(f".{cli}{SUFFIX}")), speaker, add)
 
-    def keep(line: str) -> None:
+
+class Keep:
+    """What `keeping` returns, for one call."""
+
+    def __init__(self, stream: RunLog, speaker: Speaker, add: Callable[[str], None]) -> None:
+        self._stream = stream
+        self._speaker = speaker
+        self._add = add
+        self._held: list[str] = []  # pieces of a Gemini message that isn't done
+
+    def __call__(self, line: str) -> None:
         with suppress(Exception):  # watching must never stop a run
-            if text := readable(line):
-                with _WRITING:
-                    stream.write(speaker, text)
-        add(line)
+            piece = _piece(line)
+            if piece is None or (piece[1] is None and not (piece[0] and self._held)):
+                self._write(readable(line))
+            else:
+                done, text = piece
+                self._held.append(text or "")
+                if done:
+                    self._write_held()
+        self._add(line)
 
-    return keep
+    def finish(self) -> None:
+        """Keep what was begun and never done. Call it when the call has ended."""
+        with suppress(Exception):
+            self._write_held()
+
+    def _write_held(self) -> None:
+        text = "".join(self._held)
+        self._held.clear()
+        if text.strip():
+            self._write(_short(text))
+
+    def _write(self, text: str) -> None:
+        if text:
+            with _WRITING:
+                self._stream.write(self._speaker, text)
+
+
+def _piece(line: str) -> tuple[bool, str | None] | None:
+    """For a piece of Gemini's text, whether it is the last one, and its text if it has any.
+    None for any other line."""
+    try:
+        event = json.loads(line)
+        if "type" in event or event["event"] != "step_update":
+            return None
+        step = event["step_update"]
+        state, text = step["state"], step.get("text_delta")
+        if step["step_type"] != "agent_response" or state not in ("ACTIVE", "DONE"):
+            return None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if text is not None and not isinstance(text, str):
+        return None
+    return state == "DONE", text
 
 
 def forget_older(state: Path, run_id: str) -> None:
@@ -62,6 +107,8 @@ def readable(line: str) -> str:
 
 def _parts(event: Any) -> list[str] | None:
     """What an event holds that is worth reading, or None if this doesn't know it."""
+    if "type" not in event:
+        return _gemini_tool(event)
     kind = event["type"]
     if kind in ("assistant", "user"):  # Claude Code and Grok
         content = event["message"]["content"]
@@ -94,6 +141,32 @@ def _parts(event: Any) -> list[str] | None:
         return [f"{'<' if data.get('success') else 'FAILED'} "
                 f"{json.dumps(data.get('result') or data.get('error') or {})}"]
     return None
+
+
+def _gemini_tool(event: Any) -> list[str] | None:
+    """A Gemini tool step, or None if this isn't one that it knows."""
+    if event["event"] != "step_update":
+        return None
+    step = event["step_update"]
+    if step["step_type"] != "tool":
+        return None
+    state = step["state"]
+    if state == "ACTIVE":
+        return []  # it comes again, when it ends
+    if state not in ("DONE", "ERROR"):
+        return None
+    name, details = step["tool_name"], step["tool_info"]
+    if not isinstance(name, str) or not name:
+        return None
+    shown = ["\n".join([f"> {name}", *(f"  {key}: {value}"
+                                       for key, value in details["parameters"].items())])]
+    if state == "ERROR":
+        error = details["error"]
+        reason = error["message"] if isinstance(error, dict) else error
+        if not isinstance(reason, str) or not reason:
+            return None
+        shown.append(f"FAILED {reason}")
+    return shown
 
 
 def _block(block: Any) -> str:
