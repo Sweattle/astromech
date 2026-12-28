@@ -428,13 +428,45 @@ default must be one of them, or it raises `ValueError`.
 
 ### `Choice` (frozen dataclass)
 
-`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), check: Callable[[], str] | None = None, crew: tuple[CrewRole, ...] = (), models: Callable[[], Sequence[Model]] | None = None)`
+`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), check: Callable[[], str] | None = None, crew: tuple[CrewRole, ...] = (), models: Callable[[], Sequence[Model]] | None = None, connection: Connection | None = None)`
 
 One value a parameter can have. `value` is what a run gets; the panel shows the others.
 `check` returns what stops it from being used here and what to do, or `""`. The panel calls
 it in the background and holds **Run** on a problem. It should raise if it can't tell.
 `crew` and `models` are for the model picker: the roles, and a function that returns the models
 they could have. It should raise or return an empty list if it can't tell.
+`connection` is for an AI that has to be told where it is reached. The model picker then has a
+place to connect it, and a role in `crew` whose `model` is `""` uses the one chosen there.
+
+### `Connection` (protocol)
+
+What the panel needs of a connection. It draws what the `Link` says, and knows nothing else.
+
+- `usual() -> str` is the model that was chosen, or `""`. It must be quick.
+- `show() -> Link` is where the connection has got to.
+- `connect(given: Mapping[str, str]) -> Link` uses what was typed: each `Box`'s name and text.
+  An empty secret box leaves what was kept.
+- `choose(model: str) -> Link` has that model do the work.
+
+The last three can take seconds. They say what went wrong in the `Link`, and don't raise.
+`astromech.connections` keeps what was typed, in one file. On Linux and macOS only its owner
+can read it. On Windows it has the permissions of the folder it is in, so others who can read
+that folder can read it, and keys in it are plain text. It is read and written with
+`kept(section)` and `keep({section: values})`. The panel says where that file is, in
+`ASTROMECH_DROID_CONNECTIONS`.
+
+### `Link` and `Box` (frozen dataclasses)
+
+`Link(on: bool, brief: str, says: str, boxes: tuple[Box, ...] = (), models: tuple[Model, ...] = (), model: str = "", risk: Risk = "", note: str = "")`
+
+`Box(name: str, label: str, value: str = "", secret: bool = False, kept: bool = False, hint: str = "")`
+
+A `Link` is `on` when the AI can be used. `boxes` are what to type about where it is, and
+`models` are those it has there. Never put a secret in a `Box`: `kept` says that there is one.
+
+`Risk` is `Literal["", "some", "high"]`, and `risk` colours the lamp while the AI can still be
+used: `""` is green, `"some"` yellow and `"high"` red. `note` is what else is worth knowing,
+drawn under `says`.
 
 ### `CrewRole` (frozen dataclass)
 

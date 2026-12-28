@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -28,13 +28,15 @@ import astromech
 from astromech import cli
 from astromech.audit import StoredAuditRecord
 from astromech.cli import EXIT_USAGE, main
-from astromech.models import Choice, CrewRole, Details, Model
+from astromech.models import Box, Choice, CrewRole, Details, Link, Model
 from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
 from astromech.panel.crews import Crews
 from astromech.panel.driver import Commands
+from astromech.panel.kept import Kept
 from astromech.panel.limits import (
-    DROIDS, READERS, SPLICE, Limits, from_claude, from_codex, from_gemini, from_grok,
+    DROIDS, READERS, SPLICE, UNLIMITED, Limits, from_claude, from_codex, from_gemini,
+    from_grok,
 )
 from astromech.panel.server import _PAGES
 from astromech.panel.times import Times, read_times
@@ -99,9 +101,17 @@ def open_panel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Open:
 
     def open_it(*argv: str, name: str = "runbook") -> Driver:
         out = io.StringIO()
-        code = main(["ui", f"--runbook={module}:{name}", *argv], environ={}, stdout=out)
-        assert code == 0, out.getvalue()
-        return opened[-1]
+        # The panel tells its runs where the droids are reached; this test is not one.
+        before = os.environ.get("ASTROMECH_DROID_CONNECTIONS")
+        try:
+            code = main(["ui", f"--runbook={module}:{name}", *argv], environ={}, stdout=out)
+            assert code == 0, out.getvalue()
+            return opened[-1]
+        finally:
+            if before is None:
+                os.environ.pop("ASTROMECH_DROID_CONNECTIONS", None)
+            else:
+                os.environ["ASTROMECH_DROID_CONNECTIONS"] = before
 
     return open_it
 
@@ -232,6 +242,62 @@ def test_the_runbooks_own_log_says_who_is_talking(open_panel: Open, tmp_path: Pa
     assert again["restarted"] and len(again["lines"]) == len(first["lines"])
 
 
+def _both_logs(tmp_path: Path, printed: str, own: Sequence[tuple[int, str]]) -> Driver:
+    """A run with these printed lines, and these in its own log at this many seconds."""
+    driver = _with_status(tmp_path, outcome="failed")
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    driver._log_folder, driver._run_id = folder, "run-1"
+    driver._log = driver._log_for("run-1")
+    driver._log.parent.mkdir(parents=True, exist_ok=True)
+    driver._log.write_text(printed, encoding="utf-8")
+    began = datetime(2026, 1, 1, tzinfo=timezone.utc).astimezone()
+    (folder / "run-1.log").write_text("".join(
+        f'<![LOG[{text}]LOG]!><time="{at:%H:%M:%S}.000+0" date="{at:%m-%d-%Y}" component="Coder" '
+        'context="" type="1" thread="1" file="">\n'
+        for seconds, text in own for at in [began + timedelta(seconds=seconds)]), encoding="utf-8")
+    return driver
+
+
+def test_from_the_start_both_logs_are_in_the_order_things_happened(tmp_path: Path) -> None:
+    driver = _both_logs(tmp_path, "\n".join([
+        "WARNING: first of all", "Stage 1 of 2: a started", "a printed this", "Stage 1 of 2: a done in 5s",
+        "Stage 2 of 2: b started", "ERROR astromech.runner: it broke", "Traceback",
+        "Stage 2 of 2: b stopped after 2s, outcome unknown: it broke", "ERROR: look", ""]),
+        [(2, "in a"), (12, "in b"), (13, "in b too")])
+    driver._read_trail = lambda run_id: _trail(
+        (0, "run-started"), (1, "stage-intent-recorded", "a"), (6, "stage-completed", "a"),
+        (10, "stage-intent-recorded", "b"), (14, "stage-error", "b"))
+    lines = driver.lines("")["lines"]
+    assert [(line["who"], line["text"], line["level"]) for line in lines] == [
+        ("Run", "WARNING: first of all", 2), ("Run", "a printed this", 1), ("Coder", "in a", 1),
+        ("Run", "ERROR astromech.runner: it broke", 3), ("Run", "Traceback", 1),
+        ("Coder", "in b", 1), ("Coder", "in b too", 1),
+        ("Run", "Stage 2 of 2: b stopped after 2s, outcome unknown: it broke", 1),
+        ("Run", "ERROR: look", 3)]
+    driver._read_trail = lambda run_id: []  # nobody knows when: they are all there still
+    assert len(driver.lines("")["lines"]) == len(lines)
+
+
+def test_the_scomp_trace_window_has_every_line_the_monitor_does(tmp_path: Path) -> None:
+    driver = _both_logs(tmp_path, "WARNING: careful\nStage 1 of 1: a started\n", [(1, "hello")])
+    board = Board(driver)
+    first = board.trace("0")
+    assert first["log"] == str(tmp_path / "logs" / "run-1.log") and not first["restarted"]
+    assert first["lines"] == board.lines("", (0, 0))["lines"]
+    assert [line["text"] for line in first["lines"]] == ["WARNING: careful", "hello"]
+    assert board.trace(first["position"])["lines"] == []
+    assert driver._log is not None
+    with driver._log.open("a", encoding="utf-8") as file:
+        file.write("ERROR: it broke\n")
+    news = board.trace(first["position"])
+    assert [line["text"] for line in news["lines"]] == ["ERROR: it broke"] and not news["restarted"]
+    driver._log.write_text("", encoding="utf-8")
+    again = board.trace(news["position"])
+    assert again["restarted"] and [line["text"] for line in again["lines"]] == ["hello"]
+    assert Board().trace("0")["lines"] == [] and Board().trace("5,5")["restarted"]
+
+
 def test_a_run_id_cannot_point_at_another_log(tmp_path: Path) -> None:
     (tmp_path / "secret.log").write_text("hidden\n", encoding="utf-8")
     (tmp_path / "logs").mkdir()
@@ -350,6 +416,11 @@ def test_nobody_can_carry_on_from_the_page_when_the_outcome_is_unknown(tmp_path:
 def _change(state: str) -> dict[str, Any]:
     return {"id": "change", "state": state, "approved_by": "ann",
             "reversibility": "irreversible"}
+
+
+def test_a_failure_is_told_without_the_ledgers_word_for_it(tmp_path: Path) -> None:
+    driver = _with_status(tmp_path, outcome="failed", message="lro-failed: the disk is full")
+    assert driver.now()["message"].startswith("the disk is full")
 
 
 def test_a_failed_stage_that_cant_be_undone_says_to_check_first(tmp_path: Path) -> None:
@@ -771,11 +842,157 @@ def test_picks_that_cannot_be_saved_leave_the_others_alone(
     assert [file.name for file in tmp_path.iterdir()] == ["droid-crews.json"]
 
 
+# -- where the droids are reached ----------------------------------------------- #
+
+class _Pretend:
+    """A connection of no AI in particular: the panel knows only this much of any."""
+
+    def __init__(self) -> None:
+        self.model = ""
+        self.given: list[Mapping[str, str]] = []
+        self.busy: Callable[[], None] = lambda: None
+
+    def usual(self) -> str:
+        return self.model
+
+    def show(self) -> Link:
+        return Link(bool(self.model), "Connected", "", (Box("key", "Key", secret=True, kept=True),),
+                    (Model("m1", "M1"),), self.model)
+
+    def connect(self, given: Mapping[str, str]) -> Link:
+        self.busy()
+        self.given.append(given)
+        return self.choose("m1")
+
+    def choose(self, model: str) -> Link:
+        self.model = model
+        return self.show()
+
+
+def _connecting(tmp_path: Path, **more: Any) -> tuple[Driver, _Pretend]:
+    link = _Pretend()
+    driver = _with_status(tmp_path, outcome="succeeded")
+    roles = (CrewRole("coder", "Coder", "", "", "high"), CrewRole("other", "Other", "", "own", "low"))
+    driver._fields = (Field("models", choices=(
+        Choice("Qwen", crew=roles, connection=link, **more), Choice("Codex", crew=roles))),)
+    return driver, link
+
+
+def test_a_droid_is_connected_without_the_panel_knowing_how(tmp_path: Path) -> None:
+    driver, link = _connecting(tmp_path)
+    board = Board(driver)
+
+    def shown() -> list[dict[str, Any]]:
+        choices: list[dict[str, Any]] = board.about()["droids"]["choices"]
+        return choices
+
+    assert [(one["connects"], [role["model"] for role in one["crew"]]) for one in shown()] == [
+        (True, ["", "own"]), (False, ["", "own"])]
+    assert "connection" not in json.dumps(shown())
+    said = board.connect("Qwen", {"key": "k"})
+    assert said["on"] and said["boxes"][0]["kept"] and link.given == [
+        {"key": "k"}]
+    assert [role["model"] for role in shown()[0]["crew"]] == ["m1", "own"]  # only where none was
+    assert board.choose_model("Qwen", "m2")["model"] == "m2" == board.connection("Qwen")["model"]
+    with pytest.raises(Refused, match="has no connection to set"):
+        board.connection("Codex")
+    with pytest.raises(Refused, match="has no connection to set"):
+        board.connect("Nobody", {})
+
+
+def test_the_panel_goes_on_while_a_droid_is_being_connected(tmp_path: Path) -> None:
+    driver, link = _connecting(tmp_path)
+    board = Board(driver)
+    free: list[bool] = []
+
+    def look() -> None:
+        free.append(board._lock.acquire(blocking=False))
+        if free[-1]:
+            board._lock.release()
+
+    def busy() -> None:
+        other = threading.Thread(target=look)  # the page asks on another thread
+        other.start()
+        other.join()
+
+    link.busy = busy
+    board.connect("Qwen", {})
+    assert free == [True]
+
+
+def test_a_connection_cannot_change_under_a_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver, link = _connecting(tmp_path)
+    state = {"state": "running"}
+    monkeypatch.setattr(driver, "now", lambda: state)
+    board = Board(driver)
+    with pytest.raises(Refused, match="A run is going"):
+        board.connect("Qwen", {})
+    with pytest.raises(Refused, match="A run is going"):
+        board.choose_model("Qwen", "m1")
+    assert link.model == ""
+    state["state"] = "failed"
+    assert board.connect("Qwen", {})["on"]
+
+
+def test_what_was_known_of_a_droid_is_asked_again_once_it_is_connected(tmp_path: Path) -> None:
+    has, problem = ["old"], [""]
+    driver, _ = _connecting(
+        tmp_path, models=lambda: [Model(has[0], has[0])], check=lambda: problem[0])
+    board = Board(driver)
+
+    def known() -> tuple[list[str], dict[str, str]]:
+        board.checks(ask=True)
+        while (said := board.checks(ask=False))["asking"]:
+            time.sleep(.01)
+        return [one["value"] for one in board.models("Qwen")["models"]], said["problems"]
+
+    assert known() == (["old"], {})
+    has[0], problem[0] = "new", "it broke"
+    assert known() == (["old"], {})  # a good answer is good for a while
+    board.connect("Qwen", {})
+    assert known() == (["new"], {"Qwen": "it broke"})
+
+
+def test_a_check_that_was_going_when_its_droid_was_connected_is_made_again() -> None:
+    checks, going, go_on = Checks(), threading.Event(), threading.Event()
+    answers = ["", "it broke"]
+
+    def check() -> str:
+        said = answers.pop(0)
+        going.set()
+        assert go_on.wait(10)
+        return said
+
+    checks.of({"Qwen": check}, True)
+    assert going.wait(10)
+    checks.forget([check])
+    go_on.set()
+    while checks.of({"Qwen": check}, False)["asking"]:
+        time.sleep(.01)
+    assert checks.of({"Qwen": check}, False)["problems"] == {"Qwen": "it broke"}
+
+
+def test_an_answer_from_before_it_was_forgotten_is_not_kept() -> None:
+    kept = Kept()
+
+    def old() -> list[str]:
+        kept.forget("Qwen")  # the setup changes while this is on its way
+        return ["old"]
+
+    assert kept.of("Qwen", old) == ["old"]
+    assert kept.of("Qwen", lambda: ["new"]) == ["new"]
+    assert kept.of("Qwen", lambda: ["newer"]) == ["new"]
+
+
 def test_splice_is_a_mix_of_the_others() -> None:
     splice = next(choice for choice in MODELS.choices if choice.value == SPLICE)
     ais = [one for one in MODELS.choices if one.crew and one is not splice]
     assert SPLICE not in READERS
-    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais} == set(READERS)
+    # Splice mixes the AIs that have crews of their own: the readers, and the two that
+    # have to be connected.
+    assert {choice.value for choice in ais} == set(READERS) | set(UNLIMITED)
+    assert {role.ai for role in splice.crew} <= {choice.value for choice in ais}
     assert not any(role.ai for choice in ais for role in choice.crew)
 
 
@@ -822,7 +1039,7 @@ def test_every_file_the_page_needs_is_installed_with_it() -> None:
 
 def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
     for name in ("droidhold.js", "droidhologram.js", "droidmachine.js", "droidhold.css",
-                 "modelpicker.js", "modelpicker.css", "page.html"):
+                 "modelpicker.js", "modelpicker.css", "connection.js", "page.html"):
         text = (PANEL / name).read_text(encoding="utf-8")
         assert not re.search(r"<style|\sstyle=|\son\w+=\"|data:audio|;base64,", text), name
 
@@ -1070,7 +1287,8 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
         status, body = _ask(server, "GET", f"/{picture}", X_Astromech_Key="")
         assert status == 200 and body[8:12] == b"WEBP"
     for key in ("", "wrong", server.key + "x", "caf\u00e9"):
-        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1", "/models?of=Codex"):
+        for path in ("/about", "/now", "/picture", "/image?id=1", "/checks?ask=1",
+                     "/models?of=Codex", "/connection?of=Qwen"):
             assert _ask(server, "GET", path, X_Astromech_Key=key)[0] == 403
         assert _ask(server, "POST", "/new", {"run_id": "7"}, X_Astromech_Key=key)[0] == 403
     assert json.loads(_ask(server, "GET", "/now")[1])["run_id"] == "7"
@@ -1082,7 +1300,7 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
     kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
-    assert sum(name.endswith(".mp3") for name in parts) == 6
+    assert sum(name.endswith(".mp3") for name in parts) == 7
     for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]
@@ -1116,6 +1334,20 @@ def test_the_page_can_keep_a_droids_picks(
     assert kept == [("Codex", "coder=sol:low")]
 
 
+def test_the_page_can_show_and_change_a_connection(
+    server: PanelServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pressed: list[tuple[Any, ...]] = []
+    for name in ("connection", "connect", "choose_model"):
+        monkeypatch.setattr(server.board, name, lambda *given, name=name: pressed.append(
+            (name, *given)))
+    assert _ask(server, "GET", "/connection?of=Qwen")[0] == 200
+    assert _ask(server, "POST", "/connect", {"droid": "Qwen", "given": {"key": "k"}})[0] == 200
+    assert _ask(server, "POST", "/choose-model", {"droid": "Qwen", "model": "m"})[0] == 200
+    assert pressed == [("connection", "Qwen"), ("connect", "Qwen", {"key": "k"}),
+                       ("choose_model", "Qwen", "m")]
+
+
 @pytest.mark.parametrize("path, body", [
     ("/start", {"page": 0, "parameters": {"who": 1}, "resource": "demo"}),
     ("/start", {"page": 0, "parameters": ["who"], "resource": "demo"}),
@@ -1129,6 +1361,11 @@ def test_the_page_can_keep_a_droids_picks(
     ("/use-group", {"page": 0, "id": 1, "used": True, "runbook": None}),
     ("/keep-crew", {"droid": "Nobody", "crew": ""}),
     ("/keep-crew", {"droid": "Codex", "crew": 1}),
+    ("/connect", {"droid": "Qwen"}),
+    ("/connect", {"droid": "Qwen", "given": ["x"]}),
+    ("/connect", {"droid": "Qwen", "given": {"key": 1}}),
+    ("/connect", {"droid": 7, "given": {}}),
+    ("/choose-model", {"droid": "Qwen", "model": 1}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": [["Repo"]]}),
     ("/save-group", {"version": 0, "name": "a", "id": None, "variables": {"Repo": "x"}}),
     ("/save-group", {"version": 0, "name": "a", "id": True, "variables": []}),

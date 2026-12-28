@@ -101,7 +101,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from . import __version__, groupcommands, trips
+from . import __version__, connections, groupcommands, trips
 from .approvals import Approval, ApprovalLog, Repin
 from .audit import (
     AuditEmitter,
@@ -1560,6 +1560,8 @@ def cmd_ui(
         raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
     svc = services()
     crews = Path(os.path.abspath(args.sqlite_path)).parent / "droid-crews.json"
+    # Where the droids are reached. The panel's own checks and the runs it starts read it too.
+    os.environ[connections.FILE_ENV] = str(crews.with_name("droid-connections.json"))
     if args.runbook:
         only = Book("", args.runbook, args.resource or "", given, {}, args.log_folder, {})
         board = Board(_open_book(args, svc, only, run_id=args.run_id), crews=crews)

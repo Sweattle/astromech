@@ -278,11 +278,12 @@ const model = (value, newer = "", efforts = ["low", "medium", "high"]) => ({ val
 const CREW = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["enforcer", "new", "high", "coder"]];
 
 // Some droids have a crew. `value` is what the crew box starts with.
-async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
+async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, connects = [], models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
   const about = runbook(ais);
   about.droids.value = about.fields[0].value = picked;
-  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot"].includes(one.value))) {
+  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot", "Qwen"].includes(one.value))) {
     choice.details = { title: choice.value, maker: "", rows: [], note: "" };
+    choice.connects = connects.includes(choice.value);
     choice.crew = crew.map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
   }
   about.fields.push({ name: "crew", value, by_variable: byVariable });
@@ -677,7 +678,11 @@ test("Splice says so when no limit can be read", async () => {
 test("a later runbook shows the crew that the run has", async () => {
   const { page } = await spliced({ value: "coder=ClaudeCode/sonnet:low", locked: true });
   assert.match(wordsOf(page, "Splice"), /coder: sonnet, low effort.*1 changed for this run/);
-  assert.equal(page.$("droid-bay").querySelector(".press").hidden, true);
+  const face = page.$("droid-bay").querySelector(".press");
+  assert.deepEqual([face.hidden, face.getAttribute("aria-disabled")], [false, "true"]);  // to point at, not to press
+  face.click();
+  await page.settle();
+  assert.equal(page.$("models").open, false);
 });
 
 // -- what is kept for next time ------------------------------------------------- //
@@ -784,6 +789,23 @@ test("the medallion can't be pressed without a crew, or while a run has it", asy
   assert.equal(page.$("models").open, false);
 });
 
+test("the medallion says who has each role in a runbook that can't change them", async () => {
+  const about = runbook(["Codex"]);
+  about.droids.choices[0].crew = [{ value: "coder", name: "coder", description: "", model: "sol", effort: "low", reviews: "", ai: "" }];
+  about.droids.choices[0].details = { title: "Codex", maker: "", rows: [], note: "" };
+  const { page } = await opened({ about });
+  const face = page.$("droid-bay").querySelector(".press");
+  const shows = () => [face.hidden, face.dataset.value, face.getAttribute("aria-disabled")];
+  assert.deepEqual(shows(), [false, "Codex", "true"]);
+  page.answers = { ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Codex" } }), about };
+  await page.second();
+  assert.deepEqual(shows(), [false, "Codex", "true"]);
+  assert.match(wordsOf(page, "Codex"), /coder: sol, low effort/);
+  face.click();
+  await page.settle();
+  assert.equal(page.$("models").open, false);
+});
+
 test("New job is offered for a set, and asks before leaving finished work behind", async () => {
   const about = { ...runbook(), set: { name: "s", at: 0, runbooks: ["Plan", "Build"], environments: [] } };
   const boards = [{ state: "succeeded", stages: [] }, { state: "ready", stages: [] }];
@@ -820,4 +842,211 @@ test("the centre panel names the runbook, and keeps a command behind Show fix", 
   assert.equal(page.$("command").hidden, true);
   page.$("show-fix").send("click");
   assert.equal(page.$("command").hidden, false);
+});
+
+// -- where a droid is reached -------------------------------------------------- //
+
+// What the server says of a connection. The page draws whatever it is given, so these aren't
+// the boxes of any real droid.
+const box = (name, more = {}) => ({ name, label: name.toUpperCase(), value: "", secret: false, kept: false, hint: "", ...more });
+const link = (more = {}) => ({
+  on: false, brief: "Not connected", says: "Say where.", models: [], model: "",
+  boxes: [box("where", { value: "http://usual", hint: "Such as this" }), box("secret", { secret: true, hint: "If it has one" })], ...more,
+});
+const two = [model("m-1"), model("m-2")];
+
+// The picker, open on a droid that has to be connected and isn't.
+async function unlinked(more = {}) {
+  const all = await crewed({
+    ais: ["Qwen", "Codex"], picked: "Qwen", connects: ["Qwen"], crew: CREW.map(([role, , ...rest]) => [role, "", ...rest]), models: () => ({ models: [] }), ...more });
+  const { page } = all, about = page.answers.about();
+  page.answers.checks = checked({ Qwen: "Qwen isn't connected" });
+  page.answers.connection = () => link();
+  page.hear({ type: "focus" });  // it asks again what stops each droid
+  await page.settle();
+  await all.open();
+  const sees = (id) => page.$(id).children.map((row) => row.children[1].textContent);
+  const type = (label, text) => {
+    const input = page.$("link-boxes").children.find((row) => row.textContent === label).children[1];
+    input.value = text;
+    input.send("input");
+  };
+  // From now on the server has the droid connected, with this as its usual model.
+  const connectedAs = (usual) => {
+    const now = structuredClone(about);
+    for (const role of now.droids.choices[0].crew) role.model = usual;
+    Object.assign(page.answers, { about: () => now, checks: checked(), models: () => ({ models: two }) });
+  };
+  const connect = async () => { page.$("link-pane").send("submit"); await page.settle(); };
+  const holds = () => page.$("link-boxes").children.map((row) => row.children[1]).map(({ type: kind, value, placeholder }) => [kind, value, placeholder]);
+  return { ...all, sees, type, holds, connect, connectedAs };
+}
+
+test("a droid that isn't connected opens on its connection, and one with none has no tile", async () => {
+  const { page, start, holds } = await unlinked();
+  assert.equal(start.disabled, true);
+  assert.equal(page.$("models").open, true);
+  assert.deepEqual(["link", "link-pane", "connect", "role-pane", "usual"].map((id) => page.$(id).hidden), [false, false, false, true, true]);
+  assert.equal(page.$("link-says").textContent, "Say where.");
+  assert.equal(page.$("link-brief").textContent, "Not connected");
+  assert.ok(page.$("link-bulb").classList.contains("bad"));
+  assert.deepEqual(holds(), [["text", "http://usual", "Such as this"], ["password", "", "If it has one"]]);
+  assert.equal(page.$("link-models").hidden, true);
+  assert.match(page.$("crew").textContent, /No model yet/);
+  assert.match(wordsOf(page, "Qwen"), /planner: No model yet\./);
+
+  const codex = await crewed();
+  await codex.open();
+  assert.deepEqual(["link", "link-pane", "role-pane"].map((id) => codex.page.$(id).hidden), [true, true, false]);
+});
+
+test("connecting, then picking a model, lets Run go and gives every role that model", async () => {
+  const { page, start, press, sees, type, connect, connectedAs, sent } = await unlinked();
+  page.answers.connect = () => link({ models: two, says: "Pick one.", brief: "Pick a model" });
+  type("SECRET", " s3cret ");
+  await connect();
+  assert.deepEqual(page.asked.find((one) => one.name === "connect").body, { droid: "Qwen", given: { where: "http://usual", secret: "s3cret" } });
+  assert.deepEqual(sees("link-models"), ["M-1", "M-2"]);
+  assert.equal(start.disabled, true);
+
+  page.answers["choose-model"] = () => link({ on: true, models: two, model: "m-2", says: "Connected.", brief: "Connected" });
+  connectedAs("m-2");
+  press("link-models", 1);
+  await page.settle();
+  assert.deepEqual(page.asked.find((one) => one.name === "choose-model").body, { droid: "Qwen", model: "m-2" });
+  assert.equal(start.disabled, false);  // nobody had to leave the window and come back
+  assert.ok(page.$("link-bulb").classList.contains("good"));
+  assert.equal(page.$("crew-words").textContent, "");
+  assert.match(page.$("crew").textContent, /plannerM-2high effort/);
+
+  press("crew", 0);  // the lit role: pressing it leaves the connection
+  assert.deepEqual(["link-pane", "role-pane"].map((id) => page.$(id).hidden), [true, false]);
+  assert.deepEqual(sees("model-list"), ["M-1", "M-2"]);
+  press("model-list", 0);
+  assert.equal(await sent(), "planner=m-1:high");  // only what isn't usual
+});
+
+test("what was typed outlasts a refusal, and a secret is never shown", async () => {
+  const { page, type, holds, connect } = await unlinked();
+  type("WHERE", "http://mine");
+  type("SECRET", "s3cret");
+  page.answers.connect = () => link({ says: "It refused the key." });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "It refused the key.");
+  assert.deepEqual(holds(), [["text", "http://mine", "Such as this"], ["password", "s3cret", "If it has one"]]);
+
+  page.answers.connect = () => link({
+    on: true, models: [model("m-1")], model: "m-1", says: "Connected.",
+    boxes: [box("where", { value: "http://mine" }), box("secret", { secret: true, kept: true })] });
+  await connect();
+  assert.deepEqual(holds(), [["text", "http://mine", ""], ["password", "", "Kept. Type to replace it"]]);
+});
+
+test("the key to press next is the one that is lit", async () => {
+  const { page, press, type, connect, connectedAs } = await unlinked();
+  const keys = () => ["connect", "models-done"].map((id) => [page.$(id).textContent, page.$(id).classList.contains("main")]);
+  const lit = () => keys().map(([, on]) => on);
+  assert.deepEqual(keys()[0], ["Connect", true]);
+  page.answers.connect = () => link({ models: two, says: "Pick one.", brief: "Pick a model" });
+  await connect();
+  assert.equal(keys()[0][0], "Check again");
+  assert.deepEqual(lit(), [false, false]);  // a model has to be picked first
+
+  page.answers["choose-model"] = () => link({ on: true, models: two, model: "m-1" });
+  connectedAs("m-1");
+  press("link-models", 0);
+  await page.settle();
+  assert.deepEqual(lit(), [false, true]);
+  type("SECRET", "new");
+  assert.equal(keys()[0][0], "Connect");
+  assert.deepEqual(lit(), [true, false]);
+  type("SECRET", "");
+  assert.deepEqual(lit(), [false, true]);  // taken back, so there is nothing to use
+  type("WHERE", "http://other");
+  assert.deepEqual(lit(), [true, false]);
+  press("crew", 1);
+  assert.deepEqual(lit()[1], false);  // a role's own page is as it was
+});
+
+for (const [what, risk, brief, lamp] of [
+  ["isn't private", "some", "Not private", "some"], ["has no key", "high", "No key", "high"], ["is safe", "", "Connected", "good"],
+]) {
+  test(`a connection that works and ${what} says so on its tile, before it is opened`, async () => {
+    const { page, open } = await crewed({ ais: ["Qwen"], picked: "Qwen", connects: ["Qwen"] });
+    page.answers.connection = () => link({ on: true, risk, brief, says: "Mind this.", models: two, model: "m-1" });
+    await open();
+    assert.equal(page.$("link-pane").hidden, true);  // a role is showing
+    assert.equal(page.$("link-brief").textContent, brief);
+    assert.ok(page.$("link-bulb").classList.contains(lamp));
+    page.$("link-tile").click();
+    await page.settle();
+    assert.ok(page.$("link-screen").classList.contains(lamp));
+    assert.equal(page.asked.filter((one) => one.name === "connection").length, 1);
+    assert.ok(page.$("models-done").classList.contains("main"));  // it can still be used
+  });
+}
+
+test("each time the picker opens, it asks again how the connection is", async () => {
+  const { page, open } = await crewed({ ais: ["Qwen"], picked: "Qwen", connects: ["Qwen"] });
+  const tile = () => [page.$("link-brief").textContent, page.$("link-bulb").className];
+  page.answers.connection = () => link({ on: true, brief: "Connected", says: "Fine.", models: two, model: "m-1" });
+  await open();
+  assert.deepEqual(tile(), ["Connected", "bulb good"]);
+
+  page.$("models").close();
+  page.answers.connection = () => link({ says: "Nothing answers." });  // the server has stopped
+  await open();
+  assert.deepEqual(tile(), ["Not connected", "bulb bad"]);
+  page.$("link-tile").click();
+  await page.settle();
+  assert.equal(page.$("link-says").textContent, "Nothing answers.");
+});
+
+test("what else is worth knowing is under the warning, and goes with the answer it came in", async () => {
+  const { page, connect } = await unlinked();
+  const note = () => [page.$("link-note").hidden, page.$("link-note").textContent];
+  const none = [true, ""], noted = [false, "It lists 145."];
+  const answer = (more) => { page.answers.connect = () => link({ on: true, risk: "high", says: "No key.", models: two, model: "m-1", ...more }); };
+  assert.deepEqual(note(), none);  // an answer without one
+
+  answer({ note: "It lists 145." });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "No key.");
+  assert.deepEqual(note(), noted);
+
+  answer({ note: "" });
+  const asking = connect();
+  assert.deepEqual(note(), none);  // while it asks
+  await asking;
+  assert.deepEqual(note(), none);
+
+  answer({ note: "It lists 145." });
+  await connect();
+  assert.deepEqual(note(), noted);
+  page.answers.connect = noAnswer;
+  await connect();
+  assert.equal(page.$("link-says").textContent, "The panel isn't answering.");
+  assert.deepEqual(note(), none);
+});
+
+test("a connection the panel can't change says why, and stays as it was", async () => {
+  const { page, holds, connect } = await unlinked();
+  const before = holds();
+  page.answers.connect = () => ({ status: 409, body: { message: "A run is going" } });
+  await connect();
+  assert.equal(page.$("link-says").textContent, "A run is going");
+  assert.deepEqual(holds(), before);
+  page.answers.connect = noAnswer;
+  await connect();
+  assert.equal(page.$("link-says").textContent, "The panel isn't answering.");
+  assert.equal(page.$("connect").disabled, false);
+});
+
+test("a model with no efforts has no gauge, so it can't be set to what does nothing", async () => {
+  const { page, open, press } = await crewed({ models: () => ({ models: [model("new", "", []), model("old")] }) });
+  await open();
+  assert.deepEqual(["effort-word", "efforts"].map((id) => page.$(id).hidden), [true, true]);
+  assert.doesNotMatch(page.$("crew").children[0].textContent, /effort/);
+  press("crew", 1);
+  assert.equal(page.$("efforts").hidden, false);
 });

@@ -9,8 +9,8 @@
 It gets the latest code, has the Planner write the contract, then stops for you to
 read it: <run id>.contract.md in the state folder. The repo and the branch go in
 the contract, so Build and Release never ask for them. In a runbook set, keep them in a
-variable group. `--models Codex`, `--models Grok`, `--models Gemini` or `--models Copilot` has that AI do
-the work instead of Claude Code. `--parameter crew=coder=<model>:<effort>` changes what a
+variable group. `--models` with `Codex`, `Grok`, `Gemini`, `Copilot`, `Qwen` or `DeepSeek` has
+that AI do the work instead of Claude Code. `--parameter crew=coder=<model>:<effort>` changes what a
 role uses. `--models Splice` lets each role have its own AI, as in
 `--parameter crew=coder=Codex/<model>:<effort>`. All of that goes in the contract, so all
 three runbooks use the same AIs and models.

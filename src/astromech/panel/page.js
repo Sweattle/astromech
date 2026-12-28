@@ -289,6 +289,7 @@ function build() {
     else hold.disabled = true;  // an earlier runbook picked it, and its crew
     crew ??= ModelPicker.on({
       ask, play, changed: showCrew, light: (dialog) => hold.light(dialog), problems: () => problems, keep: keepCrew,
+      connected: renewDroids,
     });
     crewLoaded = true;
     if (crewField) boxes.set("crew", crew);
@@ -545,6 +546,17 @@ function keepCrew(value, text) {
     });
 }
 
+// A droid was connected, so it and any that share its connection can have other models, and
+// what holds Run may have been put right.
+async function renewDroids() {
+  startChecks();
+  const page = about.page;
+  try {
+    const { droids } = await ask("about");
+    if (about.page === page) crew.renew(droids?.choices.filter((choice) => choice.connects) ?? []);
+  } catch { /* the page says when nothing answers */ }
+}
+
 function showDroidWords() {
   $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
   $("droid-says").classList.toggle("held", hold.held !== "");
@@ -713,8 +725,9 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
-// The Droid hold's sounds, and how loud each is. "nope" is for a droid that can't be used.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8 };
+// The Droid hold's sounds and the toggles', and how loud each is. "nope" is for a droid that
+// can't be used.
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8, toggle: 0.6 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 async function getSounds() {
@@ -726,17 +739,23 @@ async function getSounds() {
 }
 
 // Gives how many milliseconds it takes to be heard, for a movement that keeps time with it.
-function play(name) {
+// A `rate` under 1 is slower and lower.
+function play(name, rate = 1) {
   if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return 0;
   if (navigator.userActivation?.hasBeenActive === false) return 0;  // it would wait, and sound at your first press
   wakeSpeaker();
   playing.get(name)?.stop();
-  const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name) });
+  const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name), playbackRate: rate });
   sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
   sound.start();
   playing.set(name, sound);
   return speaker.state === "running" ? Math.min(60, (speaker.outputLatency || 0) * 1000) : 0;
 }
+
+// Every toggle clicks as its cap lands, a little lower on the way back.
+document.addEventListener("change", ({ target }) => {
+  if (target.type === "checkbox" && target.closest(".tick")) play("toggle", target.checked ? 1 : 0.82);
+});
 
 function quiet() {
   for (const sound of playing.values()) sound.stop();
@@ -1627,6 +1646,7 @@ $("picker").addEventListener("keydown", (event) => {
 });
 $("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets",
   (name) => press("pick", { name })));
+
 // Scomp Trace opens in a window of its own. A browser that won't open one shows
 // the plain log over the panel instead.
 $("open-log").addEventListener("click", async () => {

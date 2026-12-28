@@ -113,11 +113,20 @@ const DroidHologram = (() => {
     const line = pen.createLinearGradient(70, 0, WIDE - 70, 0);
     line.addColorStop(0, "#8cc2ff00"); line.addColorStop(0.5, "#8cc2ffb0"); line.addColorStop(1, "#8cc2ff00");
     pen.fillStyle = line; pen.fillRect(70, 239, WIDE - 140, 1.5);
-    const rows = details?.rows ?? [];
-    rows.slice(0, 6).forEach(([who, what = "", how = ""], row) => {
+    const rows = (details?.rows ?? []).slice(0, 6);
+    const wide = (text, size, weight = 400) => {
+      pen.font = `${weight} ${size}px ${FONT}`;
+      return pen.measureText(text).width;
+    };
+    // The model gets what the longest role and effort leave it. A long name is written smaller,
+    // so it is squeezed less.
+    const from = 84 + Math.min(246, Math.max(0, ...rows.map(([who]) => wide(who, 27)))) + 16;
+    rows.forEach(([who, what = "", how = ""], row) => {
       const y = 279 + row * 37;
+      const room = WIDE - 84 - from - (how ? Math.min(140, wide(how, 24)) + 14 : 0);
+      const size = Math.max(20, Math.min(27, Math.floor(27 * room / wide(what, 27, 600))));
       write(who, 84, y, 27, "#d6e9ff", 246);
-      write(what, 346, y, 27, "#f1f8ff", how ? 184 : 330, 600);
+      write(what, from, y, size, "#f1f8ff", room, 600);
       write(how, WIDE - 84, y, 24, "#c9e2ff", 140, 400, "right");
     });
     if (!rows.length) {

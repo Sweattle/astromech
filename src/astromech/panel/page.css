@@ -194,8 +194,16 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 /* In the middle: the parameters, or what needs your OK */
 #circuit { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
 #heading-name, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
-#why, #command { max-height: 9em; overflow-y: auto; }  /* a long one can't shrink the whole panel */
-#command { display: block; padding-inline: 12px; }
+/* What the run says, and the command that puts it right, each on a small screen of its own. A
+   long one is scrolled with a metal slide in a slot, so it can't shrink the whole panel. */
+#why, #command { display: block; flex: none; max-height: 154px; margin: 0; padding: 8px 14px; overflow-y: auto; border: 12px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; font: 15px/1.45 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
+#command { color: var(--typed); text-shadow: none; }
+:is(#why, #command)::-webkit-scrollbar { width: 16px; }
+:is(#why, #command)::-webkit-scrollbar-button { display: none; }
+:is(#why, #command)::-webkit-scrollbar-track { margin: 3px; border-radius: 8px; background: linear-gradient(90deg, #000, #1d1f21 45%, #0a0a0a); box-shadow: inset 0 0 0 1px #000, inset 0 2px 5px #000; }
+:is(#why, #command)::-webkit-scrollbar-thumb { min-height: 34px; border: 2px solid #0000; border-radius: 8px; background: repeating-linear-gradient(#0000 0 3px, #0005 3px 4px, #fff3 4px 5px) center / 60% 15px no-repeat padding-box, linear-gradient(90deg, #55534e, #c9c6bd 40%, #8b8a86 65%, #3f3e3b) padding-box; }
+:is(#why, #command)::-webkit-scrollbar-thumb:hover { background: repeating-linear-gradient(#0000 0 3px, #0005 3px 4px, #fff3 4px 5px) center / 60% 15px no-repeat padding-box, linear-gradient(90deg, #6d6a63, #efece2 40%, #a9a7a1 65%, #55534e) padding-box; }
+@supports not selector(::-webkit-scrollbar) { #why, #command { scrollbar-color: #8b8a86 #141414; } }
 #heading-name { padding-inline: 0; margin-bottom: 4px; }
 #runbook-title:empty + .dash, #why:empty { display: none; }
 #run-id { display: block; font-size: 11px; color: var(--quiet); overflow-wrap: anywhere; }
@@ -265,8 +273,17 @@ input:disabled { opacity: .7; }
 .tick { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 0 0 10px; }
 .field-with-tick { min-width: 0; }
 #fields > .tick { grid-column: 1 / -1; }
-.tick input { flex: none; width: 56px; height: 25px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 13px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 100% 200%; }
-.tick input:checked { background-position: 0 100%; }
+/* A cap that slides in a slot, over a lamp that says ON. Its picture has the eleven places the
+   cap goes through side by side, and --cap (0 to 10) is the one it is at: a whole number, so it
+   never stops between two. The housing stays still. Held down, the cap takes up its
+   slack. Let go, it slides across, or back if you moved off it. */
+@property --cap { syntax: "<integer>"; inherits: false; initial-value: 0; }
+.tick input { --cap: 0; flex: none; width: 62px; height: 30px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 5px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) calc(var(--cap) * 10%) 0 / 1100% 100%; transition: --cap .16s cubic-bezier(.45, 0, .8, 1); }
+.tick input:checked { --cap: 10; }
+.tick input:active:enabled { --cap: 1; transition-duration: .04s; }
+.tick input:checked:active:enabled { --cap: 9; }
+.tick input:disabled { cursor: default; filter: brightness(.7) saturate(.7); }
+@media (prefers-reduced-motion: reduce) { .tick input { transition: none; } }
 #foot .tick { margin: 0; }
 
 /* On the right: the monitor and the lights */
@@ -322,8 +339,10 @@ input:disabled { opacity: .7; }
 #page-words.address { font-size: 12px; }
 /* A droid that can't be used: a title, and under it what to do */
 #page-words.nope { text-align: center; white-space: normal; overflow-wrap: normal; }
-#page-words.nope b { font-size: 17px; line-height: 1.3; text-transform: uppercase; }
-#page-words.nope small { display: block; margin-top: 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+#page-words.nope { padding: 10px 12px; }
+#page-words.nope b { font-size: 14px; line-height: 1.3; text-transform: uppercase; }
+/* The words under the hold have all of it, so a long one ends in dots here. */
+#page-words.nope small { display: -webkit-box; margin-top: 8px; font-size: 12px; line-height: 1.4; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
 #page-picture { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 /* A line that rolls down the glass now and then: page.js says when. */
 #sweep { position: absolute; left: 0; right: 0; top: -34px; height: 34px; z-index: 4; pointer-events: none; opacity: 0; mix-blend-mode: screen;

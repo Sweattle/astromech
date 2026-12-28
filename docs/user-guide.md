@@ -680,7 +680,7 @@ Fill in the boxes and choose **Run**. The stages and the log follow the run. At 
 gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
 and waits for **Approve**. While a stage runs, the middle
 button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to open [Scomp Trace](#scomp-trace) for the current run in its own window. It follows the panel from one run to the next, at a private address that stops working when the panel closes. A browser that won't open a window shows the plain log over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
+until you choose **Carry on**. Click the monitor to open [Scomp Trace](#scomp-trace) for the current run in its own window. It has everything the monitor does: the runbook's own log, and under **Run** what the command printed, such as warnings, errors and where it crashed. It follows the panel from one run to the next, at a private address that stops working when the panel closes. A browser that won't open a window shows the plain log over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. The Droid hold makes sounds as it moves. If you pick a droid that can't be used, because it isn't wired up, installed or signed in, **Failed** and **Needs you** light, a sound plays, and the small monitor says these aren't the droids you're looking for, and why, until you pick another. Press the comlink to mute them all, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -713,9 +713,11 @@ of its own, as before. It asks first if a runbook finished and the last one hasn
 while a run is going.
 
 **Droid hold** picks which AI does the work: **CC-2** is Claude Code, **C0-DX** is
-Codex, **GR-0K** is [Grok](#grok), and **GM-N1** is [Gemini](#gemini). **5P-LC** is Splice,
-which can have a different AI for each role. **QW-3N** (Qwen), **DP-S3k** (DeepSeek) and **C0-PLT** (GitHub Copilot) have
-their keys but can't run a job yet, and **Run** stays off while one is picked. Pick before you choose **Run**. The two keys swap
+Codex, **GR-0K** is [Grok](#grok), **GM-N1** is [Gemini](#gemini), and **C0-PLT** is
+[Copilot](#github-copilot-cli-and-fusion). **5P-LC** is Splice, which can have a different
+AI for each role. **QW-3N** (Qwen) and **DP-S3k** (DeepSeek) use a model you have somewhere,
+and have to be [connected](#connecting-qwen-and-deepseek) first. **Run** stays off while a
+picked droid isn't ready. Pick before you choose **Run**. The two keys swap
 between the droids you used last, and the **Droid Bay** latch brings out the rest. With the
 keyboard, use Tab and the arrow keys, Space or Enter to pick, and Escape to put the bay away.
 During a run the latch says **Locked**.
@@ -728,13 +730,14 @@ Press a role, then its model. You see the newest of each model, and **Older vers
 the rest. The words under the hold count what you changed, **Back to usual** undoes it, and
 each droid keeps its own choices. They are saved as you make them, in `droid-crews.json`
 beside the SQLite file, so they are there the next time you open the panel. A crew that a
-runbook set gives comes first. During a run it can't be pressed. The lists come from the AIs'
-own tools, which uses no tokens. Claude Code can't list its models, so those come with
-Astromech.
+runbook set gives comes first. It can't be pressed during a run, or in a later runbook such as
+Build, but pointing at it still shows who has each role. The lists come from the AIs' own tools,
+or from the endpoint for Qwen and DeepSeek, which uses no tokens. Claude Code can't list its
+models, so those come with Astromech.
 
-If a droid's tool isn't installed or is signed out, the hologram and the words under the hold
-say so and what to do, and **Run** stays off while that droid is picked. Sign in, come back to
-the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
+If a droid's tool isn't installed or is signed out, or it isn't connected, the hologram and the
+words under the hold say so and what to do, and **Run** stays off while that droid is picked.
+Sign in, come back to the window, and it looks again. It asks the tools themselves, which uses no tokens. If one
 gives no answer, because you are offline, say, the panel says nothing and Plan finds out.
 
 **Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI, then
@@ -749,12 +752,14 @@ The bars are your own limits with the AI you picked, for the last 5 hours and fo
 the week, and each light is 5%. If the AI's tool gives only one of them, there is one
 bar: not every account has both. Grok has one limit, for the week or the month, depending
 on your plan. The panel asks the tool every few minutes, which uses no tokens. A limit the
-panel can't read says "Not available", and so do both if the tool gives neither.
+panel can't read says "Not available", and so do both if the tool gives neither. They always do
+for Qwen and DeepSeek, as an endpoint doesn't say what is left.
 
 A runbook of your own gets these too:
 
 - **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
-  are any of `ClaudeCode`, `Codex`, `Grok`, `Gemini` and `Splice`.
+  are any of `ClaudeCode`, `Codex`, `Copilot`, `Grok`, `Gemini`, `Qwen`, `DeepSeek` and
+  `Splice`.
 - **The hologram** shows each choice's `details`, a
   [`Details`](api-reference.md#details-frozen-dataclass). Without any, it shows the
   name and the description.
@@ -801,6 +806,83 @@ A runbook of your own gets these too:
 | `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
 | `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
+
+#### Connecting Qwen and DeepSeek
+
+These two work with any endpoint that speaks the OpenAI chat completions API: a server on your
+own computer or another on your network, such as Ollama, LM Studio, llama.cpp or vLLM, or a
+service on the internet.
+Astromech runs the agent itself, so there is nothing else to install.
+
+Press the medallion. **Connection**, over the crew, has a lamp that shows how it is. Until the
+droid can be used, the picker opens there.
+
+| Lamp | Says | Meaning |
+| --- | --- | --- |
+| Green | Connected | It can be used |
+| Yellow | Not private | It can be used, but over `http` on your network |
+| Red | No key | It can be used, but so can anyone else on your network |
+| Red | Not connected, or Pick a model | It can't be used yet. The screen says what to do |
+| Blue | Connecting | The endpoint is being asked, as it is each time the picker opens |
+
+**Splice** has no lamp for these. Pick Qwen or DeepSeek itself to see how safe its connection is.
+
+1. Give the **Endpoint**, up to and with its `/v1` if it has one, such as
+   `http://localhost:11434/v1`. Give its **Key** if it needs one. Then press **Connect**.
+2. It is asked which models it has. With only one, that is it. Otherwise pick one, and it does
+   all of the work unless you change a role's. If the endpoint doesn't say, there is a box to
+   type their names in.
+
+Astromech has to know how much a model can read at once, or a long job can run out of room. If
+the endpoint doesn't say, there is a box for the **Context size**. If it doesn't say which
+efforts a model has, the picker shows none and none is asked for. If you know that it has some,
+type them in **Efforts**, such as `low, high`.
+
+What an address may be depends on where the model is:
+
+- **On your own computer,** `http` is fine, since nothing leaves it. These requests never go
+  through a proxy.
+- **On another computer of your network,** `http` works, but somebody who listens in could read
+  the key and what is sent. `https`, or an SSH tunnel to `localhost`, stops that. Give the server
+  a key, and one you use nowhere else: without it, anyone on the network can use the model.
+  If this computer uses a proxy, these requests go through it, unless `NO_PROXY` names the server.
+- **On the internet,** only `https` works.
+
+The address itself has to show that it is on your network, as the name isn't looked up. These
+do: private IP addresses, Tailscale's (`100.64.0.0/10`), names of one word, and names that end in
+`.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net`. For any other name, use the computer's
+IP address or `https`. With `https`, this computer has to trust the server's certificate, so add
+one that you made yourself to those it trusts.
+
+If any models were left out, it says under the screen how many the endpoint lists and why. It
+also says there if nobody gives the size of the model in use. Being on the list doesn't mean
+that your key may use a model: some services list everything to everyone, and only say no when
+one is asked for something.
+
+Each agent's part of the log says which model and effort were asked for, which model the
+endpoint says is answering, and how many tokens of thinking it reported. What the model thought
+is never logged.
+
+The model has to be able to call tools, and some servers need a setting for that: vLLM needs
+`--enable-auto-tool-choice` and a `--tool-call-parser`, for one.
+
+The agents get tools to read, search and list the project's files, and the Coder one to change
+them. Astromech does each of those things itself, and refuses anything outside the work copy or
+in `.git`. There is no tool that runs a command or goes online. What they read is sent to the
+endpoint.
+
+What you give is kept in `droid-connections.json` beside the SQLite file, and the key in it is
+plain text. On Linux and macOS no other user can read it. On Windows the folder's permissions
+decide who can, and that may include the accounts that Codex's sandbox runs its agents under. So
+keep the SQLite file in a folder that only you can open. Agents that run as you, such as Grok's,
+can still read it.
+
+A key is never shown, and one of 8 letters or more is taken out of any error the endpoint sends.
+An empty box keeps the key that is there, but only for the same address. If you change the
+address, even from `http` to `https`, type the key again. You can't connect while a run is going.
+
+From the command line, set `ASTROMECH_DROID_CONNECTIONS` to that file for Plan, Build and
+Release, and pass `--models Qwen` or `--models DeepSeek` to Plan. The team's limit is in tokens, as with Codex.
 
 ### Runbook sets
 
@@ -935,7 +1017,8 @@ coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
   has them all.
 - **The names are for the AI you pick,** so change `crew` when you change AI.
 - **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
-  `Codex`, `Grok`, `Gemini` or `Copilot`. A role you don't name keeps Claude Code's usual model.
+  `Codex`, `Grok`, `Gemini`, `Copilot`, `Qwen` or `DeepSeek`. A role you don't name keeps Claude
+  Code's usual model.
 - **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
   to tokens. Build stops to ask you at whichever comes first.
 
@@ -963,9 +1046,10 @@ one is refused.
 - **Before its first AI call,** Build checks that AI and those models again, and so does a
   Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
   run it again.
-- **Codex, Grok, Gemini and Copilot:** a model you don't have stops the run at the start.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
+- **Every other AI:** a model you don't have stops the run at the start. For Qwen and DeepSeek,
+  names you typed yourself can't be checked, so a wrong one stops the run when it is first used.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
 - **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and

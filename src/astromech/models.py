@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from types import MappingProxyType
-from typing import Callable, Iterator, Mapping, Sequence
+from typing import Callable, Iterator, Literal, Mapping, Protocol, Sequence
 
 _STAGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -112,6 +112,62 @@ class Model:
 
 
 @dataclass(frozen=True)
+class Box:
+    """Something to type about where an AI is reached. What is in a `secret` one is never
+    shown: `kept` says that there is something. Left empty, it stays as it was."""
+
+    name: str
+    label: str
+    value: str = ""
+    secret: bool = False
+    kept: bool = False
+    hint: str = ""
+
+
+# How unsafe a connection is to use as it is: not at all, somewhat, or very.
+Risk = Literal["", "some", "high"]
+
+
+@dataclass(frozen=True)
+class Link:
+    """Where an AI's connection has got to, for the panel to draw. It is `on` when the AI can
+    be used. `brief` is that in a word or two, and `says` is what to know or do next. Its
+    lamp shows the `risk`. `note` is what else is worth knowing, under that.
+
+    `boxes` are what to type about where it is. `models` are those it has there, and `model`
+    the one that does the work unless a role is given another."""
+
+    on: bool
+    brief: str
+    says: str
+    boxes: tuple[Box, ...] = ()
+    models: tuple[Model, ...] = ()
+    model: str = ""
+    risk: Risk = ""
+    note: str = ""
+
+
+class Connection(Protocol):
+    """How an AI that has to be told where it is reached is connected. The panel knows only
+    this much of it. `usual` must be quick. The others can take seconds, and say what went
+    wrong in the `Link` they give."""
+
+    def usual(self) -> str:
+        """The model that was chosen, or "" if none has been."""
+        ...
+
+    def show(self) -> Link: ...
+
+    def connect(self, given: Mapping[str, str]) -> Link:
+        """Use what was typed: each box's name and text."""
+        ...
+
+    def choose(self, model: str) -> Link:
+        """Have this model do the work."""
+        ...
+
+
+@dataclass(frozen=True)
 class CrewRole:
     """One role in an AI's team, with the model and effort it usually has. `value` is what
     the parameter called crew calls it, and `reviews` is the role whose work it judges.
@@ -139,7 +195,10 @@ class Choice:
 
     `crew` is the team this AI has, and `models` finds out which models it could have. The
     panel then has a picker for them, which fills in a parameter called crew. If `models`
-    can't tell it should raise, or give an empty list."""
+    can't tell it should raise, or give an empty list.
+
+    `connection` is for an AI that has to be told where it is reached. The picker then has a
+    place to connect it, and a role in `crew` with no model uses the one chosen there."""
 
     value: str
     name: str = ""
@@ -149,6 +208,7 @@ class Choice:
     check: Callable[[], str] | None = field(default=None, compare=False, repr=False)
     crew: tuple[CrewRole, ...] = ()
     models: Callable[[], Sequence[Model]] | None = field(default=None, compare=False, repr=False)
+    connection: Connection | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from ..groups import GroupError, Library, UsedGroup, read_library, write_library
+from ..models import Connection, Link
 from ..sets import (
     Book,
     RunbookSet,
@@ -490,6 +491,43 @@ class Board:
         """The models picked for this droid, for the next time the panel opens."""
         self._crews.keep(droid, crew)
 
+    # -- where the droids are reached ------------------------------------- #
+
+    # These can take seconds, so none of them holds the lock while it asks.
+
+    def connection(self, droid: str) -> dict[str, Any]:
+        """Where this droid's connection has got to."""
+        return asdict(self._connection(droid).show())
+
+    def connect(self, droid: str, given: Mapping[str, str]) -> dict[str, Any]:
+        """Connect it with what was typed."""
+        return self._change_link(droid, lambda link: link.connect(given))
+
+    def choose_model(self, droid: str, model: str) -> dict[str, Any]:
+        """Have this model do the droid's work, unless a role is given another."""
+        return self._change_link(droid, lambda link: link.choose(model))
+
+    def _connection(self, droid: str) -> Connection:
+        found = (self._of_droids(Driver.connections) or {}).get(droid)
+        if found is None:
+            raise Refused(f"{droid} has no connection to set.")
+        return found
+
+    def _change_link(self, droid: str, change: Callable[[Connection], Link]) -> dict[str, Any]:
+        """A run asks where its droid is at each call, so this can't change under one."""
+        link = self._connection(droid)
+        with self._lock:
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going, and it may use this. Connect when it has stopped.")
+        said = change(link)
+        # Droids can share part of a connection, so what was known of any of them may be old.
+        together = self._of_droids(Driver.connections) or {}
+        for one in together:
+            self._models.forget(one)
+        checks = self._of_droids(Driver.checks) or {}
+        self._checks.forget(check for one, check in checks.items() if one in together)
+        return asdict(said)
+
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is
         what the ones before it used, or else what the last job did, up to its end."""
@@ -588,6 +626,16 @@ class Board:
 
     def trace_log(self) -> Path | None:
         return self._drivers[self._at].trace_log() if self._drivers else None
+
+    def trace(self, position: str) -> dict[str, Any]:
+        """New lines for the Scomp Trace window. `position` is how much of each log it has:
+        what this gave it last time, or 0."""
+        first, _, second = position.partition(",")
+        if not self._drivers:
+            return {"log": "no-run-yet", "lines": [], "position": "0", "restarted": position != "0"}
+        said = self._drivers[self._at].trace((int(first), int(second or 0)))
+        printed, own = said.pop("after")
+        return {**said, "position": f"{printed},{own}"}
 
     # -- the picker ----------------------------------------------------- #
 

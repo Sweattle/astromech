@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import agent, codex, copilot, gemini, grok
+from . import agent, agentloop, codex, copilot, endpoint, gemini, grok
 from .agent import (
     CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, NEW_TOKENS, AgentStopped, Call, Role, ask_claude, count,
     log_tokens, problems_in,
 )
 from .agentlog import EXPLAIN, KEEP_POSTED
+from .endpoint import DROIDS, Droid
 from .runlog import RunLog
 
 
@@ -52,6 +53,13 @@ def _counted(name: str, ask_it: _Asks) -> Callable[[Call], dict[str, Any]]:
     return asked
 
 
+def _through_endpoint(droid: Droid) -> Vendor:
+    return Vendor(
+        _counted(droid.title, agentloop.ask),
+        lambda claude: problems_in(lambda: endpoint.not_ready(droid.value)),
+        lambda wanted: endpoint.unknown_models(droid.value, wanted))
+
+
 VENDORS = {
     CLAUDE_CODE: Vendor(
         ask_claude, lambda claude: problems_in(lambda: agent.not_ready(claude)),
@@ -67,7 +75,7 @@ VENDORS = {
     GEMINI: Vendor(
         _counted("Gemini", gemini.ask), lambda claude: problems_in(gemini.not_ready),
         gemini.unknown_models),
-
+    **{name: _through_endpoint(droid) for name, droid in DROIDS.items()},
 }
 
 

@@ -98,6 +98,7 @@
 
 /* The button over it can't be seen: droidhold.js moves the medallion instead. */
 #droid-bay .press { position: absolute; z-index: 3; left: 39.5%; top: 15.1%; width: 44.8%; aspect-ratio: 1; border-radius: 50%; }
+#droid-bay .press[aria-disabled="true"] { cursor: default; }
 #droid-bay .press:focus-visible { outline: none; }
 @media (forced-colors: active) { #droid-bay .press:focus-visible { outline: 2px solid; } }
 

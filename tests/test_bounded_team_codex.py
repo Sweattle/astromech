@@ -13,6 +13,7 @@ from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import build, codex
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
+from samples.cli.bounded_team.endpoint import DROIDS
 from samples.cli.bounded_team.roles import CREWS, MODELS, SPLICE, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
@@ -208,22 +209,19 @@ def test_codex_must_be_installed_and_signed_in(
 def test_there_is_a_crew_for_every_choice() -> None:
     teams = [choice for choice in MODELS.choices if choice.crew]
     assert [choice.value for choice in teams] == list(CREWS)
-    waiting = [choice for choice in MODELS.choices if not choice.crew]
-    assert [choice.value for choice in waiting] == ["Qwen", "DeepSeek"]
-    for choice in waiting:  # a droid with nothing to run holds Run, and says why
-        assert choice.check is not None and "isn't wired up yet" in choice.check()
-        with pytest.raises(PreIssuanceFailure):
-            crew(choice.value)
     for choice in teams:  # the panel's hologram says what each role really has
         team = CREWS[choice.value]
         roles = (team.planner, *team.team, team.lens_reviewer)
-        assert [row[2] for row in choice.details.rows] == [f"{role.effort} effort" for role in roles]
+        assert [row[2] for row in choice.details.rows] == [
+            f"{role.effort} effort" for role in roles if choice.connection is None]
+        assert (choice.connection is not None) == (choice.value in DROIDS)
         assert "Only the Coder can change files." in choice.details.note
     for name, one in CREWS.items():
         if name == SPLICE:
             continue
         assert {role.models for role in (one.planner, *one.team)} == {name}
-        assert one.coder.model != one.code_reviewer.model
+        if name not in DROIDS:  # these are one model for every role
+            assert one.coder.model != one.code_reviewer.model
     with pytest.raises(PreIssuanceFailure, match="--models ClaudeCode or Codex"):
         crew("Other")
 

@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -22,6 +23,7 @@ from astromech.runner import StageContext, StageOutput
 
 from .agent import CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, AgentStopped, BadAnswer, Role
 from .answers import list_in, tidy
+from .endpoint import DROIDS, real_effort
 from .roles import MODELS, RETRIES, SPLICE, crew, team_by_ai, terms
 from .runlog import Level, RunLog, Speaker
 from .setupcheck import (
@@ -55,6 +57,15 @@ _CONTROLS_CHECKS = {
     "makefile", "mypy.ini", "package.json", "pyproject.toml", "pytest.ini", "setup.cfg",
     "setup.py", "sitecustomize.py", "tox.ini",
 }
+
+_ENDPOINT_NOTES = (
+    "- What they read goes to the endpoint this droid is connected to. Unless that is your own "
+    "computer, your code leaves it",
+    "- They have only the tools listed, so they can't run commands or go online. Astromech runs "
+    "those tools itself: it reads and changes nothing outside the work copy, and nothing of Git's",
+    "- Only the Coder can change files",
+    "- The endpoint may count tokens, but doesn't say what they cost",
+)
 
 # What the owner should know before saying yes to that AI.
 _NOTES = {
@@ -92,6 +103,7 @@ _NOTES = {
         "choice is fixed in this contract; the separate effort setting does not apply to Fusion",
         "- Copilot reports tokens, not a dollar cost. Fusion can use several models per call",
     ),
+    **dict.fromkeys(DROIDS, _ENDPOINT_NOTES),
 }
 
 # Characters that can make a Markdown viewer hide or strike out text.
@@ -142,6 +154,7 @@ class WriteContract:
         models = ctx.parameters.get("models") or CLAUDE_CODE
         changes = ctx.parameters.get("crew", "")
         planner = crew(models, changes).planner
+        planner = replace(planner, effort=real_effort(planner.models, planner.model, planner.effort))
         log = open_log(ctx)
         job = read_job(ctx.parameters)
         # The setup check may have passed days ago, so look again.
@@ -163,6 +176,9 @@ class WriteContract:
 
         contract = {"job": job, "commit": commit, "planner": _describe(planner),
                     **plan, **terms(ctx.run_id, repo, branch, models, changes)}
+        for ai, members in team_by_ai(contract).items():
+            for member in members:
+                member["effort"] = real_effort(ai, member["model"], member["effort"])
         data = (json.dumps(contract, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         fingerprint = hashlib.sha256(data).hexdigest()
 
@@ -291,7 +307,7 @@ def as_markdown(contract: Mapping[str, Any], fingerprint: str, *, plain: bool = 
               "", "## Ideas you did not ask for (not part of the job)", "",
               *bullets(contract["suggestions"]),
               "", "## The team", "",
-              *(f"- {member['role']}: {member['model']}, {member['effort']} effort, up to "
+              *(f"- {member['role']}: {member['model']}, {_effort_words(member['effort'])}, up to "
                 f"{member['minutes']:g} minutes{a_call(member)} a call. "
                 f"Tools: {', '.join(member['tools'])}" for member in contract["team"]),
               *_notes(contract),
@@ -344,7 +360,11 @@ def _file_line(file: Mapping[str, Any], path: str) -> str:
 
 
 def _describe(role: Role) -> str:
-    return f"{role.speaker.value}, {role.model}, {role.effort} effort"
+    return f"{role.speaker.value}, {role.model}, {_effort_words(role.effort)}"
+
+
+def _effort_words(effort: str) -> str:
+    return f"{effort} effort" if effort else "no effort set"
 
 
 def write_whole(path: Path, data: bytes) -> None:

@@ -29,7 +29,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any, ParamSpec
+from typing import Any, ParamSpec, Protocol
 
 from astromech.processtree import ProcessTree, StopSignals, ask_program
 
@@ -55,7 +55,15 @@ _COUNTS = (
 _ANSWER_SECONDS = 60  # for a tool to answer about itself
 _LOOK_SECONDS = 0.2  # how often a wait stops to see whether it should go on
 _LAST_WORDS_SECONDS = 2  # for output that is still on its way when an agent has ended
-_working: set[ProcessTree] = set()  # the agents, on any thread
+
+
+class Working(Protocol):
+    """An agent at work: a program here, or a session on a server."""
+
+    def kill(self) -> None: ...
+
+
+_working: set[Working] = set()  # the agents, on any thread
 
 # The AIs that can do the work, as a runbook's `models` parameter and the contract say it.
 CLAUDE_CODE = "ClaudeCode"
@@ -325,8 +333,8 @@ def wait_for(calls: Collection[Future[Any]], signals: StopSignals) -> None:
             signals.check()
     except BaseException:
         while wait(calls, timeout=_LOOK_SECONDS).not_done:
-            for tree in list(_working):  # again and again: a call may just be starting one
-                tree.kill()
+            for agent in list(_working):  # again and again: a call may just be starting one
+                agent.kill()
         raise
 
 

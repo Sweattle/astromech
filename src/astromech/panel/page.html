@@ -12,6 +12,7 @@
 <script src="droidmachine.js" defer></script>
 <script src="droidhologram.js" defer></script>
 <script src="droidhold.js" defer></script>
+<script src="connection.js" defer></script>
 <script src="modelpicker.js" defer></script>
 <script src="page.js" defer></script>
 </head>
@@ -65,10 +66,10 @@
         <div>
           <h2 id="heading-name">Runbook: <span id="runbook-title"></span><span class="dash"> - </span>Status: <span id="state" role="status">Connecting</span></h2>
           <small id="run-id"></small>
-          <p id="why"></p>
         </div>
         <button id="new" type="button" class="plain" title="Put this runbook's run away" hidden>New run</button>
       </div>
+      <p id="why" tabindex="0" aria-label="What the run says"></p>
       <button id="show-fix" type="button" class="plain" aria-expanded="false" aria-controls="command" hidden>Show fix</button>
       <code id="command" hidden></code>
       <section id="needs-you" aria-labelledby="needs-you-title" hidden>
@@ -155,8 +156,19 @@
   <div id="models-body">
     <section id="crew-pane" aria-label="Crew">
       <div id="crew-who"><img id="crew-face" alt=""><div><b id="crew-ai"></b><small id="crew-maker"></small></div></div>
+      <div id="link" role="radiogroup" aria-label="Connection" hidden>
+        <button id="link-tile" type="button" class="crew-tile" role="radio"><i id="link-bulb" class="bulb"></i><b>Connection</b><small id="link-brief"></small></button>
+      </div>
       <div id="crew" role="radiogroup" aria-label="Roles"></div>
     </section>
+    <form id="link-pane" aria-labelledby="link-name" novalidate hidden>
+      <div id="link-head"><h3 id="link-name">Connection</h3><p id="link-who"></p></div>
+      <div id="link-screen"><i id="link-lamp" class="bulb"></i><p id="link-says" role="status"></p></div>
+      <p id="link-note" aria-live="polite" hidden></p>
+      <div id="link-boxes"></div>
+      <h3 id="link-model-word">Model</h3>
+      <div id="link-models" role="radiogroup" aria-labelledby="link-model-word"></div>
+    </form>
     <section id="role-pane" aria-labelledby="role-name">
       <div id="role-head"><div><h3 id="role-name"></h3><p id="role-does"></p></div><button id="spread" type="button" class="plain"></button></div>
       <div id="ais" role="radiogroup" aria-label="AI" hidden></div>
@@ -169,6 +181,7 @@
   <footer>
     <div id="crew-says"><span id="crew-words" role="status"></span><button id="use-newer" type="button" class="plain" hidden></button></div>
     <button id="usual" type="button" class="plain">Back to usual</button>
+    <button id="connect" type="submit" form="link-pane" class="plain main" hidden>Connect</button>
     <button id="models-done" type="button" class="plain">Done</button>
   </footer>
 </dialog>

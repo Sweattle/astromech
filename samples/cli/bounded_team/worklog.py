@@ -42,6 +42,7 @@ class WorkLog:
         self._tree = now
         if change and self._said:
             self.write(f"SAYS: {self._said}")
+            self._said = ""  # it can make several changes for the one reason
         for part in re.split(r"^diff --git .*\n", change, flags=re.MULTILINE)[1:]:
             self.write(_one_file(part))
 

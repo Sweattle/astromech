@@ -29,5 +29,13 @@ class Kept:
                     answer = find_out()
                 except Exception:  # noqa: BLE001 - it couldn't tell, whatever went wrong
                     answer = []
-                self._known[name] = time.monotonic(), answer
+                with self._lock:
+                    if self._locks.get(name) is lock:  # or else it was forgotten meanwhile
+                        self._known[name] = time.monotonic(), answer
             return answer
+
+    def forget(self, name: str) -> None:
+        """Ask again the next time. An answer that is still on its way isn't kept."""
+        with self._lock:
+            self._locks.pop(name, None)
+            self._known.pop(name, None)

@@ -221,8 +221,8 @@ const DroidHold = (() => {
     // The button over the medallion. It stays while the medallion turns, so the keyboard's
     // place isn't lost, and `busy` holds its press back.
     function showFace() {
-      // A droid that can't be used and has no picker still has its hologram here.
-      face.hidden = open || !(pressable || problemOf(shown));
+      // With nothing to press it for, as in a run, it still shows who the droid has for each role.
+      face.hidden = open || !(pressable || problemOf(shown) || known.get(shown)?.details);
       if (face.hidden || locked || !pressable) push(0);
       face.dataset.value = shown ?? "";  // whose hologram shows when it's pointed at
       face.setAttribute("aria-label", `${known.get(shown)?.name ?? ""}${pressable ? " models" : ""}`);

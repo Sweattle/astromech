@@ -39,6 +39,7 @@ _PAGES = {
     "/droidmachine.js": ("droidmachine.js", "text/javascript; charset=utf-8"),
     "/droidhologram.js": ("droidhologram.js", "text/javascript; charset=utf-8"),
     "/droidhold.js": ("droidhold.js", "text/javascript; charset=utf-8"),
+    "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
     "/modelpicker.css": ("modelpicker.css", "text/css; charset=utf-8"),
     "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
@@ -64,7 +65,7 @@ class PanelServer(LocalPageServer):
             if self._trace is None:
                 self._trace = ScompServer(
                     lambda: self.board.trace_log() or Path("no-run-yet"),
-                    secret=secrets.token_urlsafe(16))
+                    secret=secrets.token_urlsafe(16), read=self.board.trace)
                 threading.Thread(target=self._trace.serve_forever, daemon=True).start()
             return self._trace.page_url
 
@@ -101,7 +102,8 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits", "/models", "/checks"):
+                                  "/picture", "/image", "/limits", "/models", "/checks",
+                                  "/connection"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
@@ -127,6 +129,9 @@ class _Handler(LocalPageHandler):
             elif address.path == "/checks":  # it never waits for them
                 again = asked.get("ask") == ["1"]
                 self._answer(lambda: board.checks(again))
+            elif address.path == "/connection":
+                droid = asked.get("of", [""])[0]
+                self._answer(lambda: board.connection(droid))
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
@@ -175,6 +180,12 @@ class _Handler(LocalPageHandler):
         if (path == "/keep-crew" and isinstance(droid, str) and droid in DROIDS
                 and isinstance(crew, str)):
             return lambda: board.keep_crew(droid, crew)
+        given, model = body.get("given"), body.get("model")
+        if (path == "/connect" and isinstance(droid, str) and isinstance(given, dict)
+                and all(isinstance(text, str) for text in given.values())):
+            return lambda: board.connect(droid, given)
+        if path == "/choose-model" and isinstance(droid, str) and isinstance(model, str):
+            return lambda: board.choose_model(droid, model)
         version, number = body.get("version"), body.get("id")
         if type(version) is int:
             if path == "/delete-group" and type(number) is int:

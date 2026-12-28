@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from astromech.models import Choice, CrewRole, Details, Model, Parameter
 from astromech.operations import PreIssuanceFailure
 
-from . import codex, copilot, gemini, grok
+from . import codex, copilot, endpoint, gemini, grok
 from .agent import CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, Role, not_ready
+from .endpoint import DROIDS, LINKS, Droid
 from .modellist import CLAUDE_EFFORTS, EFFORTS, claude_models, name_of
 from .runlog import Speaker
 
@@ -53,6 +54,21 @@ _HYDROGEN = "gemini-4-hydrogen-medium"
 # Not an AI: each role can have any of them.
 SPLICE = "Splice"
 
+
+def _crew_of(ai: str, model: str, coder: str, effort: str, looks: tuple[str, ...] = _READ,
+             changes: tuple[str, ...] = ("Edit", "Write")) -> Crew:
+    """A team of an AI that counts tokens: one model for the Coder, at this effort, and
+    another for everyone who looks."""
+    def looker(speaker: Speaker) -> Role:
+        return Role(speaker, model, "high", looks, 15, 0, ai)
+
+    return Crew(
+        looker(Speaker.PLANNER),
+        Role(Speaker.CODER, coder, effort, (*looks, *changes), 30, 0, ai),
+        looker(Speaker.ENFORCER), looker(Speaker.CODE_REVIEWER),
+        looker(Speaker.RELEASE_MANAGER), looker(Speaker.IMPLEMENTATION_LENS))
+
+
 # The Coder has a different model from its reviewers, so they are less likely to share
 # a blind spot.
 CREWS = {
@@ -64,35 +80,13 @@ CREWS = {
         Role(Speaker.CODE_REVIEWER, _OPUS, "high", _READ, minutes=15, dollars=3),
         Role(Speaker.RELEASE_MANAGER, _OPUS, "high", _READ, minutes=15, dollars=3),
         Role(Speaker.IMPLEMENTATION_LENS, _OPUS, "high", _READ, minutes=15, dollars=3)),
-    CODEX: Crew(
-        Role(Speaker.PLANNER, _SOL, "high", _LOOK, 15, 0, CODEX),
-        Role(Speaker.CODER, _OLDER_SOL, "medium", (*_LOOK, "Edit"), 30, 0, CODEX),
-        Role(Speaker.ENFORCER, _SOL, "high", _LOOK, 15, 0, CODEX),
-        Role(Speaker.CODE_REVIEWER, _SOL, "high", _LOOK, 15, 0, CODEX),
-        Role(Speaker.RELEASE_MANAGER, _SOL, "high", _LOOK, 15, 0, CODEX),
-        Role(Speaker.IMPLEMENTATION_LENS, _SOL, "high", _LOOK, 15, 0, CODEX)),
-    COPILOT: Crew(
-        Role(Speaker.PLANNER, _SOL, "high", _READ, 15, 0, COPILOT),
-        Role(Speaker.CODER, _OLDER_SOL, "medium", (*_READ, "Edit", "Write"), 30, 0, COPILOT),
-        Role(Speaker.ENFORCER, _SOL, "high", _READ, 15, 0, COPILOT),
-        Role(Speaker.CODE_REVIEWER, _SOL, "high", _READ, 15, 0, COPILOT),
-        Role(Speaker.RELEASE_MANAGER, _SOL, "high", _READ, 15, 0, COPILOT),
-        Role(Speaker.IMPLEMENTATION_LENS, _SOL, "high", _READ, 15, 0, COPILOT)),
-    GROK: Crew(
-        Role(Speaker.PLANNER, _GROK, "high", _READ, 15, 0, GROK),
-        Role(Speaker.CODER, _OLDER_GROK, "medium", (*_READ, "Edit", "Write"), 30, 0, GROK),
-        Role(Speaker.ENFORCER, _GROK, "high", _READ, 15, 0, GROK),
-        Role(Speaker.CODE_REVIEWER, _GROK, "high", _READ, 15, 0, GROK),
-        Role(Speaker.RELEASE_MANAGER, _GROK, "high", _READ, 15, 0, GROK),
-        Role(Speaker.IMPLEMENTATION_LENS, _GROK, "high", _READ, 15, 0, GROK)),
-    GEMINI: Crew(
-        Role(Speaker.PLANNER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
-        Role(Speaker.CODER, _HYDROGEN, "medium", ("Read", "Edit", "Write"), 30, 0, GEMINI),
-        Role(Speaker.ENFORCER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
-        Role(Speaker.CODE_REVIEWER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
-        Role(Speaker.RELEASE_MANAGER, _HELIUM, "high", ("Read",), 15, 0, GEMINI),
-        Role(Speaker.IMPLEMENTATION_LENS, _HELIUM, "high", ("Read",), 15, 0, GEMINI)),
-
+    CODEX: _crew_of(CODEX, _SOL, _OLDER_SOL, "medium", _LOOK, ("Edit",)),
+    COPILOT: _crew_of(COPILOT, _SOL, _OLDER_SOL, "medium"),
+    GROK: _crew_of(GROK, _GROK, _OLDER_GROK, "medium"),
+    GEMINI: _crew_of(GEMINI, _HELIUM, _HYDROGEN, "medium", ("Read",)),
+    # Nobody knows which models a person has here, so these name none: `_team_of` uses the one
+    # that was chosen when the droid was connected.
+    **{droid: _crew_of(droid, "", "", "high") for droid in DROIDS},
 }
 CREWS[SPLICE] = CREWS[CLAUDE_CODE]  # what it starts from
 # What the `crew` parameter calls each role, and what it does.
@@ -119,6 +113,18 @@ def _choice(models: str, droid: str, title: str, maker: str, check: Callable[[],
         crew=crew, check=check, models=find_models)
 
 
+def _connected_choice(droid: Droid) -> Choice:
+    """One that has to be connected. Its model is whatever was chosen then, so the words
+    don't name it."""
+    ai = droid.value
+    choice = _choice(ai, droid.badge, droid.title, droid.maker,
+                     lambda: endpoint.not_ready(ai), lambda: endpoint.models(ai))
+    return replace(
+        choice, connection=LINKS[ai], details=replace(choice.details, rows=()),
+        description=f"{droid.title}. The model you chose for it does all of the work, unless "
+                    "you change a role's.")
+
+
 def _splice() -> Choice:
     """The choice that isn't an AI. It has no check: the panel uses those of the AIs in it."""
     team = CREWS[SPLICE]
@@ -128,15 +134,6 @@ def _splice() -> Choice:
         SPLICE, "5P-LC", "Splice. Each role can have a different AI.",
         Details("Splice", "An AI for each role", _rows(crew),
                 f"What it starts from. {_who_writes(team)}"), crew=crew)
-
-
-def _not_wired(droid_value: str, droid: str, maker: str) -> Choice:
-    """A droid that has its key, and nothing to run yet. It has no team, and the panel
-    holds Run while it is picked."""
-    return Choice(
-        droid_value, droid, f"{droid_value}. Not wired up yet.",
-        Details(droid_value, f"Made by {maker}", note="It can't run a job yet."),
-        check=lambda: f"{droid_value} isn't wired up yet. Pick another droid.")
 
 
 def _crew_for_panel(team: Crew) -> tuple[CrewRole, ...]:
@@ -176,9 +173,8 @@ MODELS = Parameter(
         _choice(COPILOT, "C0-PLT", "Copilot", "GitHub", copilot.not_ready, copilot.models),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
+        *map(_connected_choice, DROIDS.values()),
         _splice(),
-        _not_wired("Qwen", "QW-3N", "Alibaba"),
-        _not_wired("DeepSeek", "DP-S3k", "DeepSeek"),
     ))
 CREW = Parameter(
     "crew", f"Models that aren't the usual ones, such as coder={_OPUS}:high")
@@ -202,6 +198,16 @@ GOES = (_JUDGES + STRIKES, _JUDGES - 1 + STRIKES)
 TRIES = (_JUDGES + 1, _JUDGES)
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
+
+
+def _team_of(models: str) -> Crew:
+    """The AI's usual team. One that has to be connected uses the model chosen then."""
+    team = CREWS[models]
+    if models not in LINKS:
+        return team
+    model = LINKS[models].usual()
+    return Crew(**{one.name: replace(getattr(team, one.name), model=model)
+                   for one in fields(team)})
 
 
 def crew(models: str, changes: str = "") -> Crew:
@@ -230,7 +236,7 @@ def crew(models: str, changes: str = "") -> Crew:
             raise PreIssuanceFailure(
                 f"crew: {name}: only {SPLICE} takes an AI in front of a model")
         changed[place] = _with_model(getattr(CREWS[ai], place), name, wanted)
-    return replace(CREWS[models], **changed)
+    return replace(_team_of(models), **changed)
 
 
 def _with_model(role: Role, name: str, wanted: str) -> Role:
@@ -290,9 +296,9 @@ def approved_role(contract: Mapping[str, Any], speaker: Speaker) -> Role:
                 member["minutes"], member["dollars"], _ai_of(member, contract))
 
 
-def team_by_ai(contract: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
+def team_by_ai(contract: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """The members of the contract's team that each AI does the work of."""
-    found: dict[str, list[Mapping[str, Any]]] = {}
+    found: dict[str, list[dict[str, Any]]] = {}
     for member in contract["team"]:
         found.setdefault(_ai_of(member, contract), []).append(member)
     return found
