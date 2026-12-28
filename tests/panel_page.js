@@ -682,7 +682,11 @@ test("Splice says so when no limit can be read", async () => {
 test("a later runbook shows the crew that the run has", async () => {
   const { page } = await spliced({ value: "coder=ClaudeCode/sonnet:low", locked: true });
   assert.match(wordsOf(page, "Splice"), /coder: sonnet, low effort.*1 changed for this run/);
-  assert.equal(page.$("droid-bay").querySelector(".press").hidden, true);
+  const face = page.$("droid-bay").querySelector(".press");
+  assert.deepEqual([face.hidden, face.getAttribute("aria-disabled")], [false, "true"]);  // to point at, not to press
+  face.click();
+  await page.settle();
+  assert.equal(page.$("models").open, false);
 });
 
 // -- what is kept for next time ------------------------------------------------- //
@@ -786,6 +790,23 @@ test("the medallion can't be pressed without a crew, or while a run has it", asy
   page.answers = { ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Codex", crew: "" } }), about: page.answers.about };
   await page.second();
   await open();
+  assert.equal(page.$("models").open, false);
+});
+
+test("the medallion says who has each role in a runbook that can't change them", async () => {
+  const about = runbook(["Codex"]);
+  about.droids.choices[0].crew = [{ value: "coder", name: "coder", description: "", model: "sol", effort: "low", reviews: "", ai: "" }];
+  about.droids.choices[0].details = { title: "Codex", maker: "", rows: [], note: "" };
+  const { page } = await opened({ about });
+  const face = page.$("droid-bay").querySelector(".press");
+  const shows = () => [face.hidden, face.dataset.value, face.getAttribute("aria-disabled")];
+  assert.deepEqual(shows(), [false, "Codex", "true"]);
+  page.answers = { ...page.answers, ...answers({ run_id: "7", state: "running", buttons: ["pause"], parameters: { models: "Codex" } }), about };
+  await page.second();
+  assert.deepEqual(shows(), [false, "Codex", "true"]);
+  assert.match(wordsOf(page, "Codex"), /coder: sol, low effort/);
+  face.click();
+  await page.settle();
   assert.equal(page.$("models").open, false);
 });
 

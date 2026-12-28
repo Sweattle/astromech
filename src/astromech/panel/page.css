@@ -274,10 +274,14 @@ input:disabled { opacity: .7; }
 .field-with-tick { min-width: 0; }
 #fields > .tick { grid-column: 1 / -1; }
 /* A cap that slides in a slot, over a lamp that says ON. Its picture has the eleven places the
-   cap goes through side by side, and this steps from one to the next. */
-.tick input { flex: none; width: 62px; height: 30px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 5px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 1100% 100%; transition: background-position .16s steps(10); }
-.tick input:checked { background-position: 100% 0; }
-.tick input:active:enabled { transform: translateY(1px); }
+   cap goes through side by side, and --cap (0 to 10) is the one it is at: a whole number, so it
+   never stops between two. The housing stays still. Held down, the cap takes up its
+   slack. Let go, it slides across, or back if you moved off it. */
+@property --cap { syntax: "<integer>"; inherits: false; initial-value: 0; }
+.tick input { --cap: 0; flex: none; width: 62px; height: 30px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 5px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) calc(var(--cap) * 10%) 0 / 1100% 100%; transition: --cap .16s cubic-bezier(.45, 0, .8, 1); }
+.tick input:checked { --cap: 10; }
+.tick input:active:enabled { --cap: 1; transition-duration: .04s; }
+.tick input:checked:active:enabled { --cap: 9; }
 .tick input:disabled { cursor: default; filter: brightness(.7) saturate(.7); }
 @media (prefers-reduced-motion: reduce) { .tick input { transition: none; } }
 #foot .tick { margin: 0; }
