@@ -33,6 +33,7 @@ from astromech.panel import Board, Driver, Field, PanelServer, Refused
 from astromech.panel.checks import Checks
 from astromech.panel.crews import Crews
 from astromech.panel.driver import Commands
+from astromech.panel.kept import Kept
 from astromech.panel.limits import (
     DROIDS, READERS, SERVERS, SPLICE, Limits, from_claude, from_codex, from_gemini,
     from_grok,
@@ -837,6 +838,84 @@ def test_the_droid_setup_keeps_a_blank_key_and_refuses_what_is_not_one(
     # And a file that can't be read is said, over the usual.
     kept.write_text("not JSON", encoding="utf-8")
     assert board.droid_setups()["trouble"].startswith("the setups file")
+
+
+_PRESS: dict[str, Any] = {
+    "server": {"url": "http://127.0.0.1:4096", "password": ""},
+    "providers": {"Qwen": {"endpoint": "http://qwen.example/v1", "key": "sk-1",
+                           "model": "qwen-1"},
+                  "DeepSeek": {"endpoint": "", "key": "", "model": ""}}}
+
+
+def test_the_panel_goes_on_while_the_opencode_server_is_told(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    board = Board(providers=tmp_path / "droid-providers.json")
+    free: list[bool] = []
+
+    def told(*given: Any) -> None:
+        def look() -> None:
+            free.append(board._lock.acquire(blocking=False))
+            if free[-1]:
+                board._lock.release()
+        other = threading.Thread(target=look)  # the page asks on another thread
+        other.start()
+        other.join()
+
+    monkeypatch.setattr("astromech.panel.board.ensure", told)
+    assert board.set_droid_setups(_PRESS) == {"message": ""}
+    assert free == [True, True]
+
+
+def test_the_droid_setup_cannot_change_under_a_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver = _with_status(tmp_path, outcome="succeeded")
+    state = {"state": "running"}
+    monkeypatch.setattr(driver, "now", lambda: state)
+    monkeypatch.setattr("astromech.panel.board.ensure", lambda *given: None)
+    kept = tmp_path / "droid-providers.json"
+    board = Board(driver, providers=kept)
+    with pytest.raises(Refused, match="A run is going"):
+        board.set_droid_setups(_PRESS)
+    assert not kept.exists()
+    state["state"] = "failed"
+    assert board.set_droid_setups(_PRESS) == {"message": ""}
+
+
+def test_the_page_gets_the_model_and_the_list_of_a_changed_setup(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("astromech.panel.board.ensure", lambda *given: None)
+    driver = _with_status(tmp_path, outcome="succeeded")
+    names = ["old"]
+    driver._fields = (Field("models", choices=tuple(
+        replace(choice, models=lambda: [Model(names[0], names[0])]) if choice.value == "Qwen"
+        else choice for choice in MODELS.choices)),)
+    board = Board(driver, providers=tmp_path / "droid-providers.json")
+
+    def shown(droid: str) -> dict[str, Any]:
+        return next(  # type: ignore[no-any-return]
+            one for one in board.about()["droids"]["choices"] if one["value"] == droid)
+
+    before = {droid: shown(droid) for droid in ("Codex", "DeepSeek", "Splice")}
+    assert [one["value"] for one in board.models("Qwen")["models"]] == ["old"]
+    names[0] = "qwen-1"
+    board.set_droid_setups(_PRESS)
+    assert [one["value"] for one in board.models("Qwen")["models"]] == ["qwen-1"]
+    qwen = shown("Qwen")
+    assert {role["model"] for role in qwen["crew"]} == {"qwen-1"}
+    assert {row[1] for row in qwen["details"]["rows"]} == {"qwen-1"}
+    assert {droid: shown(droid) for droid in before} == before
+
+
+def test_an_answer_from_before_it_was_forgotten_is_not_kept() -> None:
+    kept = Kept()
+
+    def old() -> list[str]:
+        kept.forget("Qwen")  # the setup changes while this is on its way
+        return ["old"]
+
+    assert kept.of("Qwen", old) == ["old"]
+    assert kept.of("Qwen", lambda: ["new"]) == ["new"]
+    assert kept.of("Qwen", lambda: ["newer"]) == ["new"]
 
 
 def test_testing_a_droid_asks_the_runbooks_own_check(tmp_path: Path) -> None:

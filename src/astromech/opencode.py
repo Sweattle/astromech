@@ -194,9 +194,11 @@ def checked(given: Mapping[str, Any], current: Mapping[str, Any] | None = None) 
     for name in ("url", "password"):
         if name in given.get("server", {}):
             value = str(given["server"][name] or "").strip()
+            if name == "password" and not value:
+                continue  # a blank one keeps what is there
             if name == "url" and value and not _URL.fullmatch(value):
                 raise SetupError(f"the OpenCode server's address isn't one: {value!r}")
-            kept["server"][name] = value or (DEFAULT_SERVER if name == "url" else "")
+            kept["server"][name] = value or DEFAULT_SERVER
     for droid in (QWEN, DEEPSEEK):
         one = (given.get("providers") or {}).get(droid) or {}
         mine = kept["providers"].setdefault(droid, {"endpoint": "", "key": "", "model": ""})
@@ -208,7 +210,7 @@ def checked(given: Mapping[str, Any], current: Mapping[str, Any] | None = None) 
                 raise SetupError(f"{droid}'s endpoint isn't one: {value!r}")
             if name == "model" and value and not _MODEL.fullmatch(value):
                 raise SetupError(f"{droid}'s model isn't the name of a model: {value!r}")
-            if not value and name in ("key", "password"):
+            if not value and name == "key":
                 continue  # a blank one keeps what is there
             mine[name] = value
         if not mine.get("model"):
@@ -218,8 +220,9 @@ def checked(given: Mapping[str, Any], current: Mapping[str, Any] | None = None) 
 
 def write(path: Path, setups: Mapping[str, Any]) -> None:
     """Keep the setups, replacing the file. It is kept even when the server can't be told,
-    so the Droid setup says what happened rather than losing the press."""
-    replace_file(path, json.dumps(setups, indent=2) + "\n")
+    so the Droid setup says what happened rather than losing the press. It holds keys, so
+    only its owner can read it."""
+    replace_file(path, json.dumps(setups, indent=2) + "\n", private=True)
 
 
 def _into(kept: dict[str, Any], said: Mapping[str, Any], where: str) -> None:

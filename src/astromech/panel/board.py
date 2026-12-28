@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 from ..groups import GroupError, Library, UsedGroup, read_library, write_library
 from ..opencode import (
     DEEPSEEK, QWEN, Server, SetupError, TurnedAway, Unreachable, checked, ensure,
-    read as read_setups, write as write_setups,
+    read as read_setups, usual, write as write_setups,
 )
 from ..sets import (
     Book,
@@ -443,7 +443,8 @@ class Board:
                 return shown
             shown |= self.driver.about()
             if droids := self._of_droids(Driver.droids):
-                shown["droids"] = {**droids, "kept": self._crews.all()}
+                shown["droids"] = {**droids, "choices": self._with_setups(droids["choices"]),
+                                   "kept": self._crews.all()}
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
@@ -519,10 +520,14 @@ class Board:
     def set_droid_setups(self, given: Mapping[str, Any]) -> dict[str, str]:
         """Keep what the Droid setup's press gave, and tell the OpenCode server about each
         droid that has an endpoint. The file is kept even when the server can't be told, so
-        the press says what happened rather than losing the values."""
+        the press says what happened rather than losing the values. A run reads the file at
+        each call, so it can't change while one is going."""
         with self._lock:
             if self._providers is None:
                 raise Refused("This panel has nowhere to keep droid setups.")
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going, and it uses these setups. "
+                              "Save them when it has stopped.")
             try:
                 current: Mapping[str, Any] | None = read_setups(self._providers)
             except SetupError:
@@ -532,15 +537,36 @@ class Board:
             except SetupError as error:
                 raise Refused(str(error)) from error
             write_setups(self._providers, kept)
-            server = Server(str(kept["server"]["url"]), str(kept["server"]["password"]))
-            told: list[str] = []
-            for droid in (QWEN, DEEPSEEK):
-                try:
-                    ensure(server, droid, kept)
-                except (SetupError, Unreachable, TurnedAway) as error:
-                    told.append(f"{droid}: {error}")
-            return {"message": ("Kept, but the OpenCode server wasn't told. "
-                                + "; ".join(told)) if told else ""}
+        # The server can take seconds, and the page needs the lock to show anything.
+        server = Server(str(kept["server"]["url"]), str(kept["server"]["password"]))
+        told: list[str] = []
+        for droid in (QWEN, DEEPSEEK):
+            try:
+                ensure(server, droid, kept)
+            except (SetupError, Unreachable, TurnedAway) as error:
+                told.append(f"{droid}: {error}")
+            self._models.forget(droid)  # it may have others now
+        return {"message": ("Kept, but the OpenCode server wasn't told. "
+                            + "; ".join(told)) if told else ""}
+
+    def _with_setups(self, choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The droids for the page, where Qwen's and DeepSeek's usual model is the one that
+        their setup gives. The runbook reads the same file when it picks its crew."""
+        if self._providers is None:
+            return choices
+        try:
+            setups = read_setups(self._providers)
+        except SetupError:
+            return choices  # the droid's own check says so
+        shown = []
+        for choice in choices:
+            model = usual(choice["value"], setups) if choice["value"] in (QWEN, DEEPSEEK) else ""
+            if model and any(role["model"] != model for role in choice.get("crew") or ()):
+                crew = [{**role, "model": model} for role in choice["crew"]]
+                rows = [[role["name"], model, f"{role['effort']} effort"] for role in crew]
+                choice = {**choice, "crew": crew, "details": {**choice["details"], "rows": rows}}
+            shown.append(choice)
+        return shown
 
     def test_droid_setups(self, droid: str) -> dict[str, str]:
         """What the kept setups say of this droid, asked now: the runbook's own check, not

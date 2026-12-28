@@ -741,14 +741,16 @@ gives no answer, because you are offline, say, the panel says nothing and Plan f
 
 **Setup**, the key beside the job, is where Qwen and DeepSeek run. They work through an
 OpenCode server: start one with `opencode serve` and keep its address here, with its
-password if it has one. Each droid has its own endpoint, key and model. DeepSeek starts on
-the OpenCode server's own free tier, so its endpoint can be left empty. A key or a password
-box left empty keeps what is already kept; what is kept is never shown. **Save** keeps the
-setups in `droid-providers.json` beside the SQLite file, tells the server about each droid
-that has an endpoint, and then tests both droids; **Test** asks the same question of what is
-kept. The words under each droid say what it found. A model a droid is given that the
-server doesn't have is refused before a run starts, and the words under the hold say which
-models the server does have.
+password if it has one. Each droid has its own endpoint, key and model, and that model does
+all of its work unless you change a role's. DeepSeek starts on the OpenCode server's own free
+tier, so its endpoint can be left empty. A key or a password box left empty keeps what is
+already kept; what is kept is never shown. **Save** keeps the setups in
+`droid-providers.json` beside the SQLite file, tells the server about each droid that has an
+endpoint, and then tests both droids; **Test** asks the same question of what is kept. On
+Linux and macOS only you can read that file. You can't save while a run is going. The words
+under each droid say what it found. A model a droid is given that the server doesn't have is
+refused before a run starts, and the words under the hold say which models the server does
+have.
 
 **Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI, then
 one of its models. A role starts on that AI's usual model. Splice starts from Claude Code's

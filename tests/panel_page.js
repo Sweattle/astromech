@@ -285,7 +285,7 @@ const CREW = [["planner", "new", "high", ""], ["coder", "old", "medium", ""], ["
 async function crewed({ value = "", byVariable = false, picked = "Codex", ais = AIS, crew = CREW, models = () => ({ models: [model("new"), model("quick", "", ["low"]), model("old", "new")] }) } = {}) {
   const about = runbook(ais);
   about.droids.value = about.fields[0].value = picked;
-  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot"].includes(one.value))) {
+  for (const choice of about.droids.choices.filter((one) => ["ClaudeCode", "Codex", "Gemini", "Copilot", "Qwen"].includes(one.value))) {
     choice.details = { title: choice.value, maker: "", rows: [], note: "" };
     choice.crew = crew.map(([role, usual, effort, reviews]) => ({ value: role, name: role, description: "", model: usual, effort, reviews }));
   }
@@ -880,6 +880,33 @@ test("the Droid setup shows what is kept and never a key, and saves what is type
     .map((one) => one.body.droid), ["Qwen", "DeepSeek"]);
   assert.equal(page.$("setup-qwen-tested").textContent, "Qwen: the OpenCode server isn't answering");
   assert.equal(page.$("setup-deepseek-tested").textContent, "DeepSeek: it works.");
+});
+
+test("a saved setup lets Run go, and gives the crew its new model and list", async () => {
+  const { page, start, open, sent } = await crewed({
+    ais: ["Qwen"], picked: "Qwen", value: "coder=mine:low, enforcer=qwen-2:high", models: () => ({ models: [model("new")] }) });
+  page.answers.checks = checked({ Qwen: "Qwen isn't set up" });
+  page.hear({ type: "focus" });
+  await page.settle();
+  assert.equal(start.disabled, true);
+
+  const about = structuredClone(page.answers.about());
+  for (const role of about.droids.choices[0].crew) role.model = "qwen-2";
+  Object.assign(page.answers, {
+    about: () => about, checks: checked(), models: () => ({ models: [model("qwen-2"), model("qwen-3")] }),
+    setups: () => KEPT_SETUPS, "keep-setups": () => ({ message: "" }), "test-setup": () => ({ problem: "" }),
+  });
+  page.$("droid-setup").send("click");
+  await page.settle();
+  page.$("setup-form").send("submit");
+  await page.settle();
+  assert.equal(start.disabled, false);  // nobody had to leave the window and come back
+  page.$("close-setup").click();
+  await open();
+  // The new list, and the one model that was picked by hand. The old list's has gone.
+  assert.deepEqual(page.$("model-list").children.map((row) => row.children[1].textContent), ["QWEN-2", "QWEN-3", "mine"]);
+  assert.match(wordsOf(page, "Qwen"), /planner: QWEN-2, high effort/);
+  assert.equal(await sent(), "coder=mine:low");  // what was picked stays, unless it is usual now
 });
 
 test("the Droid setup stays open over a refusal, so the typed words aren't lost", async () => {

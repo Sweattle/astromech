@@ -297,12 +297,19 @@ def write_library(path: Path, library: Library) -> None:
         raise GroupError(f"The variable groups can't be saved: {error}") from error
 
 
-def replace_file(path: Path, text: str) -> None:
-    """Write the file in one step. If that fails, what was there stays."""
+def replace_file(path: Path, text: str, *, private: bool = False) -> None:
+    """Write the file in one step. If that fails, what was there stays. A `private` one can
+    only be read by its owner. On Windows the folder it is in decides that."""
     new = path.with_name(f"{path.name}.{os.getpid()}.new")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        new.write_text(text, encoding="utf-8")
+        if private:
+            new.unlink(missing_ok=True)  # one that was left keeps the permissions it had
+            made = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with open(made, "w", encoding="utf-8") as file:
+                file.write(text)
+        else:
+            new.write_text(text, encoding="utf-8")
         os.replace(new, path)
     except OSError:
         new.unlink(missing_ok=True)

@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from astromech.opencode import DEEPSEEK, QWEN
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
@@ -56,6 +57,14 @@ _CONTROLS_CHECKS = {
     "setup.py", "sitecustomize.py", "tox.ini",
 }
 
+_OPENCODE_NOTES = (
+    "- They have only the tools listed, so they can't run commands or go online. Only the "
+    "Coder can change files, and OpenCode is told to refuse any outside the work copy",
+    "- It is the OpenCode server itself that holds them to this. There is no "
+    "operating-system sandbox behind it, and the server's own settings and plugins still apply",
+    "- OpenCode reports tokens, and Astromech doesn't show what they cost",
+)
+
 # What the owner should know before saying yes to that AI.
 _NOTES = {
     CODEX: (
@@ -91,6 +100,15 @@ _NOTES = {
         "- Copilot Fusion selects the models and reasoning itself. Its Standard, High or Max "
         "choice is fixed in this contract; the separate effort setting does not apply to Fusion",
         "- Copilot reports tokens, not a dollar cost. Fusion can use several models per call",
+    ),
+    QWEN: (
+        "- What they read goes through your OpenCode server to the endpoint in the Droid setup",
+        *_OPENCODE_NOTES,
+    ),
+    DEEPSEEK: (
+        "- What they read goes through your OpenCode server to the endpoint in the Droid "
+        "setup. With no endpoint it goes to OpenCode's own free service, on the internet",
+        *_OPENCODE_NOTES,
     ),
 }
 

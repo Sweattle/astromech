@@ -12,21 +12,26 @@ import base64
 import email.message
 import io
 import json
+import os
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from astromech.opencode import (
     DEEPSEEK, QWEN, SetupError, block, checked, ensure, provider_of, read, write,
 )
+from astromech.processtree import StopSignals
 from samples.cli.bounded_team import opencode
-from samples.cli.bounded_team.agent import AgentStopped, Role
+from samples.cli.bounded_team.agent import AgentStopped, Role, wait_for
+from samples.cli.bounded_team.contract import _NOTES
+from samples.cli.bounded_team.roles import CREWS, crew
 from samples.cli.bounded_team.runlog import RunLog, Speaker
 from samples.cli.bounded_team.vendors import VENDORS, ask
 
@@ -69,8 +74,9 @@ class PretendServer:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str, Any]] = []  # (method, path, body)
         self.events: list[dict[str, Any]] = []  # what the event stream carries
-        self.messages: list[dict[str, Any]] = []  # what /message answers
+        self.messages: list[dict[str, Any]] = []  # what the agent wrote, told before it is idle
         self.aborted: list[str] = []
+        self.ended: list[str] = []  # each abort and delete, with its folder
         self.deleted: list[str] = []
         self.patched: list[dict[str, Any]] = []
         self.down = False  # the server isn't going at all
@@ -101,7 +107,7 @@ class PretendServer:
             return _Answer(self._opened(body))
         if method == "GET" and url.path == "/event":
             lines: list[bytes] = []
-            for event in self.events:
+            for event in self._told():
                 lines += [b"data: " + json.dumps(event).encode(), b""]
             return _Answer(lines=lines)
         session = _session_of(url.path)
@@ -110,8 +116,11 @@ class PretendServer:
                 assert session in self.sessions
                 self.sessions[session]["prompt"] = body
                 return _Answer({})
-            if url.path.endswith("/message"):
-                return _Answer(self.messages)
+            if url.path.endswith("/message"):  # as 1.19.6 does after a call with a format
+                raise urllib.error.HTTPError(request.full_url, 400, "Bad Request",
+                                             email.message.Message(), io.BytesIO(b"{}"))
+            if url.path.endswith("/abort") or method == "DELETE":
+                self.ended.append(f"{method} {url.query}")
             if url.path.endswith("/abort"):
                 self.aborted.append(session)
                 return _Answer({})
@@ -120,6 +129,19 @@ class PretendServer:
                 self.sessions.pop(session, None)
                 return _Answer({})
         raise AssertionError(f"the pretend server has no {method} {url.path}")
+
+    def _told(self) -> Iterator[dict[str, Any]]:
+        """The events, with the messages the agent wrote just before the turn ends."""
+        for event in self.events:
+            if event["type"] == "session.idle":
+                session = event["properties"]["sessionID"]
+                for number, one in enumerate(self.messages):
+                    which = f"msg_told_{number}"
+                    yield {"type": "message.updated", "properties": {
+                        "sessionID": session, "info": {**one["info"], "id": which}}}
+                    for part in one["parts"]:
+                        yield _part(session, {**part, "messageID": which})
+            yield event
 
     def _opened(self, body: Any) -> dict[str, Any]:
         self._next += 1
@@ -212,7 +234,7 @@ def _idle(session: str) -> dict[str, Any]:
 def _message(answer: Any = None, *, model: str = _BASEALT,
              tokens: dict[str, Any] | None = None, said: str = "",
              **more: Any) -> dict[str, Any]:
-    """One message of a session, as /message answers it."""
+    """One message the agent wrote."""
     info: dict[str, Any] = {"role": "assistant", "modelID": model, "finish": "end", **more}
     if answer is not None:
         info["structured"] = answer
@@ -275,8 +297,11 @@ def test_the_rules_hold_the_agent_to_the_roles_tools(server: PretendServer) -> N
     # The server's own tool for an answer in a format, or the agent cannot give one.
     assert {"permission": "StructuredOutput", "pattern": "*", "action": "allow"} in rules
     # Edit and Write are one group under the server's names, and each rule appears once.
-    allowed = sorted(rule["permission"] for rule in rules[2:])
+    allowed = sorted(rule["permission"] for rule in rules[2:] if rule["action"] == "allow")
     assert allowed == ["edit", "glob", "grep", "read"]
+    # The last rule that fits counts, so these come after what they take away from.
+    assert rules[-4:] == [{"permission": "edit", "pattern": pattern, "action": "deny"}
+                          for pattern in (".git", ".git/*", "*/.git", "*/.git/*")]
 
 
 def test_a_model_the_provider_does_not_list_stops_the_call(
@@ -423,6 +448,8 @@ def test_a_call_that_ran_past_its_minutes_is_ended(
     assert timer.when == 15 * 60  # the role's minutes
     assert server.aborted == ["ses_1"]
     assert server.deleted == ["ses_1"]  # the session ends even when the call stops
+    folder = f"directory={urllib.parse.quote(work.resolve().as_posix(), safe='')}"
+    assert server.ended == [f"POST {folder}", f"DELETE {folder}"]
 
 
 def test_a_tool_the_rules_should_have_refused_stops_the_call(
@@ -438,6 +465,157 @@ def test_a_tool_the_rules_should_have_refused_stops_the_call(
     with pytest.raises(AgentStopped, match="used a tool it shouldn't have: bash"):
         opencode.ask(_role(), "hi", _FORMAT, folder=work,
                      log=RunLog(tmp_path / "run.log"), results=[])
+    assert server.aborted == ["ses_1"]  # deleting it wouldn't stop the agent
+
+
+# What OpenCode 1.19.6 sends for a tool the agent doesn't have, and what others may.
+@pytest.mark.parametrize("after", [
+    [("bash", {"status": "running"}), ("bash", {"status": "error", "error": "no such tool"})],
+    [("invalid", {"status": "running"}),
+     ("invalid", {"status": "completed", "input": {"tool": "bash", "error": "no such tool"}})]])
+def test_a_call_the_server_could_not_read_is_left_to_the_agent(
+        server: PretendServer, setups: Path, tmp_path: Path,
+        after: list[tuple[str, dict[str, Any]]]) -> None:
+    _keep_qwen(setups)
+    server.providers = [_qwen_provider()]
+    server.events = [
+        _part("ses_1", {"type": "tool", "tool": "bash", "state": {"status": "pending"}}),
+        *(_part("ses_1", {"type": "tool", "tool": name, "state": state})
+          for name, state in after),
+        _idle("ses_1"),
+    ]
+    server.messages = [_message({"answer": "ok"})]
+    work = tmp_path / "work"
+    work.mkdir()
+    assert opencode.ask(_role(), "hi", _FORMAT, folder=work,
+                        log=RunLog(tmp_path / "run.log"), results=[]) == {"answer": "ok"}
+    said = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert said.count("FAILED: bash: no such tool") == 1
+    assert server.aborted == []
+
+
+def test_the_prompt_is_not_logged_as_the_agents_words(
+        server: PretendServer, setups: Path, tmp_path: Path) -> None:
+    _keep_qwen(setups)
+    server.providers = [_qwen_provider()]
+    server.events = [
+        {"type": "message.updated", "properties": {
+            "sessionID": "ses_1", "info": {"id": "msg_0", "role": "user"}}},
+        _part("ses_1", {"type": "text", "text": "CHECKING: our words", "messageID": "msg_0"}),
+        _part("ses_1", {"type": "tool", "tool": "read", "state": {"status": "running"}}),
+        _part("ses_1", {"type": "text", "text": "CHECKING: its words"}),
+        _idle("ses_1"),
+    ]
+    server.messages = [_message({"answer": "ok"})]
+    work = tmp_path / "work"
+    work.mkdir()
+    opencode.ask(_role(), "hi", _FORMAT, folder=work,
+                 log=RunLog(tmp_path / "run.log"), results=[])
+    said = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert "its words" in said and "our words" not in said
+
+
+@pytest.mark.parametrize("then", [
+    _part("ses_1", {"type": "tool", "tool": "bash", "state": {"status": "completed"}}),
+    {"type": "server.heartbeat", "properties": {}}])
+def test_a_wrong_tool_that_is_used_stops_the_call_before_the_turn_ends(
+        server: PretendServer, setups: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        then: dict[str, Any]) -> None:
+    _keep_qwen(setups)
+    server.providers = [_qwen_provider()]
+    monkeypatch.setattr(opencode, "_REFUSED_SECONDS", -1)  # any time is too long
+    server.events = [
+        _part("ses_1", {"type": "tool", "tool": "bash", "state": {"status": "running"}}), then]
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(AgentStopped, match="used a tool it shouldn't have: bash"):
+        opencode.ask(_role(), "hi", _FORMAT, folder=work,
+                     log=RunLog(tmp_path / "run.log"), results=[])
+
+
+class _Endless(_Answer):
+    """An event stream that goes on until the test ends it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reading, self.over = threading.Event(), threading.Event()
+
+    def __iter__(self) -> Iterator[bytes]:
+        self.reading.set()
+        self.over.wait(30)
+        return iter(())
+
+
+def test_being_told_to_stop_ends_the_agents_on_other_threads(
+        server: PretendServer, setups: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _keep_qwen(setups)
+    server.providers = [_qwen_provider()]
+    stream = _Endless()
+    monkeypatch.setattr(opencode, "_stream", lambda server, where: stream)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    class _Told:
+        """Someone presses Ctrl+C once the agent is at work."""
+
+        def check(self) -> None:
+            if stream.reading.is_set():
+                raise KeyboardInterrupt
+
+    try:
+        with ThreadPoolExecutor() as pool:
+            call = pool.submit(opencode.ask, _role(), "hi", _FORMAT, folder=work,
+                               log=RunLog(tmp_path / "run.log"), results=[])
+            with pytest.raises(KeyboardInterrupt):
+                wait_for([call], cast(StopSignals, _Told()))
+            with pytest.raises(AgentStopped, match="was stopped"):
+                call.result()
+    finally:
+        stream.over.set()
+    assert server.aborted == server.deleted == ["ses_1"]
+
+
+def test_a_signal_on_the_main_thread_ends_the_agent(
+        server: PretendServer, setups: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _keep_qwen(setups)
+    server.providers = [_qwen_provider()]
+    stream = _Endless()
+    monkeypatch.setattr(opencode, "_stream", lambda server, where: stream)
+
+    def told(signals: StopSignals) -> None:
+        raise SystemExit(143)
+
+    monkeypatch.setattr(StopSignals, "check", told)
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        with pytest.raises(SystemExit):
+            opencode.ask(_role(), "hi", _FORMAT, folder=work,
+                         log=RunLog(tmp_path / "run.log"), results=[])
+    finally:
+        stream.over.set()
+    assert server.aborted == server.deleted == ["ses_1"]
+
+
+def test_the_team_uses_the_model_in_the_droid_setup(setups: Path) -> None:
+    assert crew(QWEN) == CREWS[QWEN]  # nothing has been set
+    _keep_qwen(setups, model="qwen-1")
+    team = crew(QWEN, "coder=qwen-2:low")
+    assert {role.model for role in (team.planner, *team.team[1:], team.lens_reviewer)} == {
+        "qwen-1"}
+    assert (team.coder.model, team.coder.effort) == ("qwen-2", "low")
+    assert crew(DEEPSEEK) == CREWS[DEEPSEEK]
+    setups.write_text("not JSON", encoding="utf-8")
+    assert crew(QWEN) == CREWS[QWEN]  # the droid's own check says what is wrong
+
+
+def test_the_owner_is_told_where_the_code_goes() -> None:
+    for droid in (QWEN, DEEPSEEK):
+        notes = " ".join(_NOTES[droid])
+        assert "OpenCode server" in notes and "sandbox" in notes
+    assert "free service" in " ".join(_NOTES[DEEPSEEK])
 
 
 def test_what_it_says_and_does_goes_into_the_log(
@@ -555,11 +733,24 @@ def test_the_setups_file_keeps_what_is_there(tmp_path: Path) -> None:
                                              "model": _BASEALT}
     # A press keeps what is there: a blank key keeps the one already there.
     assert checked({"providers": {QWEN: {"key": ""}}}, kept)["providers"][QWEN]["key"] == _KEY
+    # So does a blank password.
+    locked = checked({"server": {"url": "", "password": "s3cret"}}, kept)
+    again = checked({"server": {"url": "http://other:1", "password": ""}}, locked)
+    assert again["server"] == {"url": "http://other:1", "password": "s3cret"}
     # What isn't the shape of its kind is refused.
     with pytest.raises(SetupError, match="model isn't the name of a model"):
         checked({"providers": {QWEN: {"model": "not a model name"}}}, kept)
     with pytest.raises(SetupError, match="endpoint isn't one"):
         checked({"providers": {QWEN: {"endpoint": "ftp://x"}}}, kept)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the folder's own permissions decide")
+def test_only_its_owner_can_read_the_setups_file(tmp_path: Path) -> None:
+    path = tmp_path / "setups.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o644)
+    write(path, read(None))
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_the_vendors_pick_the_opencode_droids(

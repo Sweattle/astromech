@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from astromech.models import Choice, CrewRole, Details, Model, Parameter
 from astromech.operations import PreIssuanceFailure
-from astromech.opencode import DEEPSEEK, QWEN
+from astromech.opencode import DEEPSEEK, QWEN, SetupError, read, setup_path, usual
 
 from . import codex, copilot, gemini, grok, opencode
 from .agent import CLAUDE_CODE, CODEX, COPILOT, GEMINI, GROK, Role, not_ready
@@ -50,10 +50,10 @@ _OLDER_GROK = "grok-4.6"
 # Every plan has these two. Their names end with the effort.
 _HELIUM = "gemini-helium-high"
 _HYDROGEN = "gemini-4-hydrogen-medium"
-# The Qwen and DeepSeek droids are one model each, for every role: the one the OpenCode
-# server's provider lists, which is what the Droid setup starts them with.
-_BASEALT = "qwen4-35b-a3b-nvfp4-basalt"
-_DEEPSEEK_FREE = "deepseek-v4.1-flash-free"
+# The Qwen and DeepSeek droids are one model each, for every role: what the Droid setup
+# starts them with. If it has been given another, `_team_of` uses that.
+_BASEALT = usual(QWEN)
+_DEEPSEEK_FREE = usual(DEEPSEEK)
 
 # Not an AI: each role can have any of them.
 SPLICE = "Splice"
@@ -138,6 +138,16 @@ def _choice(models: str, droid: str, title: str, maker: str, check: Callable[[],
         crew=crew, check=check, models=find_models)
 
 
+def _server_choice(models: str, droid: str, title: str, maker: str) -> Choice:
+    """One that runs through the OpenCode server. Its model can change in the Droid setup
+    while the panel is open, so the words don't name it."""
+    return replace(
+        _choice(models, droid, title, maker,
+                lambda: opencode.not_ready(models), lambda: opencode.models(models)),
+        description=f"{title}. The model in the Droid setup does all of the work, unless you "
+                    "change a role's.")
+
+
 def _splice() -> Choice:
     """The choice that isn't an AI. It has no check: the panel uses those of the AIs in it."""
     team = CREWS[SPLICE]
@@ -195,10 +205,8 @@ MODELS = Parameter(
         _choice(COPILOT, "C0-PLT", "Copilot", "GitHub", copilot.not_ready, copilot.models),
         _choice(GROK, "GR-0K", "Grok", "xAI", grok.not_ready, grok.models),
         _choice(GEMINI, "GM-N1", "Gemini", "Google", gemini.not_ready, gemini.models),
-        _choice(QWEN, "QW-3N", "Qwen", "Alibaba",
-                lambda: opencode.not_ready(QWEN), lambda: opencode.models(QWEN)),
-        _choice(DEEPSEEK, "DP-S3k", "DeepSeek", "DeepSeek",
-                lambda: opencode.not_ready(DEEPSEEK), lambda: opencode.models(DEEPSEEK)),
+        _server_choice(QWEN, "QW-3N", "Qwen", "Alibaba"),
+        _server_choice(DEEPSEEK, "DP-S3k", "DeepSeek", "DeepSeek"),
         _splice(),
     ))
 CREW = Parameter(
@@ -223,6 +231,19 @@ GOES = (_JUDGES + STRIKES, _JUDGES - 1 + STRIKES)
 TRIES = (_JUDGES + 1, _JUDGES)
 # How many times, over a whole run, to ask again after an answer that can't be used.
 RETRIES = 2
+
+
+def _team_of(models: str) -> Crew:
+    """The AI's usual team. The Droid setup says which model Qwen and DeepSeek use."""
+    team = CREWS[models]
+    if models not in opencode.DROIDS:
+        return team
+    try:
+        model = usual(models, read(setup_path()))
+    except SetupError:
+        return team  # the droid's own check stops the run, and says why
+    return Crew(**{one.name: replace(getattr(team, one.name), model=model)
+                   for one in fields(team)})
 
 
 def crew(models: str, changes: str = "") -> Crew:
@@ -251,7 +272,7 @@ def crew(models: str, changes: str = "") -> Crew:
             raise PreIssuanceFailure(
                 f"crew: {name}: only {SPLICE} takes an AI in front of a model")
         changed[place] = _with_model(getattr(CREWS[ai], place), name, wanted)
-    return replace(CREWS[models], **changed)
+    return replace(_team_of(models), **changed)
 
 
 def _with_model(role: Role, name: str, wanted: str) -> Role:

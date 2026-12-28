@@ -91,9 +91,10 @@ const ModelPicker = (() => {
     function learn(value) {
       if (lists.get(value)?.length) return null;
       if (!asking.has(value)) {
-        asking.set(value, ask(`models?of=${encodeURIComponent(value)}`)
+        const mine = ask(`models?of=${encodeURIComponent(value)}`)
           .then(({ models: said }) => said, () => [])  // no answer: it says so
           .then((said) => {
+            if (asking.get(value) !== mine) return;  // it was asked before the AI's setup changed
             lists.set(value, said);
             asking.delete(value);
             if ($("models").open) {  // the AI was picked before it had said
@@ -105,7 +106,8 @@ const ModelPicker = (() => {
               }
             }
             changed();  // it has names
-          }));
+          });
+        asking.set(value, mine);
       }
       return asking.get(value);
     }
@@ -345,7 +347,25 @@ const ModelPicker = (() => {
       show(value) {
         ai = choiceOf(value) ?? null;
         at = 0;
+        this.learnAll();
+        changed();
+      },
+      // Has every AI that the picked one's roles can have say its models, if it hasn't yet.
+      learnAll() {
         if (this.usable) for (const one of new Set([...inUse(), ...offered().map((choice) => choice.value)])) learn(one);
+      },
+      // The setups of these AIs changed, so they can have other models and another usual crew.
+      // What was picked stays. The choices are changed in place, as the hold has them too.
+      renew(fresh) {
+        for (const { value, crew: team, details } of fresh) {
+          const choice = choiceOf(value);
+          if (!choice) continue;
+          Object.assign(choice, { crew: team, details });
+          sets.set(value, new Map([...mine(choice)].filter(([name, one]) => !usual(roleOf(choice, name), one, choice))));
+          lists.delete(value);
+          asking.delete(value);
+        }
+        this.learnAll();
         changed();
       },
       get usable() { return crew().length > 0; },

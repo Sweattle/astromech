@@ -1694,6 +1694,14 @@ async function testSetups() {
     $("setup-test").disabled = false;
   }
   showSetupTested(said);
+  startChecks();  // what holds Run may have been put right
+}
+
+// The droids' usual models come from the setups, and so do the lists to pick from.
+async function renewDroids() {
+  const { droids } = await ask("about");
+  const fresh = droids?.choices.filter(({ value }) => value in SETUP_DROIDS) ?? [];
+  if (crewLoaded) crew.renew(fresh);
 }
 
 $("droid-setup").addEventListener("click", async () => {
@@ -1714,7 +1722,8 @@ $("setup-form").addEventListener("submit", async (event) => {
   try {
     const { message } = await ask("keep-setups", { setups: setupPress() });
     $("setup-says").textContent = message;
-    await testSetups();  // so what the server says is of what was just saved
+    await renewDroids();
+    await testSetups();// so what the server says is of what was just saved
   } catch (error) {
     $("setup-says").textContent = error.answered ? error.message : "The panel isn't answering.";
   } finally {
