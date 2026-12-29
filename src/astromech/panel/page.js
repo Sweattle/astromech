@@ -273,7 +273,7 @@ function build() {
   $("no-set").textContent = ["Pick a runbook set to light the board.", about.groups?.error].filter(Boolean).join(" ");
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
-  $("droids").hidden = !about.droids;
+  if (about.droids) $("droids").hidden = false;  // showPanel hides it, once it is out of sight
   // If no droid has roles, a parameter called crew is about something else.
   const haveCrews = Boolean(about.droids?.choices.some((choice) => choice.crew?.length));
   const crewField = models && haveCrews && about.fields.find((field) => field.name === "crew");
@@ -377,17 +377,23 @@ function fitAgain() {
   fit();
 }
 
-function showStage(stage, run, small) {
+// What a stage's light says: its state, and that state in words.
+function newsOf(stage, run) {
   // A stage that had nothing to do stays dark, and says it was skipped.
   // One that sent the work back is dark too, until it looks again.
   const back = stage.sent_back && stage.state === "completed";
   const state = stage.idle || back ? "not-started" : stageState(stage, run);
-  const waiting = state === "waiting";
+  const says = state === "waiting" ? "Needs your OK" : stage.idle ? "Skipped" : back ? "Sent back" : STAGES[state] ?? state;
+  return { state, says, plain: state === "not-started" && !stage.idle && !back };
+}
+
+function showStage(stage, run, small) {
+  const { state, says: words, plain } = newsOf(stage, run);
   const item = element("li", "", state);
-  const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : back ? "Sent back" : STAGES[state] ?? state);
-  const asks = stage.gated && !stage.approved_by && !waiting && !stage.idle;
+  const says = element("span", words);
+  const asks = stage.gated && !stage.approved_by && state !== "waiting" && !stage.idle;
   // A small tile's own light says it hasn't started.
-  if (small && state === "not-started" && !stage.idle && !back) says.className = "unseen";
+  if (small && plain) says.className = "unseen";
   item.append(element("b", stage.light || stage.id), says);
   if (stage.light_says) item.append(element("span", stage.light_says));
   if (asks) item.append(element("span", stage.asks_if_needed ? "May ask" : "Asks first"));
@@ -414,6 +420,31 @@ function showStages() {
   $("count-now").textContent = !now.stages.length ? "--/--" : `${two(at)}/${two(now.stages.length)}`;
 }
 
+// The bay on the left. A runbook with droids has the token graph and the Droid hold in it,
+// and any other has a schematic of its set. The bulbs say what the lights along the top do.
+const bay = PanelBay.on({ play });
+const BULBS = { completed: "done", "in-progress": "working", intended: "working", waiting: "needs", failed: "failed", stopped: "failed" };
+function showPanel() {
+  if (about.droids || now.usage) {
+    $("droids").hidden = !about.droids;
+    $("usage").hidden = false;
+    bay.widgets();
+    return;
+  }
+  getSounds().catch(() => {});
+  const names = about.set?.runbooks ?? [about.runbook];
+  const plain = (stage) => (stage.light || stage.id).replace(/[-_]+/g, " ").replace(/^./, (first) => first.toUpperCase())
+    .replace(/\b(api|dns|pr|sql|vm)\b/gi, (short) => short.toUpperCase());
+  const sections = about.runbook === null ? []
+    : now.boards.map(({ stages }, number) => ({ number, name: names[number], stages: stages.map(plain) }));
+  bay.schematic(sections, about.set?.at ?? 0, () => { $("droids").hidden = $("usage").hidden = true; });
+  bay.light(now.boards.map((run) => run.stages.map((stage) => {
+    const news = newsOf(stage, run);
+    if (stage.idle) return { state: "skipped", says: news.says };
+    return { state: BULBS[news.state] ?? "", says: !news.plain ? news.says : stage.gated && !stage.approved_by ? "Asks first" : "" };
+  })));
+}
+
 const two = (number) => String(number).padStart(2, "0");
 
 
@@ -430,7 +461,7 @@ const LIGHTS = 16;  // in each agent's bar
 function showUsage() {
   const { usage } = now;
   const bars = $("usage-bars");
-  $("usage").hidden = !usage && !about.droids;
+  if (!usage && !about.droids) return;
   // Between jobs there are no numbers, and the last job's would look like this one's.
   const agents = usage && !usage.last ? usage.agents : [];
   const all = agents.reduce((sum, agent) => sum + agent.tokens, 0);
@@ -725,12 +756,14 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
-// The Droid hold's sounds and the toggles', and how loud each is. "nope" is for a droid that
+// The Droid hold's sounds, the bay's and the toggles', and how loud each is. "nope" is for a droid that
 // can't be used.
 const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8, toggle: 0.6 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
-async function getSounds() {
+let gotSounds = null;
+const getSounds = () => gotSounds ??= loadSounds();
+async function loadSounds() {
   const decoder = new OfflineAudioContext(1, 1, 44100);  // unlike the speaker, it can start before a press
   await Promise.all(Object.keys(SOUNDS).map(async (name) => {
     const file = await fetch(`parts/droid-${name}.mp3`);
@@ -1047,6 +1080,7 @@ async function look() {
     showStages();
     showClock();
     showUsage();
+    showPanel();
     showLights();
     showApproval();
     showOutcome();

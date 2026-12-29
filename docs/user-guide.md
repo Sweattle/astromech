@@ -705,6 +705,14 @@ round has used more than 70% of what it may, and red over 90%. At 100%, code
 that passes is still accepted. If it is sent back instead, the round is over: after
 Round 1 Build stops and asks you, and after Round 2 it gives up.
 
+**Runbook sequence** takes the same place for a runbook with no AI agents. It has a bulb for each stage of
+every runbook in the set, joined in the order they run: amber while a stage runs, green once it is done,
+blinking blue when it needs your OK, red if it failed, and cream if it was skipped. One bulb, picked at random
+each time a set is drawn, has a lens that years of use have burnt. It lights like the others, and means
+nothing about its stage. It is drawn from the runbook's own stages, so there is nothing to set up. Pick a set
+of the other kind and the two change places. A narrow window leaves it out, since the lights along the top say
+the same.
+
 **New job**, the square switch beside a [runbook set](#runbook-sets)'s name, puts every runbook's run away, goes back
 to the first and unlocks the Droid hold. The old runs are kept. The runs you start after it are
 named `<job id>-<runbook>` and recorded as that trip, so `astromech status --set FILE --run-id

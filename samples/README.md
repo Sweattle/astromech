@@ -8,6 +8,7 @@ do, and the table points you to the folder that does it.
 | I want to | Go to |
 | --- | --- |
 | Try Astromech on my own machine, with no cloud account | [cli/hello](cli/hello/runbook.py) |
+| See a longer runbook on the panel, with a pretend region failover | [cli/region_failover](cli/region_failover/runbook.py) |
 | Write stages as scripts in Python, PowerShell or C# | [cli/script_python](cli/script_python/runbook.py), [cli/script_pwsh](cli/script_pwsh/runbook.py), [cli/script_csharp](cli/script_csharp/runbook.py) |
 | Change Azure with the Azure CLI, behind an approval gate | [cli/script_bash_az](cli/script_bash_az/runbook.py) (tags a resource group) |
 | Fail over a Cosmos DB account's write region | [cli/cosmos_failover_python](cli/cosmos_failover_python/runbook.py), [cli/cosmos_failover_pwsh](cli/cosmos_failover_pwsh/runbook.py), [cli/cosmos_failover_bash_az](cli/cosmos_failover_bash_az/runbook.py) |

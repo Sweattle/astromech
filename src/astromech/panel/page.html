@@ -8,12 +8,14 @@
 <link rel="stylesheet" href="page.css">
 <link rel="stylesheet" href="droidhold.css">
 <link rel="stylesheet" href="modelpicker.css">
+<link rel="stylesheet" href="bay.css">
 <script src="hologram.js" defer></script>
 <script src="droidmachine.js" defer></script>
 <script src="droidhologram.js" defer></script>
 <script src="droidhold.js" defer></script>
 <script src="connection.js" defer></script>
 <script src="modelpicker.js" defer></script>
+<script src="bay.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
@@ -36,18 +38,41 @@
       <button id="set" type="button" hidden><i></i><span><b id="set-name">Pick a runbook set</b><small id="set-says">Press to choose</small></span></button>
       <button id="new-job" type="button" class="switch" title="Put every runbook's run away and start again from the first" hidden><i></i><span><b>New job</b><small>Press to start over</small></span></button>
     </div>
-    <section id="usage" aria-labelledby="usage-name" hidden>
-      <h2 id="usage-name">Who used the tokens</h2>
-      <div id="usage-bars" aria-hidden="true"></div>
-      <div id="usage-who"></div>
-      <p id="usage-says"></p>
-    </section>
-    <section id="droids" aria-labelledby="droids-name" hidden>
-      <h2 id="droids-name">Droid hold</h2>
-      <div id="droid-bay"></div>
-      <div id="limits"></div>
-      <p id="droid-says"></p>
-    </section>
+    <div id="bay">
+      <div id="hole"><div id="deep">
+        <div id="wall" aria-hidden="true"><i class="glow"></i><i class="spark"></i><i class="spark"></i></div>
+        <canvas id="cables" aria-hidden="true"></canvas>
+        <i class="bay-side left"></i><i class="bay-side top"></i><i class="bay-side bottom"></i>
+        <i class="bay-rail"></i><i class="bay-rail"></i><i class="bay-rail"></i>
+        <i class="lip arm"></i><i class="lip under"></i><i class="lip leg"></i>
+        <div id="widgets" class="carriage"><div class="face">
+          <div class="steel"></div>
+          <div class="fittings">
+              <section id="usage" aria-labelledby="usage-name" hidden>
+                <h2 id="usage-name">Who used the tokens</h2>
+                <div id="usage-bars" aria-hidden="true"></div>
+                <div id="usage-who"></div>
+                <p id="usage-says"></p>
+              </section>
+              <section id="droids" aria-labelledby="droids-name" hidden>
+                <h2 id="droids-name">Droid hold</h2>
+                <div id="droid-bay"></div>
+                <div id="limits"></div>
+              </section>
+          </div>
+          <i class="dusk"></i>
+        </div></div>
+        <div id="schematic" class="carriage" aria-hidden="true"><div class="face">
+          <div class="steel"></div>
+          <svg id="pipes" class="pipes"></svg>
+          <div id="bulbs" class="bulbs"></div>
+          <i class="dusk"></i>
+        </div></div>
+      </div></div>
+      <svg id="rim" aria-hidden="true"></svg>
+      <div id="latches" aria-hidden="true"></div>
+    </div>
+    <p id="droid-says"></p>
     <div id="dock">
       <div id="port">
         <div id="windows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
