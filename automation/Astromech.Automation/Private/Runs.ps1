@@ -5,6 +5,8 @@
 # error, and the fingerprint of the runbook code it began with (the "pin").
 #   PartitionKey = encode("runbook_id|run_id")   RowKey = 'run'
 # It shares the state table with the ledger and the lease.
+# Every save replaces the whole row, so a column the Python CLI writes has to be
+# in both lists below, even one this module doesn't use. Otherwise it is lost.
 #
 # Approvals live in a table of their OWN. That is the point of the design:
 # the identity that runs runbooks is granted read access to that table and
@@ -38,7 +40,8 @@ function ConvertTo-AstroRunEntity {
         fencing_token = [int]$Run.fencing_token
         version       = [int]$Run.version
     }
-    foreach ($name in 'current_stage', 'last_error', 'created_at', 'updated_at', 'runbook_version', 'runbook_label') {
+    foreach ($name in 'current_stage', 'last_error', 'created_at', 'updated_at', 'runbook_version', 'runbook_label',
+        'pause_asked_by', 'trip', 'environment') {
         if ($null -ne $Run[$name]) { $entity[$name] = $Run[$name] }
     }
     if ($Run.runbook_sources -and $Run.runbook_sources.Count -gt 0) {
@@ -51,7 +54,8 @@ function ConvertFrom-AstroRunEntity {
     param([hashtable]$Entity)
     $run = @{}
     foreach ($name in 'runbook_id', 'run_id', 'resource_id', 'started_by', 'state', 'fencing_token', 'version',
-        'current_stage', 'last_error', 'created_at', 'updated_at', 'runbook_version', 'runbook_label') {
+        'current_stage', 'last_error', 'created_at', 'updated_at', 'runbook_version', 'runbook_label',
+        'pause_asked_by', 'trip', 'environment') {
         $run[$name] = $Entity[$name]
     }
     # Runs saved before the rename have them under "inputs".
