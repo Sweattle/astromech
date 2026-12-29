@@ -471,7 +471,7 @@ function showUsage() {
       ? [element("span", "The numbers come when an agent finishes", "none")] : []));
     if (!bars.classList.contains("wave")) {
       bars.classList.add("wave");  // keeps the compact layout for the placeholder
-      drawDark(bars);
+      drawRandom(bars);
     }
     return;
   }
@@ -502,13 +502,13 @@ function showUsage() {
   }));
 }
 
-// With no numbers to show, every LED is there and dark.
-function drawDark(bars) {
+// With no numbers to show, LEDs are lit at random. The pattern means nothing.
+function drawRandom(bars) {
   const columns = 15;
   bars.style.setProperty("--columns", columns);
   bars.replaceChildren(...Array.from({ length: columns }, () => {
     const column = document.createElement("div");
-    for (let light = 0; light < LIGHTS; light++) column.append(element("i", "", ""));
+    for (let light = 0; light < LIGHTS; light++) column.append(element("i", "", Math.random() < 0.4 ? "green" : ""));
     return column;
   }));
 }

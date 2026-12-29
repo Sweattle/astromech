@@ -51,28 +51,45 @@ function later() {
   return { waiting, answer: () => new Promise((give, fail) => { waiting.push({ give, fail }); }) };
 }
 
-test("the usage LEDs are all dark while there are no tokens to show", async () => {
-  const idle = { about: runbook(null), usage: { agents: [], last: false, limit: null, cached: null } };
+const NO_TOKENS = { agents: [], last: false, limit: null, cached: null };
+const TOKENS = { ...NO_TOKENS, agents: [{ name: "Build", tokens: 3 }, { name: "Read", tokens: 1 }] };
+const lights = (page) => page.$("usage-bars").children.map((column) => column.children.map((light) => light.className));
+const heights = (page) => lights(page).map((column) => column.filter(Boolean).length);
+
+function assertPattern(page) {
+  const all = lights(page).flat();
+  assert.ok(all.includes("green"));
+  assert.ok(all.includes(""));
+  assert.equal(page.$("usage-who").children.length, 0);
+  for (const column of page.$("usage-bars").children) {
+    assert.ok(!column.title);
+    assert.ok(column.children.every((light) => !light.title && !light.textContent));
+  }
+}
+
+test("the usage LEDs hold a random pattern while there are no tokens to show", async () => {
+  const idle = { about: runbook(null), usage: NO_TOKENS };
   const { page } = await opened(idle, { reducedMotion: false });
-  const bars = page.$("usage-bars");
-  const colours = () => bars.children.map((column) => column.children.map((light) => light.className));
-  const heights = (profile) => profile.map((column) => column.filter(Boolean).length);
-  const dark = Array.from({ length: 15 }, () => Array(16).fill(""));
-  assert.deepEqual(colours(), dark);
+  assertPattern(page);
+  const first = lights(page);
 
   for (let worked = 1; worked <= 3; worked++) {
     page.answers.now = answers({ ...idle, worked }).now;
     await page.second();
-    assert.deepEqual(colours(), dark);
+    assert.deepEqual(lights(page), first);
   }
 
-  const usage = { ...idle.usage, agents: [{ name: "Build", tokens: 3 }, { name: "Read", tokens: 1 }] };
-  page.answers.now = answers({ ...idle, usage }).now;
+  page.answers.now = answers({ ...idle, usage: TOKENS }).now;
   await page.second();
-  assert.deepEqual(heights(colours()), [12, 4]);
+  assert.deepEqual(heights(page), [12, 4]);
   page.answers.now = answers(idle).now;
   await page.second();
-  assert.deepEqual(colours(), dark);
+  assertPattern(page);
+});
+
+test("a panel that opens with token numbers draws only the real bars", async () => {
+  const { page } = await opened({ about: runbook(null), usage: TOKENS });
+  assert.deepEqual(heights(page), [12, 4]);
 });
 
 // -- the bay ------------------------------------------------------------------ //
