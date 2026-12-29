@@ -1029,6 +1029,18 @@ def _parts_the_page_names() -> set[str]:
     return named
 
 
+def test_the_bay_does_not_restyle_the_other_parts() -> None:
+    # The Droid hold is inside the bay, so a class that both use would change how it looks.
+    def classes(sheet: Path) -> set[str]:
+        rules = re.sub(r"url\([^)]*\)|/\*.*?\*/", "", sheet.read_text(encoding="utf-8"), flags=re.S)
+        return set(re.findall(r"\.([a-zA-Z][\w-]*)", rules))
+
+    bay = classes(PANEL / "bay.css")
+    others = set().union(*(classes(sheet) for sheet in PANEL.glob("*.css") if sheet.name != "bay.css"))
+    # These only say how a part is, and bay.css always names the part as well.
+    assert bay & others == {"failed", "left", "none"}
+
+
 def test_every_file_the_page_needs_is_installed_with_it() -> None:
     project = tomllib.loads((PANEL.parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
     patterns = project["tool"]["setuptools"]["package-data"]["astromech.panel"]
@@ -1039,7 +1051,7 @@ def test_every_file_the_page_needs_is_installed_with_it() -> None:
 
 def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
     for name in ("droidhold.js", "droidhologram.js", "droidmachine.js", "droidhold.css",
-                 "modelpicker.js", "modelpicker.css", "connection.js", "page.html"):
+                 "modelpicker.js", "modelpicker.css", "connection.js", "bay.js", "bay.css", "page.html"):
         text = (PANEL / name).read_text(encoding="utf-8")
         assert not re.search(r"<style|\sstyle=|\son\w+=\"|data:audio|;base64,", text), name
 
@@ -1276,7 +1288,7 @@ def _ask(
 
 
 def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelServer) -> None:
-    for path in ("/", "/page.css", "/page.js", "/hologram.js",
+    for path in ("/", "/page.css", "/page.js", "/hologram.js", "/bay.css", "/bay.js",
                  "/droidhold.css", "/droidhold.js", "/droidhologram.js", "/droidmachine.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
@@ -1301,7 +1313,7 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
     assert sum(name.endswith(".mp3") for name in parts) == 7
-    for name in [*parts, "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
+    for name in [*parts, "bay.css", "bay.js", "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]
             assert answer.read() == (PANEL / name).read_bytes()

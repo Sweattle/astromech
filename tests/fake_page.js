@@ -106,7 +106,7 @@ function pen() {
 // Opens the panel's page. `answers` has what the server says to each path, as a function of
 // the request: what it gives is the JSON, or { status, body }, and what it throws is no answer.
 function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true }) {
-  const ids = new Map(), listeners = [], intervals = new Map();
+  const ids = new Map(), listeners = [], intervals = new Map(), sized = [];
   let timer = 0, elapsed = 0;
   const page = {
     asked: [], replaced: [], reloads: 0, timers: new Map(), answers,
@@ -118,6 +118,9 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true 
     },
     // Lets every answer that has come be read.
     async settle() { for (let i = 0; i < 20; i++) await new Promise(setImmediate); },
+    roomy: false,
+    // The window is wide, and has been laid out. Called before the first answer is read.
+    widen() { page.roomy = true; for (const told of sized) told([]); },
     // A second goes by, giving each due interval one turn.
     async second() {
       elapsed += 1000;
@@ -142,14 +145,14 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true 
     location: { hash, pathname: "/", search: "", reload() { page.reloads++; } },
     history: { replaceState(_, __, address) { page.replaced.push(address); world.location.hash = ""; } },
     sessionStorage: { getItem: (name) => page.kept.get(name) ?? null, setItem: (name, value) => page.kept.set(name, value), removeItem: (name) => page.kept.delete(name) },
-    matchMedia: (query) => ({ matches: query !== "(prefers-reduced-motion: reduce)" || reducedMotion, addEventListener() {} }),
+    matchMedia: (query) => ({ get matches() { return query.startsWith("(max-width: 870px)") ? !page.roomy : query !== "(prefers-reduced-motion: reduce)" || reducedMotion; }, addEventListener() {} }),
     addEventListener: (...one) => listeners.push(one), removeEventListener() {},
     setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearTimeout: (id) => page.timers.delete(id),
     setInterval(run, ms, ...given) { intervals.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearInterval: (id) => intervals.delete(id),
     requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    ResizeObserver: class { observe() {} unobserve() {} }, DOMMatrix: class {},
+    ResizeObserver: class { constructor(told) { sized.push(told); } observe() {} unobserve() {} }, DOMMatrix: class {},
     Image: class { async decode() { throw new Error("there are no pictures"); } },
     AudioContext: class { async resume() {} },
     async fetch(address, { method = "GET", headers = {}, body } = {}) {

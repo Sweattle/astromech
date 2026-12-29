@@ -83,14 +83,11 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 
 /* On the left: where the run is, and the port that starts it */
 /* Side by side, because a tall stack would make the whole panel smaller. */
-#controls { display: grid; grid-template: auto 1fr auto / 274px 244px; justify-content: space-between; gap: 16px 0; }
-#console:has(#droids[hidden]):has(#usage[hidden]) { grid-template-columns: 290px minmax(0, 1fr) 346px; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto 1fr / 236px; justify-content: center; }
+/* bay.css lays it out in a window that is wide enough for the bay. */
+#controls { display: grid; justify-content: space-between; gap: 16px 0; }
 #job, #usage { grid-column: 1 / -1; }
 #job { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 14px; }
 #job #set, #job #new-job { margin: 0; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) #job { display: block; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) #new-job { margin-top: 10px; }
 #set { margin-bottom: 10px; }
 /* New job: a square switch like the set's, with its name beside it. Its green lamp lights
    under the pointer, and goes down and out when it is pressed. */
@@ -152,10 +149,6 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 /* On its own plate, 274 by 350: each part sits in the place made for it. */
 #droids { position: relative; width: 274px; height: 350px; font: 12px/1.2 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; text-align: center; color: #ded6c6; background: url(parts/droid-hold.webp) center / 100% 100%; filter: drop-shadow(0 2px 5px #0008); }
 #droids h2 { position: absolute; left: 88px; top: 10px; width: 98px; margin: 0; font-size: 13px; font-weight: 400; line-height: 19px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 1px #151311; }
-/* What the droid is goes under the plate, across to under Run, and the port keeps level with the plate. */
-#droid-says { position: absolute; left: 4px; top: calc(100% + 7px); width: max-content; max-width: 530px; margin: 0; font-size: 14px; line-height: 17px; text-align: left; }
-#droid-says.held { color: var(--warning); }
-#droids, #controls:has(#droids:not([hidden])) #dock { margin-bottom: 24px; }
 #limits div:not(.bar) { position: absolute; left: 26px; top: 238px; width: 222px; }
 #limits div + div:not(.bar) { top: 282px; }
 /* With one limit, the hold has one slot, in the middle. */
@@ -471,11 +464,12 @@ option { color: var(--typed); background: #141414; }
 /* A tall or small window: the controls go in a row across the top, so the middle gets the
    width they had. page.js sizes this the same way, from its usual width. */
 @media (min-width: 621px) and (max-width: 870px), (min-width: 621px) and (max-width: 1200px) and (max-aspect-ratio: 1/1) {
-  #console, #console:has(#droids[hidden]):has(#usage[hidden]) { width: var(--across, 1200px); grid-template: auto auto 1fr / minmax(0, 1fr) 346px; }
+  #console { width: var(--across, 1200px); grid-template: auto auto 1fr / minmax(0, 1fr) 346px; }
   #controls { grid-column: 1 / -1; grid-template: auto auto / minmax(0, 536px) 274px 244px; column-gap: 20px; }
   #usage { grid-column: 1; }
   #controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto / 290px 236px; justify-content: space-evenly; align-items: center; }
-  #controls:has(#droids[hidden]):has(#usage[hidden]) #job { grid-column: 1; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) #job { display: block; grid-column: 1; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) #new-job { margin-top: 10px; }
   /* Fewer lights across, so the names fit and the boards stay in one row. */
   .many .board:has(li:nth-child(4)):not(:has(li:nth-child(5))) { --lights: 2 !important; }
   .many .board:has(li:nth-child(9)) { --lights: 5 !important; }
@@ -491,8 +485,7 @@ option { color: var(--typed); background: #141414; }
   #console, #side { grid-template-columns: minmax(0, 1fr) !important; }
   #controls { grid-template: none / minmax(0, 274px) !important; justify-content: center; }
   #job { grid-template-columns: minmax(0, 1fr); }
-  #droids { margin-bottom: 42px; }
-  #droid-says { width: 270px; }
+  #droid-says { grid-area: auto; }
   #active { grid-template-columns: 96px minmax(0, 1fr); }
   #groups { grid-column: 2; margin-top: 8px; }
   #usage { grid-template: auto 120px auto auto / 1fr 1fr; }

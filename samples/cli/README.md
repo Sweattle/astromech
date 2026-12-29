@@ -9,6 +9,7 @@ sample in the language you use.
 | Sample | What it does | Language | Needs |
 | --- | --- | --- | --- |
 | [hello](#hello) | Sets a value in a local JSON file | Python classes | nothing extra |
+| [region_failover](region_failover/runbook.py) | Pretends to move a region, to see a longer runbook on the panel | Python classes | nothing extra |
 | [script_python](#the-json-file-samples) | Same as hello, as scripts | Python scripts | nothing extra |
 | [script_pwsh](#the-json-file-samples) | Same as hello, as scripts | PowerShell 7 | `pwsh` |
 | [script_csharp](#the-json-file-samples) | Same as hello, as scripts | C# (single file) | .NET 10 SDK |

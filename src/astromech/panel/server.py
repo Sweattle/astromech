@@ -42,6 +42,8 @@ _PAGES = {
     "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
     "/modelpicker.css": ("modelpicker.css", "text/css; charset=utf-8"),
     "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
+    "/bay.css": ("bay.css", "text/css; charset=utf-8"),
+    "/bay.js": ("bay.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
        for ending, kind in (("webp", "image/webp"), ("mp3", "audio/mpeg"))

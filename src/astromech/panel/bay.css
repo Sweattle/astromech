@@ -1,0 +1,113 @@
+/* The bay on the left of the console. bay.js says what is in it. */
+
+/* A narrow or tall window has no bay: its parts stand where page.css puts them. */
+#bay, #hole, #deep, #widgets, #widgets .face, .fittings { display: contents; }
+#wall, #cables, .bay-side, .lip, .bay-rail, #schematic, #rim, #latches, .slab-shadow, .slab, .steel, .dusk { display: none; }
+#droid-says { grid-area: 3 / 1 / auto / -1; margin: -8px 0 0; font: 14px/17px Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; color: #ded6c6; }
+#droid-says.held { color: var(--warning); }
+#controls:has(#droids[hidden]) #droid-says { display: none; }
+
+/* bay.js asks the same question. */
+@media not ((max-width: 870px) or ((max-width: 1200px) and (max-aspect-ratio: 1/1))) {
+  #controls { grid-template: auto minmax(672px, 1fr) 17px / minmax(0, 1fr); gap: 10px 0; }
+  #bay, #dock { grid-area: 2 / 1; }
+  #bay { display: block; position: relative; margin: 6px -6px 0; }
+  #dock { place-self: end; position: relative; margin-right: -2px; }
+  #droid-says { grid-area: 3 / 1; margin: 0; white-space: nowrap; }
+  #controls:has(#droids[hidden]) #droid-says { display: block; visibility: hidden; }
+
+  #hole, #deep, .carriage, .face, .steel, .slab, .slab-shadow, .dusk, .pipes, .bulbs { display: block; position: absolute; inset: 0; }
+  #widgets, #schematic, #widgets .face { display: block; }
+  #hole::before { content: ""; position: absolute; inset: 0; clip-path: var(--opening); background: #050607; }
+  .fittings { position: absolute; inset: 0 6px; display: grid; grid-template: var(--arm, 311px) minmax(0, 1fr) / 274px; align-items: center; }
+  .fittings #usage { grid-area: 1 / 1; width: 536px; }
+  .fittings #droids { grid-area: 2 / 1; }
+  .steel { background: url(parts/plate.webp) center / 780px 1000px; }
+  .steel, .slab, .dusk { clip-path: var(--slab); }
+  .dusk { background: #020406; opacity: 0; pointer-events: none; }
+  #rim { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  #rim path { fill: none; }
+  #rim .gap { stroke: #0b0d0f; stroke-width: 7; }
+  #rim .edge { stroke: #8d8069bf; stroke-width: 1.6; }
+  #latches { display: block; position: absolute; inset: 0; pointer-events: none; }
+  #latches i { position: absolute; width: 34px; height: 15px; margin: -7.5px -17px; border-radius: 8px; background: radial-gradient(circle at 50% 50%, #1b1917 0 3px, #a59a88 3px 4px, #0000 4px), linear-gradient(#b3aa9b, #5a544b 50%, #322e2a); box-shadow: 0 3px 4px #000b, 0 0 0 1px #171513; transform: rotate(calc(var(--shut) + var(--open, 0) * 90deg)); }
+
+  /* Shut, it is flat, and what is in it is an ordinary part of the page. */
+  #bay:not(.open) :is(.slab, .slab-shadow) { display: none; }
+  #bay.open #hole { overflow: hidden; clip-path: var(--opening); perspective: 950px; perspective-origin: 46% 42%; }
+  #bay.open :is(#deep, .carriage) { transform-style: preserve-3d; }
+  #bay.open .carriage { pointer-events: none; }
+  #bay.open :is(#wall, #cables, .bay-side, .lip, .bay-rail) { display: block; position: absolute; }
+  #bay.open #wall { left: -10px; top: -10px; width: 1130px; height: calc(100% + 20px); transform: translateZ(-300px); background: linear-gradient(#0003, #0006), url(parts/droid-bay.webp) 0 0 / 1130px 100%; }
+  #wall i { position: absolute; }
+  #wall .glow { inset: 0; background: radial-gradient(circle at 130px 610px, #ff9a3a3d, #ff7a1a14 190px, #0000 330px), radial-gradient(circle at 520px 90px, #6fa8ff33, #0000 240px); mix-blend-mode: screen; animation: hum 2.7s infinite; }
+  #wall .spark { left: 330px; top: 214px; width: 7px; height: 7px; border-radius: 50%; background: #ff4a2c; box-shadow: 0 0 9px 2px #ff4a2c; animation: blink 1.1s steps(2, jump-none) infinite; }
+  #wall .spark + .spark { top: 234px; background: #55ff7a; box-shadow: 0 0 9px 2px #2cf06c; animation-duration: 1.7s; }
+  #cables { left: -130px; top: -130px; width: 900px; height: 1200px; transform: translateZ(-268px); }
+
+  /* The bay's own steel. The right side is open past its lip: the panels go out that way. */
+  .bay-side, .lip { background: url(parts/droid-steel.webp) 0 0 / 180px; transform-origin: 0 0; }
+  .bay-side::after, .lip::after { content: ""; position: absolute; inset: 0; }
+  .bay-side.left { left: 0; top: 0; width: 300px; height: 100%; transform: rotateY(90deg); }
+  .bay-side.left::after { background: repeating-linear-gradient(90deg, #0000 0 70px, #0009 70px 73px, #ffffff1f 73px 74px), linear-gradient(90deg, #0002, #000b); }
+  .bay-side.top, .bay-side.bottom { left: 0; top: 0; width: 1100px; height: 300px; transform: rotateX(-90deg); }
+  .bay-side.top::after { background: repeating-linear-gradient(#0000 0 70px, #0009 70px 73px, #ffffff1a 73px 74px), linear-gradient(#0007, #000d); }
+  .bay-side.bottom { top: 100%; }
+  .bay-side.bottom::after { background: repeating-linear-gradient(#0000 0 70px, #0009 70px 73px, #ffffff2b 73px 74px), linear-gradient(#0000, #0009); }
+  .lip.arm { left: 100%; top: 0; width: 46px; height: var(--arm); transform: rotateY(90deg); }
+  .lip.leg { left: 286px; top: var(--arm); width: 46px; height: calc(100% - var(--arm)); transform: rotateY(90deg); }
+  .lip.under { left: 286px; top: var(--arm); width: 262px; height: 46px; transform: rotateX(-90deg); }
+  .lip::after { background: linear-gradient(90deg, #ffffff12, #000a); }
+  .bay-rail { left: 0; width: 1100px; height: 13px; transform: translateZ(-262px); background: linear-gradient(#23262a, #b6b3a9 28%, #6a6862 45%, #17191b); box-shadow: 0 9px 9px #000a; }
+  .bay-rail { top: 8%; } .bay-rail + .bay-rail { top: 44%; } .bay-rail + .bay-rail + .bay-rail { top: 88%; }
+  .slab { background: linear-gradient(90deg, #6d675d, #26292c 12%, #1a1d20 88%, #59544c); }
+  .slab-shadow { filter: blur(16px); opacity: .6; transform: translate3d(14px, 22px, -60px); }
+  .slab-shadow::before { content: ""; position: absolute; inset: 0; clip-path: var(--slab); background: #000; }
+}
+@keyframes hum { 0%, 45%, 52%, 100% { opacity: 1; } 48% { opacity: .72; } 80% { opacity: .9; } }
+@keyframes blink { from { opacity: 1; } to { opacity: .12; } }
+
+/* The schematic. bay.js puts everything in its place. */
+.pipes { width: 100%; height: 100%; overflow: visible; }
+.pipes path { fill: none; }
+.pipes .bed { stroke: #0009; stroke-width: 7; transform: translateY(1.5px); }
+.pipes .line { stroke: #8b8069; stroke-width: 3.6; transition: stroke .3s; }
+.pipes .tip { fill: #8b8069; stroke: #0007; transition: fill .3s; }
+.pipes .live .line { stroke: #ecd9b0; }
+.pipes .live .tip { fill: #ecd9b0; }
+.bulbs { font: 14px/1.05 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; }
+.bulbs .none { position: absolute; left: 60px; top: 90px; width: 420px; margin: 0; line-height: 1.4; font-size: 16px; text-align: center; color: #cfc8b8; }
+.bulbs .name { position: absolute; display: grid; place-content: center; height: calc(26px * var(--s)); padding: 0 calc(24px * var(--s)); border-image: url(parts/nameplate.webp) 0 60 fill / 0 calc(20px * var(--s)) / 0 stretch; font-size: calc(14px * var(--s)); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; color: #e6ddcc; text-shadow: 0 1px 2px #000; filter: drop-shadow(0 2px 2px #0009); }
+.bulbs .title { left: 50%; transform: translateX(-50%); }
+.stage { --lit: 0; position: absolute; width: var(--b); text-align: center; }
+.stage.working, .stage.test { --at: 1; --lit: 1; --glow: #ffa01a; }
+.stage.done { --at: 2; --lit: 1; --glow: #2fd51f; }
+.stage.needs { --at: 3; --lit: 1; --glow: #2f86ff; }
+.stage.failed { --at: 4; --lit: 1; --glow: #ff2d18; }
+.stage.skipped { --at: 5; --lit: 1; }
+/* The strip of lamps has the dark one first, then one for each --at. The dark one is always
+   there, and the lens of the lit one is over it, so a lamp goes dark without its housing. */
+.stage-lamp, .stage-lamp i { background: url(parts/stage-lamps.webp) calc(var(--at, 0) * 20%) 0 / 600% 100%; }
+.stage-lamp.burnt, .stage-lamp.burnt i { background-image: url(parts/stage-lamps-burnt.webp); }
+.stage-lamp { position: relative; height: var(--b); background-position-x: 0; filter: drop-shadow(0 4px 4px #000a); }
+.stage-lamp i { position: absolute; inset: 0; clip-path: circle(36%); opacity: var(--lit); transition: opacity .2s; }
+.halo { position: absolute; left: 50%; top: calc(var(--b) / 2); width: calc(var(--b) * 2.1); height: calc(var(--b) * 2.1); margin: calc(var(--b) * -1.05); border-radius: 50%; background: radial-gradient(circle, var(--glow, #0000), #0000 66%); opacity: calc(var(--lit) * .42); mix-blend-mode: screen; transition: opacity .2s; }
+.stage.working :is(.halo, i) { animation: warm 1.3s ease-in-out infinite; }
+.stage.needs :is(.halo, i) { animation: call 1s steps(2, jump-none) infinite; }
+@keyframes warm { 50% { filter: brightness(.68); } }
+@keyframes call { to { opacity: 0; } }
+.stage p { position: absolute; left: 50%; top: calc(var(--b) + 4px); width: var(--w); margin: 0; transform: translateX(-50%); font-size: calc(14px * var(--t)); overflow-wrap: anywhere; color: #f0e8d8; text-shadow: 0 1px 2px #000; }
+.stage small { display: block; margin-top: 2px; font-size: max(10.5px, calc(12px * var(--t))); color: #a9a599; }
+.stage.done small { color: #7fe890; }
+.stage.working small { color: #ffc65c; }
+.stage.needs small { color: #9cc0ff; }
+.stage.failed small { color: #ff9b8c; }
+.bulb-key { position: absolute; left: 22px; bottom: 18px; width: 236px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; padding: 11px 16px; border-radius: 5px; background: #0d0f1199; box-shadow: inset 0 1px 5px #000, 0 1px 0 #ffffff1c; font-size: 12px; color: #cfc8b8; }
+.bulb-key span { --c: #4a4e51; }
+.bulb-key span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c), 0 0 0 2px #38322b; }
+.bulb-key .working { --c: #ffae1a; }
+.bulb-key .done { --c: #1fd53b; }
+.bulb-key .needs { --c: #3d7dff; }
+.bulb-key .failed { --c: #ff2d18; }
+.bulb-key .skipped { --c: #c4b69c; }
+@media (prefers-reduced-motion: reduce) { #bay *, #bay *::before, #bay *::after { animation: none !important; transition: none !important; } }

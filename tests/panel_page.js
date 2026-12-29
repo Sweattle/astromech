@@ -75,6 +75,75 @@ test("the usage LEDs are all dark while there are no tokens to show", async () =
   assert.deepEqual(colours(), dark);
 });
 
+// -- the bay ------------------------------------------------------------------ //
+
+const stage = (id, more = {}) => ({ id, light: "", light_says: "", state: "not-started", gated: false, reversibility: "reversible", ...more });
+// Opens a runbook without droids, in a window with room for the bay.
+async function schematic(stages, more = {}) {
+  const page = openPage({ answers: answers({ about: runbook(null), stages, boards: [{ state: "ready", stages, ...more }], ...more }) });
+  Object.assign(page.$("bay"), { offsetWidth: 548, offsetHeight: 672 });
+  page.widen();
+  await page.settle();
+  const bulbs = () => page.$("bulbs").children.filter((one) => one.classes.includes("stage"));
+  return { page, bulbs, says: () => bulbs().map((one) => [one.classes[1] ?? "", one.querySelectorAll("p")[0].textContent]) };
+}
+
+test("a runbook without droids has a bulb for each of its stages, which says how it is", async () => {
+  const stages = [stage("check", { state: "completed" }), stage("not-needed", { idle: true }), stage("fail-over-sql", { gated: true }),
+    stage("move_traffic", { gated: true })];
+  const { page, says } = await schematic(stages, { run_id: "7", state: "waiting", stage: "fail-over-sql" });
+  assert.deepEqual(says(), [["done", "CheckDone"], ["skipped", "Not neededSkipped"], ["needs", "Fail over SQLNeeds your OK"], ["", "Move trafficAsks first"]]);
+  assert.equal(page.$("schematic").style.visibility, "visible");
+  assert.equal(page.$("widgets").style.visibility, "hidden");
+  assert.equal(page.$("usage").hidden, true);
+
+  const failed = stages.map((one) => one.id === "fail-over-sql" ? { ...one, state: "failed" } : one);
+  page.answers.now = answers({ about: runbook(null), run_id: "7", state: "failed", stage: "fail-over-sql", stages: failed,
+    boards: [{ state: "failed", stage: "fail-over-sql", stages: failed }] }).now;
+  await page.second();
+  assert.deepEqual(says()[2], ["failed", "Fail over SQLFailed"]);
+});
+
+test("every number of stages is drawn, or the schematic says there are too many", async () => {
+  for (const many of [1, 2, 3, 5, 8, 13, 21]) {
+    const { bulbs } = await schematic(Array.from({ length: many }, (_, at) => stage(`step-${at}`)));
+    assert.equal(bulbs().length, many);
+  }
+  const { page, bulbs } = await schematic(Array.from({ length: 200 }, (_, at) => stage(`step-${at}`)));
+  assert.equal(bulbs().length, 0);
+  assert.match(page.$("bulbs").textContent, /too many stages/);
+});
+
+test("one bulb is burnt, picked at random, and it stays the one while its set is shown", async () => {
+  const names = ["one", "two", "three", "four"], picked = new Set();
+  for (let tries = 0; tries < 60; tries++) {
+    const { page, bulbs } = await schematic(names.map((name) => stage(name)));
+    const burnt = () => bulbs().flatMap((one, at) => one.querySelectorAll(".burnt").length ? [at] : []);
+    const [first, ...more] = burnt();
+    assert.deepEqual(more, []);
+    picked.add(first);
+    const stages = names.map((name) => stage(name, { state: "completed" }));
+    page.answers.now = answers({ about: runbook(null), stages, boards: [{ state: "succeeded", stages }] }).now;
+    await page.second();
+    assert.deepEqual(burnt(), [first]);
+    assert.ok(bulbs().every((one) => one.classes.includes("done")));
+  }
+  assert.ok(picked.size > 1);
+});
+
+test("changing between a runbook with droids and one without swaps what is in the bay", async () => {
+  const { page } = await opened();
+  const showing = () => ["widgets", "schematic"].filter((one) => page.$(one).style.visibility === "visible");
+  assert.deepEqual(showing(), ["widgets"]);
+  for (const [number, ais, expected] of [[2, null, "schematic"], [3, AIS, "widgets"]]) {
+    Object.assign(page.answers, answers({ about: runbook(ais, number) }));
+    await page.second();
+    assert.deepEqual(showing(), [expected]);
+    assert.equal(page.$("droids").hidden, expected === "schematic");
+    assert.equal(page.$("usage").hidden, expected === "schematic");
+  }
+});
+
 // -- what holds Run back --------------------------------------------------- //
 
 test("a droid that isn't ready holds Run, and only an answer lets it go", async () => {
