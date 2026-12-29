@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from astromech.scomp import read_news
 from samples.cli.bounded_team import gemini
 from samples.cli.bounded_team.agent import GEMINI, AgentStopped, BadAnswer, Role
 from samples.cli.bounded_team.roles import CREWS, approved_role, crew, terms
@@ -270,6 +271,57 @@ def test_success_without_an_answer_is_asked_for_again(work: Path, pretend: Prete
     with pytest.raises(BadAnswer, match="no answer in the format"):
         _ask(work)
     assert "normal input 1000" in _log(work)  # it used them all the same
+
+
+_VERDICT = {"type": "object", "required": ["findings", "notes", "requirements", "verdict"]}
+_ANSWER = {"findings": [], "notes": [], "requirements": [], "verdict": "PASS"}
+_RAW = json.dumps(_ANSWER, separators=(",", ":"))
+_MET = "CHECKING: the tests are met."
+
+
+@pytest.mark.parametrize(("pieces", "logged"), [
+    ([_MET + _RAW], ["CHECKING: the tests are met"]),
+    ([_MET[:20], _MET[20:] + _RAW[:9], _RAW[9:30], _RAW[30:]], ["CHECKING: the tests are met"]),
+    ([_MET + json.dumps(_ANSWER, indent=2)], ["CHECKING: the tests are met"]),
+    (["CHECKING: x is {2}"], ["CHECKING: x is {2}"]),
+    (["CHECKING: it returns {}"], ["CHECKING: it returns {}"]),
+    (['CHECKING: it returns {"a": 1}'], ['CHECKING: it returns {"a": 1}']),
+    (["CHECKING: x is {2}." + _RAW], ["CHECKING: x is {2}"]),
+    (["CHECKING: it returns {}\n" + _RAW], ["CHECKING: it returns {}"]),
+])
+@pytest.mark.io
+def test_the_log_leaves_the_answer_off_what_it_is_checking(
+    work: Path, pretend: PretendAgy, pieces: list[str], logged: list[str],
+) -> None:
+    steps = [_step("agent_response", "ACTIVE", text_delta=piece) for piece in pieces[:-1]]
+    pretend.answer(_ANSWER, *steps, _step("agent_response", text_delta=pieces[-1]))
+
+    assert ask(ENFORCER, "Hello", _VERDICT, folder=work,
+               log=RunLog(work.parent / "run.log")) == _ANSWER
+
+    lines = read_news(work.parent / "run.log", 0).lines
+    assert [one.text for one in lines if one.text.startswith("CHECKING:")] == logged
+
+
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.io
+def test_text_never_done_is_kept_when_the_call_ends(
+    work: Path, pretend: PretendAgy, monkeypatch: pytest.MonkeyPatch, fails: bool,
+) -> None:
+    def stand_in(*arguments: Any) -> str:
+        add = arguments[4]
+        for piece in ("I will ", "run it."):
+            add(json.dumps(_step("agent_response", "ACTIVE", text_delta=piece)))
+        if fails:
+            raise AgentStopped("ran past its time")
+        return ""
+
+    monkeypatch.setattr(gemini, "run_agent", stand_in)
+    with pytest.raises(AgentStopped, match="ran past its time" if fails else "gave no reason"):
+        _ask(work)
+
+    lines = read_news(work.parent / "run.gemini.cli", 0).lines
+    assert [one.text for one in lines] == ["I will run it."]
 
 
 @pytest.mark.io
