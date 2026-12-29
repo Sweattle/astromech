@@ -64,6 +64,17 @@ class GitHub:
             raise PreIssuanceFailure(
                 f"could not ask GitHub about the pull request: {error}") from error
 
+    def others(self, into: str, url: str) -> list[str]:
+        done = self._run("pr", "list", "--base", into, "--state", "open", "--json", "url,title")
+        try:
+            if done.returncode:
+                raise ValueError(done.stderr.strip())
+            return [f"{found['title']} ({found['url']})"
+                    for found in json.loads(done.stdout) if found["url"] != url]
+        except (ValueError, KeyError, TypeError) as error:
+            raise PreIssuanceFailure(
+                f"could not ask GitHub for pull requests: {error}") from error
+
     def merge(self, url: str, commit: str) -> None:
         done = self._run("pr", "merge", url, "--merge", "--match-head-commit", commit)
         if done.returncode:

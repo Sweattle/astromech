@@ -14,8 +14,9 @@ DevOps (`az login`). Approve it, run the same command again, and the pull reques
     astromech approve --store sqlite --runbook samples.cli.bounded_team.release:runbook \\
         --run-id release-1 --stage open-pr --by "<your name>"
 
-Then it stops once more, and approving `merge` merges the pull request. There is
-nothing to approve until the host's checks have passed.
+Then it stops once more, and approving `merge` merges the pull request. You can
+approve while the host's checks are still running: run the same command again, and it
+waits for them. It only merges the commit you approved, and only if they pass.
 """
 
 from __future__ import annotations

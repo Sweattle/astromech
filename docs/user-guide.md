@@ -1001,6 +1001,20 @@ When running Plan through a set from the command line, pass
 runbook directly, pass `--parameter lens-temper=<folder>` with the path to your
 folder. Leaving the switch off or the parameter unset or blank skips the reviews.
 
+#### Merging the pull request
+
+Once Release has opened the pull request, you can approve `merge` straight away. You don't
+have to wait for the checks on GitHub or Azure DevOps. The run waits for them, looking every
+15 seconds, and merges only if they pass and the pull request still holds the commit you
+approved. If a check fails, or they take more than two hours, nothing is merged and the run
+says why. Nothing is ever merged without your approval.
+
+The run does the waiting, so keep the computer on. If it stops, choose **Carry on**, or give
+the `run` command again.
+
+If other pull requests into the same branch are still open, what you read before you approve
+names them. It is only a warning: the checks haven't seen the changes together.
+
 #### Each role's model
 
 In the panel, press the droid's medallion. It fills in Plan's `crew` parameter, which changes
