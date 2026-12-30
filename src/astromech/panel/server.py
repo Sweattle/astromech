@@ -92,6 +92,10 @@ class PanelServer(LocalPageServer):
                 threading.Thread(target=self._trace.serve_forever, daemon=True).start()
             return self._trace.page_url
 
+    def close_soon(self) -> None:
+        """Stop serving, once the press that asked for it has had its answer."""
+        threading.Timer(0.2, self.shutdown).start()
+
     def server_close(self) -> None:
         with self._tracing:
             if self._trace is not None:
@@ -224,6 +228,8 @@ class _Handler(LocalPageHandler):
         page, at, name = body.get("page"), body.get("at"), body.get("name")
         if path == "/scomp":
             return lambda: {"url": self.server.scomp_url()}
+        if path == "/close":
+            return self.server.close_soon
         browsers = self.server.browsers
         secret, browser = body.get("secret"), body.get("browser")
         if (path == "/remember" and browsers is not None and isinstance(secret, str)
@@ -348,7 +354,8 @@ def _open(
             raise OSError(f"port {port} is taken or not allowed. Give another --port, "
                           "or leave it off") from error
     server = PanelServer(board, 0, browsers, usual_port)
-    say(f"Port {port} is taken, so the panel is using port {server.server_port} this time.")
+    say(f"Port {port} is taken, so the panel is using port {server.server_port} this time. "
+        "If that is another panel, `astromech ui --stop` closes it.")
     return server
 
 

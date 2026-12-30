@@ -10,6 +10,7 @@
 - `picture.py` takes a picture of the web page a run left
 - `server.py`  serves the page and takes its button presses, on this computer only
 - `browsers.py` keeps the remembered browsers, and signs them in
+- `icon.py`    starts the panel from a desktop icon with no terminal, and stops it
 - `page.*`     the page itself
 """
 

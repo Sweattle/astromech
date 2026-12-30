@@ -23,7 +23,7 @@ astromech = "astromech.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"astromech.panel" = ["page.html", "away.html", "app.webmanifest","*.css", "*.js", "parts/*.webp", "parts/*.png", "parts/*.mp3"]
+"astromech.panel" = ["page.html", "away.html", "app.webmanifest", "*.css", "*.js", "parts/*.webp", "parts/*.png", "parts/*.ico", "parts/*.mp3"]
 "astromech.scomp" = ["page.html", "page.css", "page.js", "monaco/**/*"]
 
 [tool.pytest.ini_options]
