@@ -138,7 +138,7 @@ def open_panel(
 def start_hidden(arguments: Sequence[str], port: int, log: Path) -> None:
     """Start the panel with no window, and wait until it answers."""
     # --json keeps the panel's link, which has its key in it, out of the log.
-    argv = [str(_python("python.exe")), "-m", "astromech", *arguments,
+    argv = [_PYTHON, "-m", "astromech", *arguments,
             f"--port={port}", "--no-browser", "--json"]
     with log.open("wb") as said:
         # Not pythonw.exe: each program the panel started would then open a window.
@@ -165,10 +165,6 @@ def _reason(log: Path) -> str:
         return said[-900:] or "the panel closed without saying why"
 
 
-def _python(name: str) -> Path:
-    return Path(sys.executable).with_name(name)
-
-
 def installed_app(port: int) -> Path | None:
     """The Start menu's shortcut to the panel, if Chrome or Edge installed it as an app."""
     # Both make an app's id from its address: the first half of a hash, as letters a to p.
@@ -187,7 +183,7 @@ def installed_app(port: int) -> Path | None:
 
 def make_icon(arguments: Sequence[str]) -> None:
     """Put an icon on the desktop that runs `astromech` with these arguments, from here."""
-    program = _python("pythonw.exe")
+    program = Path(sys.executable).with_name("pythonw.exe")
     if not program.is_file():
         raise IconError(f"there is no {program}, which the icon needs")
     done = subprocess.run(
@@ -204,6 +200,8 @@ if sys.platform == "win32":
     import ctypes
 
     _NO_WINDOW = subprocess.CREATE_NO_WINDOW
+    # The icon runs pythonw.exe, and the panel needs the one beside it.
+    _PYTHON = str(Path(sys.executable).with_name("python.exe"))
 
     def _open_file(path: Path) -> None:
         os.startfile(path)
@@ -213,6 +211,7 @@ if sys.platform == "win32":
         ctypes.windll.user32.MessageBoxW(None, text, "Astromech didn't start", 0x10)
 else:
     _NO_WINDOW = 0
+    _PYTHON = sys.executable
 
     def _open_file(path: Path) -> None:
         raise NotImplementedError("only Windows has the icon")
