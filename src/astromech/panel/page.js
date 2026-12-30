@@ -64,7 +64,9 @@ let key = takeKey();
 addEventListener("hashchange", () => {
   const before = key;
   key = takeKey();
-  if (key !== before) location.reload();
+  if (key === before) return;
+  PanelSplash.markReload();
+  location.reload();
 });
 
 function dropKey() {
@@ -79,6 +81,7 @@ function keepKey(given) {
 
 // What a page that can't sign in shows. A modal dialog keeps the keyboard off what is behind.
 function landing() {
+  PanelSplash.gone();
   $("state").textContent = "Not connected";
   for (const button of Object.values(buttons)) button.disabled = true;
   if (!$("landing").open) $("landing").showModal();
@@ -102,6 +105,7 @@ async function renew() {
       sessionStorage.setItem(TRIED_AS, "yes");
       sessionStorage.setItem(KEPT_AS, fresh);
       key = fresh;
+      PanelSplash.markReload();
       location.reload();
     } catch { /* it couldn't be kept over a reload */ }
   }
@@ -1103,6 +1107,7 @@ function showLog(log) {
 function trouble(message) {
   $("trouble").textContent = message ?? "";
   $("trouble").hidden = !message;
+  if (message) PanelSplash.gone();  // it mustn't cover what is wrong
   fit();
 }
 
@@ -1152,6 +1157,7 @@ function lookLater() {  // only ever one waiting
 async function keepLooking() {
   try {
     await lookOnce();
+    PanelSplash.ready();
     if ($("trouble").dataset.from === "looking") trouble(null);
   } catch (error) {
     now = null;
@@ -1833,6 +1839,13 @@ function sayRemember() {
   $("remember").textContent = remembered ? "Forget this browser" : "Remember this browser";
 }
 
+// The worker that says the panel isn't running. The page works without it.
+function registerWorker() {
+  try {
+    navigator.serviceWorker?.register("worker.js").catch(() => {});
+  } catch { /* refused at once */ }
+}
+
 // Only at the panel's usual address, or the browser wouldn't find what it kept next time.
 async function offerRemember() {
   $("remember").hidden = true;
@@ -1840,6 +1853,7 @@ async function offerRemember() {
   try {
     const { usual, panel, browsers } = await ask("remembering");
     if (!usual) return;
+    registerWorker();
     const record = await PanelRemember.kept(panel);
     remembered = record && browsers.includes(record.browser) ? record : null;
   } catch {

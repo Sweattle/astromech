@@ -18,6 +18,13 @@ p { margin: 0 0 12px; overflow-wrap: anywhere; }
 code { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
 .quiet { color: var(--quiet); }
 
+/* The splash, which splash.js puts up and takes away */
+#splash { display: none; }
+.splashing #splash { position: fixed; z-index: 10; inset: 0; display: grid; place-content: center; background: #0d1116; pointer-events: none; transition: opacity .2s; }
+.splashing.splash-going #splash { opacity: 0; }
+#splash img { width: 240px; height: 240px; max-width: 80vw; object-fit: contain; }
+@media (prefers-reduced-motion: reduce) { .splashing #splash { transition: none; } }
+
 /* The room behind it: pipes, and a light panel each side */
 body::before, body::after {
   content: ""; position: fixed; z-index: -2; top: -6px; bottom: -6px; width: 60vw;

@@ -145,7 +145,7 @@ const webCrypto = {
 
 // Opens the panel's page. `answers` has what the server says to each path, as a function of
 // the request: what it gives is the JSON, or { status, body }, and what it throws is no answer.
-function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true, hostname = "localhost", browsers = new Map() }) {
+function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true, hostname = "localhost", browsers = new Map(), serviceWorker }) {
   const ids = new Map(), listeners = [], intervals = new Map(), sized = [];
   let timer = 0, elapsed = 0;
   const page = {
@@ -161,6 +161,20 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true,
     roomy: false,
     // The window is wide, and has been laid out. Called before the first answer is read.
     widen() { page.roomy = true; for (const told of sized) told([]); },
+    // Time goes by, and each timeout runs when it is due.
+    async pass(ms) {
+      const until = elapsed + ms;
+      for (;;) {
+        const [next] = [...page.timers].filter(([, { at }]) => at <= until).sort(([, a], [, b]) => a.at - b.at);
+        if (!next) break;
+        const [id, { at, run }] = next;
+        page.timers.delete(id);
+        elapsed = Math.max(elapsed, at);
+        run();
+        await page.settle();
+      }
+      elapsed = until;
+    },
     // A second goes by, giving each due interval one turn.
     async second() {
       elapsed += 1000;
@@ -182,13 +196,14 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true,
   }, "cookie", refuse("a cookie"));
   const world = {
     console, performance: { now: () => elapsed }, document: page.document, devicePixelRatio: 1, innerWidth: 1000, innerHeight: 800,
+    navigator: { serviceWorker },
     location: { hash, hostname, pathname: "/", search: "", reload() { page.reloads++; } },
     indexedDB: database(browsers), crypto: webCrypto, TextEncoder,
     history: { replaceState(_, __, address) { page.replaced.push(address); world.location.hash = ""; } },
     sessionStorage: { getItem: (name) => page.kept.get(name) ?? null, setItem: (name, value) => page.kept.set(name, value), removeItem: (name) => page.kept.delete(name) },
     matchMedia: (query) => ({ get matches() { return query.startsWith("(max-width: 870px)") ? !page.roomy : query !== "(prefers-reduced-motion: reduce)" || reducedMotion; }, addEventListener() {} }),
     addEventListener: (...one) => listeners.push(one), removeEventListener() {},
-    setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, run: () => run(...given) }); return timer; },
+    setTimeout(run, ms, ...given) { page.timers.set(++timer, { ms, at: elapsed + (ms ?? 0), run: () => run(...given) }); return timer; },
     clearTimeout: (id) => page.timers.delete(id),
     setInterval(run, ms, ...given) { intervals.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearInterval: (id) => intervals.delete(id),

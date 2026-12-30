@@ -1,0 +1,20 @@
+/* The page that says the panel isn't running. worker.js keeps it, and each picture it names. */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { display: grid; place-content: center; margin: 0; min-height: 100vh; padding: 16px; background: #0d1116; color: #ecebe6; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; text-align: center; }
+.away-plate {
+  display: grid; justify-items: center; gap: 20px; width: min(520px, calc(100vw - 32px)); padding: 24px 32px;
+  border: 2px solid #0000; border-radius: 14px; background: #2c353e padding-box; box-shadow: 0 2px 5px #0006;
+  border-image: url(/parts/plate.webp?away) 80 fill / 28px / 0 stretch;
+}
+.away-name, .away-key { font-family: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; }
+.away-name { display: grid; place-content: center; width: 210px; height: 35px; margin: 0; background: url(/parts/nameplate.webp?away) center / 100% 100%; font-size: 17px; letter-spacing: .12em; text-transform: uppercase; color: #e6ddcc; text-shadow: 0 1px 2px #000; }
+.away-screen { justify-self: stretch; padding: 10px 14px; border: 14px solid #0000; border-image: url(/parts/screen.webp?away) 28 fill / 14px / 0 stretch; font-family: Consolas, ui-monospace, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; }
+.away-screen h1 { margin: 0 0 8px; font-size: 19px; }
+.away-screen p { margin: 0; }
+.away-screen code { font: inherit; color: #ffd9a8; }
+/* The key's three pictures are one under the other: at rest, lit and down. */
+.away-key { min-width: 140px; min-height: 37px; padding: 6px 17px 7px; border: 0; font-size: 15px; font-weight: 600; line-height: 1.2; letter-spacing: .03em; color: #1b150c; background: url(/parts/key.webp?away) 0 0 / 100% 300%; cursor: pointer; }
+.away-key:hover, .away-key:focus-visible { background-position: 0 50%; }
+.away-key:active { padding: 7px 17px 6px; background-position: 0 100%; }
+.away-key:focus-visible { outline: 2px solid #ffc56b; outline-offset: 2px; border-radius: 8px; }

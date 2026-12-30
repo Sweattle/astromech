@@ -3,6 +3,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 const { test } = require("node:test");
 const { createHmac } = require("node:crypto");
 const { openPage } = require("./fake_page.js");
@@ -469,6 +472,163 @@ test("a refusal of an older key leaves the newer one", async () => {
   for (const one of waiting) one.give({ status: 403, body: { message: "No" } });
   await page.settle();
   assert.equal(page.kept.get(KEPT_AS), "newer");
+});
+
+// -- the splash screen -------------------------------------------------------- //
+
+const splashing = (page) => page.document.documentElement.classList.contains("splashing");
+
+test("the splash goes after the first answer, and not before 0.8 seconds", async () => {
+  const { page } = await opened();
+  await page.pass(799);
+  assert.equal(splashing(page), true);
+  await page.pass(1);
+  assert.equal(splashing(page), false);
+});
+
+test("an answer that comes late puts the splash away at once", async () => {
+  const { waiting, answer } = later();
+  const all = answers();
+  const page = openPage({ answers: { ...all, now: answer } });
+  await page.settle();
+  await page.pass(2000);
+  assert.equal(splashing(page), true);
+  waiting[0].give(all.now());
+  await page.settle();
+  assert.equal(splashing(page), false);
+});
+
+test("the splash never covers the landing screen or an error", async () => {
+  const unconnected = await opened({}, { hash: "" });
+  assert.equal(unconnected.page.$("landing").open, true);
+  assert.equal(splashing(unconnected.page), false);
+
+  const failed = openPage({ answers: { ...answers(), now: noAnswer } });
+  await failed.settle();
+  assert.notEqual(failed.$("trouble").textContent, "");
+  assert.equal(splashing(failed), false);
+});
+
+test("the splash goes in the end when nothing ever answers", async () => {
+  const page = openPage({ answers: { ...answers(), now: later().answer } });
+  await page.settle();
+  await page.pass(9999);
+  assert.equal(splashing(page), true);
+  await page.pass(1);
+  assert.equal(splashing(page), false);
+});
+
+test("the page's own reload doesn't show the splash, and the next refresh does", async () => {
+  const reopened = (page) => openPage({ answers: answers(), kept: Object.fromEntries(page.kept) });
+  const signedIn = openPage({ hash: "", kept: { [KEPT_AS]: "old" }, browsers: known(), answers: restarted() });
+  await signedIn.settle();
+  assert.equal(signedIn.reloads, 1);
+  assert.equal(splashing(signedIn), true);  // signing in keeps it
+  const { page: linked } = await opened();
+  linked.go("#newer");
+  for (const before of [signedIn, linked]) {
+    const after = reopened(before);
+    assert.equal(splashing(after), false);
+    assert.equal(splashing(reopened(after)), true);
+  }
+});
+
+// -- the service worker ------------------------------------------------------- //
+
+test("the worker is registered only at the usual address, and a refusal shows nothing", async () => {
+  for (const [hostname, usual, expected] of [["127.0.0.1", true, 1], ["127.0.0.1", false, 0], ["localhost", true, 0]]) {
+    const registered = [];
+    const page = openPage({
+      hostname,
+      answers: { ...answers(), remembering: () => ({ usual, panel: "p", browsers: [] }) },
+      serviceWorker: { register: async (name) => { registered.push(name); throw new Error("refused"); } },
+    });
+    await page.settle();
+    assert.deepEqual(registered, Array(expected).fill("worker.js"));
+    assert.equal(page.$("trouble").textContent, "");
+  }
+});
+
+const PANEL = path.join(__dirname, "..", "src", "astromech", "panel");
+const ORIGIN = "http://127.0.0.1:32187";
+const AWAY = ["/away.html?away", "/away.css?away", "/away.js?away", "/parts/plate.webp?away",
+  "/parts/nameplate.webp?away", "/parts/screen.webp?away", "/parts/key.webp?away"];
+
+// Runs worker.js with a fake cache and network, and installs it.
+async function installed(network = async () => ({ status: 200 })) {
+  const heard = {}, stores = new Map(), writes = [], fetched = [];
+  const full = (address) => new URL(address, ORIGIN).href;
+  const caches = {
+    async open(name) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const store = stores.get(name);
+      const write = (address) => { writes.push(address); store.set(full(address), `kept ${address}`); };
+      return { async addAll(all) { for (const one of all) write(one); }, async add(one) { write(one); }, async put(one) { write(one); } };
+    },
+    async keys() { return [...stores.keys()]; },
+    async delete(name) { return stores.delete(name); },
+    async match(address, { cacheName }) { return stores.get(cacheName)?.get(full(address)); },
+  };
+  const world = {
+    URL, caches, location: { origin: ORIGIN }, skipped: false,
+    skipWaiting() { world.skipped = true; },
+    addEventListener: (type, hear) => { heard[type] = hear; },
+    async fetch(request) { fetched.push(request.url); return network(request); },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(PANEL, "worker.js"), "utf8"), world);
+  async function step(type) {
+    let done;
+    heard[type]({ waitUntil: (work) => { done = work; } });
+    await done;
+  }
+  await step("install");
+  return {
+    world, stores, writes, fetched, step,
+    ask(address, mode = "no-cors") {
+      let answer;
+      heard.fetch({ request: { url: full(address), mode }, respondWith(given) { answer = given; } });
+      return answer;
+    },
+  };
+}
+
+test("the worker keeps exactly what draws the page that says the panel isn't running", async () => {
+  const worker = await installed();
+  assert.deepEqual(worker.writes, AWAY);
+  assert.equal(worker.world.skipped, true);
+  const read = (name) => fs.readFileSync(path.join(PANEL, name), "utf8");
+  const named = [...read("away.html").matchAll(/(?:href|src)="([^"]+)"/g), ...read("away.css").matchAll(/url\(([^)]+)\)/g)];
+  assert.deepEqual(named.map((one) => one[1]).sort(), AWAY.slice(1).sort());
+});
+
+test("the worker removes what an older one of it kept, and nothing else", async () => {
+  const worker = await installed();
+  const [current] = worker.stores.keys();
+  worker.stores.set("astromech-away-0", new Map());
+  worker.stores.set("another", new Map());
+  await worker.step("activate");
+  assert.deepEqual([...worker.stores.keys()].sort(), ["another", current].sort());
+});
+
+test("a page load shows the kept page only when it gets no answer", async () => {
+  for (const status of [200, 403, 500]) {
+    const worker = await installed(async () => ({ status }));
+    assert.equal((await worker.ask("/", "navigate")).status, status);
+  }
+  const gone = await installed(async () => { throw new Error("no answer"); });
+  assert.equal(await gone.ask("/#secret", "navigate"), "kept /away.html?away");
+  assert.deepEqual(gone.writes, AWAY);  // nothing about the load is stored
+});
+
+test("the worker leaves the panel's other requests alone", async () => {
+  const worker = await installed();
+  for (const address of ["/page.css", "/page.js", "/about", "/now?from=0,0", "/away.css", "/parts/plate.webp",
+    "/parts/key.webp", "http://127.0.0.1:1/away.css?away"]) {
+    assert.equal(worker.ask(address), undefined, address);
+  }
+  assert.equal(await worker.ask("/parts/key.webp?away"), "kept /parts/key.webp?away");
+  assert.deepEqual(worker.fetched, []);
+  assert.deepEqual(worker.writes, AWAY);
 });
 
 // -- the bay ------------------------------------------------------------------ //
