@@ -24,7 +24,15 @@
 <script src="page.js" defer></script>
 </head>
 <body>
-<div id="splash"><img src="parts/app-icon-512.png" width="240" height="240" alt="Loading Astromech"></div>
+<div id="splash">
+  <div id="splash-frame">
+    <div id="splash-screen">
+      <img src="parts/app-icon-512.png" width="256" height="256" alt="Loading Astromech">
+      <p aria-hidden="true">Runbooks that never do the scary step twice</p>
+    </div>
+    <i id="splash-name" aria-hidden="true"></i>
+  </div>
+</div>
 <div class="wall-light left" aria-hidden="true"></div><div class="wall-light right" aria-hidden="true"></div>
 <div id="console">
   <header class="plate">
