@@ -48,6 +48,12 @@ _PAGES = {
     "/bay.js": ("bay.js", "text/javascript; charset=utf-8"),
     "/remember.js": ("remember.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
+    "/splash.js": ("splash.js", "text/javascript; charset=utf-8"),
+    "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
+    "/worker.js": ("worker.js", "text/javascript; charset=utf-8"),
+    "/away.html": ("away.html", "text/html; charset=utf-8"),
+    "/away.css": ("away.css", "text/css; charset=utf-8"),
+    "/away.js": ("away.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
        for ending, kind in (("webp", "image/webp"), ("png", "image/png"), ("mp3", "audio/mpeg"))
        for part in (_HERE / "parts").glob(f"*.{ending}")},

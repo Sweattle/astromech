@@ -1319,6 +1319,52 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
     assert server.server_address[0] == "127.0.0.1"
 
 
+_APP_FILES = {
+    "app.webmanifest": "application/manifest+json",
+    "worker.js": "text/javascript; charset=utf-8",
+    "splash.js": "text/javascript; charset=utf-8",
+    "away.html": "text/html; charset=utf-8",
+    "away.css": "text/css; charset=utf-8",
+    "away.js": "text/javascript; charset=utf-8",
+}
+
+
+@pytest.mark.parametrize("name", _APP_FILES)
+def test_each_file_of_the_app_is_served_without_the_key_and_packaged(
+    server: PanelServer, name: str,
+) -> None:
+    with urlopen(f"{server.url}{name}", timeout=10) as answer:
+        body = answer.read()
+        headers = answer.headers
+    assert body == (PANEL / name).read_bytes() and server.key.encode() not in body
+    assert headers["Content-Type"] == _APP_FILES[name]
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Content-Security-Policy"] == (
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+    project = tomllib.loads((PANEL.parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = project["tool"]["setuptools"]["package-data"]["astromech.panel"]
+    assert PANEL / name in {file for pattern in patterns for file in PANEL.glob(pattern)}
+
+
+def test_the_manifest_makes_an_app_of_the_panel_and_has_no_key(server: PanelServer) -> None:
+    body = _ask(server, "GET", "/app.webmanifest", X_Astromech_Key="")[1].decode()
+    manifest = json.loads(body)
+    assert (manifest["name"], manifest["display"], manifest["start_url"]) == (
+        "Astromech", "standalone", "/")
+    assert server.key not in body and "#" not in body and "?" not in body
+    icons = {icon["src"]: (icon["sizes"], icon.get("purpose")) for icon in manifest["icons"]}
+    sizes = (16, 24, 32, 48, 64, 128, 192, 256, 512)
+    assert icons == {
+        **{f"parts/app-icon-{size}.png": (f"{size}x{size}", None) for size in sizes},
+        **{f"parts/app-icon-maskable-{size}.png": (f"{size}x{size}", "maskable")
+           for size in (192, 512)},
+    }
+    page = _ask(server, "GET", "/")[1].decode()
+    assert '<link rel="manifest" href="app.webmanifest">' in page
+
+
 def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
     kinds = {"webp": "image/webp", "png": "image/png", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}

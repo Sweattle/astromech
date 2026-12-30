@@ -796,6 +796,29 @@ with its link and press **Remember this browser** at the top.
 - Forgetting stops later sign-ins. A tab that is already connected stays
   connected until the panel closes.
 
+**Installing it as an app** gives the panel a window and an icon of its own, in
+Chrome or Edge. Open the panel at its usual port, then go to
+`http://127.0.0.1:32187/`.
+
+- **Chrome:** open the **⋮** menu, then **Cast, save, and share** >
+  **Install page as app**.
+- **Edge:** open the **…** menu, then **Apps** > **Install this site as an app**.
+
+**The icon doesn't start the panel.** Run `astromech ui` first. If the panel
+isn't running, the window says **The panel isn't running**: start it, then press
+**Try again**. That page is kept once the browser has opened the connected panel
+at `http://127.0.0.1:32187/`.
+
+The app's window has no link with a key. Press **Remember this browser** so that
+it signs in by itself.
+
+To remove the app:
+
+- **Chrome:** in the app's window, open the **⋮** menu and choose
+  **Uninstall Astromech**.
+- **Edge:** go to `edge://apps`, open the menu for Astromech and choose
+  **Uninstall**.
+
 #### Run a runbook
 
 1. **Fill in the boxes** and press **Run**. A runbook that doesn't declare its
