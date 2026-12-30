@@ -73,6 +73,12 @@ def pretend_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(picture, "take_picture", lambda address: b"a picture")
 
 
+@pytest.fixture(autouse=True)
+def no_panel_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There may be a real one on this computer."""
+    monkeypatch.setattr("astromech.panel.icon.running", lambda *_: None)
+
+
 def _write(folder: Path, file: str = "failover", **changes: Any) -> Path:
     path = folder / f"{file}.json"
     text = json.dumps({**SET, **changes}).replace("MODULE", f"set_demo_{folder.parent.name}")

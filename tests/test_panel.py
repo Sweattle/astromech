@@ -98,6 +98,8 @@ def open_panel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Open:
     monkeypatch.setenv("PYTHONPATH", str(Path(astromech.__file__).parents[1]))
     opened: list[Driver] = []
     monkeypatch.setattr("astromech.panel.serve", lambda board, *_: opened.append(board.driver))
+    # There may be a real one on this computer.
+    monkeypatch.setattr("astromech.panel.icon.running", lambda *_: None)
 
     def open_it(*argv: str, name: str = "runbook") -> Driver:
         out = io.StringIO()

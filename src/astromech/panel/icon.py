@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -99,6 +100,28 @@ def key_of(browsers: Browsers, port: int) -> str | None:
     return key
 
 
+def running(browsers: Browsers, port: int) -> str | None:
+    """The link to the panel on this port, or None if ours isn't there."""
+    with socket.socket() as one:
+        # Trying to have the port says at once if it's free. Connecting is slow on Windows.
+        one.setsockopt(socket.SOL_SOCKET, _HAVE_IT, 1)
+        try:
+            one.bind((ONLY_ME, port))
+        except OSError:
+            pass
+        else:
+            return None
+    try:
+        key = key_of(browsers, port)
+    except IconError:
+        return None
+    return key and _link(port, key)
+
+
+def _link(port: int, key: str) -> str:
+    return f"http://{ONLY_ME}:{port}/#{key}"
+
+
 def stop(browsers: Browsers, port: int) -> bool:
     """Close the panel on this port. False if none is running. Runs carry on."""
     key = key_of(browsers, port)
@@ -132,7 +155,7 @@ def open_panel(
     if app is not None and browsers.listing()[1]:
         _open_file(app)
     else:
-        webbrowser.open(f"http://{ONLY_ME}:{port}/#{key}")
+        webbrowser.open(_link(port, key))
 
 
 def start_hidden(arguments: Sequence[str], port: int, log: Path) -> None:
@@ -200,6 +223,7 @@ if sys.platform == "win32":
     import ctypes
 
     _NO_WINDOW = subprocess.CREATE_NO_WINDOW
+    _HAVE_IT = socket.SO_EXCLUSIVEADDRUSE  # as the panel does
     # The icon runs pythonw.exe, and the panel needs the one beside it.
     _PYTHON = str(Path(sys.executable).with_name("python.exe"))
 
@@ -211,6 +235,7 @@ if sys.platform == "win32":
         ctypes.windll.user32.MessageBoxW(None, text, "Astromech didn't start", 0x10)
 else:
     _NO_WINDOW = 0
+    _HAVE_IT = socket.SO_REUSEADDR  # or a panel that has just closed looks like one
     _PYTHON = sys.executable
 
     def _open_file(path: Path) -> None:

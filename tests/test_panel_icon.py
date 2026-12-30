@@ -218,3 +218,72 @@ def test_the_icon_shows_what_went_wrong(
     monkeypatch.setattr(icon, "show_error", shown.append)
     assert _ui("--from-icon", f"--sqlite-path={tmp_path / 's.db'}")[0] == cli.EXIT_USAGE
     assert shown == ["the port is taken"]
+
+
+# `astromech ui` when a panel is already running
+
+LINK = "http://127.0.0.1:32187/#k"
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[int]:
+    """The port of each panel that was started, with one already running."""
+    ports: list[int] = []
+    monkeypatch.setattr(icon, "running", lambda *_: LINK, raising=False)
+    monkeypatch.setattr("astromech.panel.serve", lambda _board, port, *_: ports.append(port))
+    monkeypatch.setenv("ASTROMECH_DROID_CONNECTIONS", "")  # put back after the test
+    monkeypatch.chdir(tmp_path)  # it has no sets folder
+    return ports
+
+
+def test_the_panel_that_is_running_is_opened(served: list[int], opened: list[str]) -> None:
+    code, text = _ui()
+    assert code == 0 and "already running" in text and LINK in text
+    assert opened == [LINK] and served == []
+
+
+def test_no_browser_only_prints_where_the_running_panel_is(
+    served: list[int], opened: list[str],
+) -> None:
+    code, text = _ui("--no-browser")
+    assert code == 0 and LINK in text
+    assert opened == [] and served == []
+
+
+def test_a_runbook_is_not_swapped_for_what_the_running_panel_has(
+    served: list[int], opened: list[str],
+) -> None:
+    code, text = _ui("--runbook=samples.cli.hello:runbook")
+    assert code == cli.EXIT_USAGE
+    assert "already running" in text and "--stop" in text and "--port 0" in text
+    assert opened == [] and served == []
+
+
+def test_a_port_that_is_asked_for_starts_another_panel(
+    served: list[int], opened: list[str],
+) -> None:
+    assert _ui("--runbook=samples.cli.hello:runbook", "--port=0")[0] == 0
+    assert served == [0] and opened == []
+
+
+def test_boxes_with_no_runbook_are_still_refused(served: list[int], opened: list[str]) -> None:
+    assert _ui("--resource=demo")[0] == cli.EXIT_USAGE
+    assert opened == [] and served == []
+
+
+@pytest.mark.io
+def test_only_our_own_panel_counts_as_running(
+    server: PanelServer, browsers: Browsers, tmp_path: Path,
+) -> None:
+    assert icon.running(browsers, server.server_port) == server.private_url
+    (tmp_path / "other").mkdir()
+    others = tmp_path / "other" / FILE_NAME
+    assert icon.running(Browsers(others), server.server_port) is None
+
+
+@pytest.mark.io
+def test_looking_for_a_panel_leaves_no_file_when_none_is_running(
+    browsers: Browsers, tmp_path: Path,
+) -> None:
+    assert icon.running(browsers, _unused_port()) is None
+    assert not list(tmp_path.iterdir())
