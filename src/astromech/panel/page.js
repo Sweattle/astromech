@@ -4,6 +4,7 @@
 
 const EVERY_MS = 1000;
 const KEPT_AS = "astromech-key";
+const TRIED_AS = "astromech-signed-in-again";  // outlasts the reload, so it can't loop
 const STATES = {
   empty: "Nothing loaded",
   ready: "Ready", running: "Running", waiting: "Needs your OK", succeeded: "Done",
@@ -71,10 +72,47 @@ function dropKey() {
   try { sessionStorage.removeItem(KEPT_AS); } catch { /* it was never kept */ }
 }
 
+function keepKey(given) {
+  key = given;
+  try { sessionStorage.setItem(KEPT_AS, given); } catch { /* it lasts as long as the page */ }
+}
+
+// What a page that can't sign in shows. A modal dialog keeps the keyboard off what is behind.
+function landing() {
+  $("state").textContent = "Not connected";
+  for (const button of Object.values(buttons)) button.disabled = true;
+  if (!$("landing").open) $("landing").showModal();
+  $("landing").focus();
+}
+// Escape mustn't put it away.
+$("landing").addEventListener("cancel", (event) => event.preventDefault());
+$("landing").addEventListener("close", () => { $("landing").showModal(); });
+
+// The key was refused, as an old one is after the panel starts again. A remembered browser
+// signs in and reloads, but not a second time until a key has been accepted.
+let renewing = false;
+async function renew() {
+  if (renewing) return;
+  renewing = true;
+  let first = false;
+  try { first = !sessionStorage.getItem(TRIED_AS); } catch { /* with nowhere to mark it, don't reload */ }
+  const fresh = first ? await PanelRemember.signIn() : "";
+  if (!key && fresh) {  // a new link may have come meanwhile
+    try {
+      sessionStorage.setItem(TRIED_AS, "yes");
+      sessionStorage.setItem(KEPT_AS, fresh);
+      key = fresh;
+      location.reload();
+    } catch { /* it couldn't be kept over a reload */ }
+  }
+  if (!key) return landing();
+  // Still here: a reload can be called off, to keep changes that aren't saved.
+  renewing = false;
+  lookLater();
+}
+
 function notConnected() {
-  const error = new Error("This tab isn't connected. The panel can start work, so it needs the key in its link. "
-    + "Go to the window where Astromech was started and open the full link it printed, "
-    + "or start it again: astromech ui opens the browser by itself.");
+  const error = new Error("This tab isn't connected.");
   error.answered = true;
   error.refused = true;
   return error;
@@ -92,8 +130,14 @@ async function ask(path, body) {
   const answer = await fetch(path, options);
   // The key changes each time the panel starts. A newer one may have come meanwhile.
   if (answer.status === 403) {
-    if (key === sent) dropKey();
+    if (key === sent) {
+      dropKey();
+      renew();
+    }
     throw notConnected();
+  }
+  if (key === sent) {
+    try { sessionStorage.removeItem(TRIED_AS); } catch { /* it was never marked */ }
   }
   const said = await answer.json();
   if (!answer.ok) {
@@ -1099,6 +1143,12 @@ function lookOnce() {  // one at a time, or a log line could be added twice
   return looking;
 }
 
+let nextLook = 0;
+function lookLater() {  // only ever one waiting
+  clearTimeout(nextLook);
+  nextLook = setTimeout(keepLooking, EVERY_MS);
+}
+
 async function keepLooking() {
   try {
     await lookOnce();
@@ -1107,13 +1157,13 @@ async function keepLooking() {
     now = null;
     for (const button of Object.values(buttons)) button.disabled = true;
     $("state").textContent = "Not connected";
-    trouble(error.answered ? error.message
+    trouble(error.refused ? null : error.answered ? error.message
       : "The panel isn't answering. If you closed it, a run that was going is still going.");
     $("trouble").dataset.from = "looking";
-    if (key || !error.refused) setTimeout(keepLooking, EVERY_MS);  // without a key, asking is no use
+    if (key || !error.refused) lookLater();  // without a key, asking is no use
     return;
   }
-  setTimeout(keepLooking, EVERY_MS);
+  lookLater();
 }
 
 async function press(path, body) {
@@ -1124,7 +1174,7 @@ async function press(path, body) {
     trouble(null);
     await ask(path, body);
   } catch (error) {
-    trouble(error.answered ? error.message : "The panel isn't answering.");
+    if (!error.refused) trouble(error.answered ? error.message : "The panel isn't answering.");
     $("trouble").dataset.from = "pressing";
   }
   try { await lookOnce(); } catch { /* the next look says so */ }
@@ -1657,6 +1707,7 @@ async function openPicker(title, path, then) {
     $("picker").showModal();
     $("narrow").focus();
   } catch (error) {
+    if (error.refused) return;
     trouble(error.answered ? error.message : "The panel isn't answering.");
     $("trouble").dataset.from = "pressing";
   }
@@ -1697,6 +1748,7 @@ $("open-log").addEventListener("click", async () => {
     trace.focus();
   } catch (error) {
     trace.close();
+    if (error.refused) return;
     trouble(error.answered ? error.message : "The panel isn't answering.");
   }
 });
@@ -1775,4 +1827,58 @@ setInterval(() => {
   if (!document.hidden) turnWheels(matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 0.08);
 }, 80);
 
-keepLooking();
+let remembered = null;  // what this browser keeps for this panel, if the panel knows it
+
+function sayRemember() {
+  $("remember").textContent = remembered ? "Forget this browser" : "Remember this browser";
+}
+
+// Only at the panel's usual address, or the browser wouldn't find what it kept next time.
+async function offerRemember() {
+  $("remember").hidden = true;
+  if (location.hostname !== "127.0.0.1" || typeof indexedDB === "undefined") return;
+  try {
+    const { usual, panel, browsers } = await ask("remembering");
+    if (!usual) return;
+    const record = await PanelRemember.kept(panel);
+    remembered = record && browsers.includes(record.browser) ? record : null;
+  } catch {
+    return;
+  }
+  sayRemember();
+  $("remember").hidden = false;
+}
+
+$("remember").addEventListener("click", async () => {
+  const focused = document.activeElement === $("remember");
+  $("remember").disabled = true;
+  try {
+    if (remembered) {
+      await PanelRemember.forget(ask, remembered);
+      remembered = null;
+    } else {
+      remembered = await PanelRemember.remember(ask);
+    }
+    trouble(null);
+  } catch (error) {
+    if (!error.refused) {
+      trouble(remembered ? "This browser couldn't be forgotten, so don't count on it being gone."
+        : "This browser couldn't be remembered.");
+      $("trouble").dataset.from = "pressing";
+    }
+  }
+  sayRemember();
+  $("remember").disabled = false;
+  if (focused) $("remember").focus();  // disabling it let go of it
+});
+
+async function begin() {
+  if (!key) {
+    const fresh = await PanelRemember.signIn();  // once: nothing here tries again
+    if (!key && fresh) keepKey(fresh);
+    if (!key) return landing();
+  }
+  offerRemember();
+  keepLooking();
+}
+begin();
