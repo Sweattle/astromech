@@ -745,6 +745,7 @@ history in [the SQLite store](#the-sqlite-store).
 | Pick which AI does the work | [The Droid hold](#the-droid-hold) |
 | Use a model of my own | [Connecting Qwen and DeepSeek](#connecting-qwen-and-deepseek) |
 | Add an AI picker to my own runbook | [Droids in your own runbook](#droids-in-your-own-runbook) |
+| Start it without a terminal | [Start it with no terminal](#start-it-with-no-terminal) |
 | Look up an option | [Panel options](#panel-options) |
 
 #### Open the panel
@@ -810,9 +811,10 @@ Chrome or Edge:
      **Install page as app**.
    - **Edge:** open the **…** menu, then **Apps** > **Install this site as an app**.
 
-**The icon doesn't start the panel.** Run `astromech ui` first. If the panel
-isn't running, the window says **The panel isn't running**: start it, then press
-**Try again**. That page is kept once the browser has opened the connected panel
+**The app doesn't start the panel.** On Windows,
+[a desktop icon](#start-it-with-no-terminal) starts it and opens the app. Without
+one, run `astromech ui` first. If the panel isn't running, the window says **The
+panel isn't running**: start it, then press **Try again**. That page is kept once the browser has opened the connected panel
 at `http://127.0.0.1:32187/`.
 
 **If the app says Not connected,** open the panel's full link in an ordinary tab
@@ -825,6 +827,36 @@ To remove the app:
   **Uninstall Astromech**.
 - **Edge:** go to `edge://apps`, open the menu for Astromech and choose
   **Uninstall**.
+
+#### Start it with no terminal
+
+On Windows, an icon on your desktop can start the panel out of sight and open it.
+Add `--desktop-icon` to the command you use now, and run it once from the same
+folder:
+
+```bash
+astromech ui --runbook samples.cli.hello:runbook --desktop-icon
+```
+
+From then on, double-click **Astromech** on your desktop.
+
+- It opens the [installed app](#open-the-panel) if there is one and the panel
+  remembers a browser. Otherwise it opens your browser, already connected.
+- If the panel is already running, it opens that one.
+- **Closing the window doesn't stop the panel.** `astromech ui --stop` does, and
+  a run that is going carries on. If you use `--sqlite-path`, give the same one.
+- **After you update Astromech,** stop the panel, then use the icon again.
+- If the panel can't start, a message says why. `panel-start.log`, beside the
+  SQLite file, has what it said.
+- The icon always uses the panel's usual port, 32187.
+- To change what it opens, run the command again with `--desktop-icon`. It
+  replaces the icon, and the one that Chrome or Edge puts there for the app.
+- The icon holds the options you gave, so don't give it a secret. It doesn't have
+  the environment variables you set in a terminal.
+
+**If the app says Not connected,** run `astromech ui --forget-browsers` and use
+the icon again. Your browser opens, already connected: press **Remember this
+browser** there.
 
 #### Run a runbook
 
@@ -1105,6 +1137,8 @@ A runbook of your own gets these parts too:
 | `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
 | `--forget-browsers` | Forget every [remembered browser](#open-the-panel), and stop without opening the panel |
+| `--desktop-icon` | Put [an icon on the desktop](#start-it-with-no-terminal) that opens this with no terminal, and stop without opening it. Windows only |
+| `--stop` | Close the panel that is running. A run that is going carries on |
 | `--store` | Only `sqlite`, which the panel uses without being asked. `azure` is refused |
 
 ### Runbook sets
