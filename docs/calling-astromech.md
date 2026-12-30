@@ -92,7 +92,7 @@ The CLI exits with these codes. An Automation job writes the same code as
 | Code | Outcome | What the caller does |
 | --- | --- | --- |
 | 0 | `succeeded` | Nothing. The run is done |
-| 1 | `failed` | Fail the pipeline. A person fixes the cause, then runs the same run id again |
+| 1 | `failed` | Fail the pipeline. A person fixes the cause. If the stage's `state` in the result is `failed`, they reopen it first (`astromech reopen`, `Reset-AstroStage`): until then every new run stops there. Then they run the same run id again |
 | 2 | `waiting-for-approval` | Wait for a person's approval in your tool, record it (above), then run again with the same run id |
 | 3 | `indeterminate` (or `lease-lost`) | Fail and page a person. The real system must be checked before anything more runs |
 | 4 | `busy` | Another run holds this resource. Nothing was done. Try again later |

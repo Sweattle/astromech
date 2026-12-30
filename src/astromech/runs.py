@@ -114,6 +114,16 @@ def describe_pause(run: RunRecord) -> str:
     return f"{run.pause_asked_by} asked for a pause; run it again to carry on"
 
 
+def describe_failed(stage: Mapping[str, object]) -> str:
+    """Why running again doesn't retry a stage saved as failed, and what does. `stage`
+    is its row in the `status` result."""
+    text = (f'The failure is saved, so running again stops at "{stage["id"]}" until someone '
+            "reopens it. Check what it changed and fix the cause first.")
+    if stage["reversibility"] in ("irreversible", "point-of-no-return"):
+        text += " It can't be undone, so reopening it also needs --confirm-irreversible."
+    return text
+
+
 class RunStore(Protocol):
     """Same conditional-write shape as `LedgerStore`: atomic insert plus a
     version compare-and-set update."""
@@ -305,6 +315,7 @@ __all__ = [
     "RunStore",
     "UnknownRunError",
     "UnknownStageError",
+    "describe_failed",
     "describe_pause",
     "run_key",
 ]

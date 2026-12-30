@@ -284,18 +284,33 @@ def _from(raw: Any) -> Library | None:
 
 
 def write_library(path: Path, library: Library) -> None:
-    """Replace the file in one step, so it is never half written."""
+    """Replace the variable groups' file."""
     text = json.dumps({
         "next": library.next_id,
         "groups": [{"id": number, "name": group.name, "variables": dict(group.variables),
                     "image": group.image} for number, group in library.groups.items()],
         "used": {place: list(links.items()) for place, links in library.used.items()},
     }, indent=2, ensure_ascii=False)
+    try:
+        replace_file(path, text + "\n")
+    except OSError as error:
+        raise GroupError(f"The variable groups can't be saved: {error}") from error
+
+
+def replace_file(path: Path, text: str, *, private: bool = False) -> None:
+    """Write the file in one step. If that fails, what was there stays. A `private` one can
+    only be read by its owner. On Windows the folder it is in decides that."""
     new = path.with_name(f"{path.name}.{os.getpid()}.new")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        new.write_text(text + "\n", encoding="utf-8")
+        if private:
+            new.unlink(missing_ok=True)  # one that was left keeps the permissions it had
+            made = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with open(made, "w", encoding="utf-8") as file:
+                file.write(text)
+        else:
+            new.write_text(text, encoding="utf-8")
         os.replace(new, path)
-    except OSError as error:
+    except OSError:
         new.unlink(missing_ok=True)
-        raise GroupError(f"The variable groups can't be saved: {error}") from error
+        raise

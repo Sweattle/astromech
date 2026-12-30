@@ -3,7 +3,8 @@
 "use strict";
 
 const EVERY_MS = 1000;
-const KEY = location.hash.slice(1);
+const KEPT_AS = "astromech-key";
+const TRIED_AS = "astromech-signed-in-again";  // outlasts the reload, so it can't loop
 const STATES = {
   empty: "Nothing loaded",
   ready: "Ready", running: "Running", waiting: "Needs your OK", succeeded: "Done",
@@ -23,8 +24,7 @@ const ALL = "All";
 const RUN = "Run";  // Astromech's own output
 const LEVELS = { 2: "warning", 3: "error" };
 
-let flyout = null;  // the log's own window, while it is open
-const $ = (id) => document.getElementById(id) ?? flyout?.document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 const buttons = { start: $("start"), approve: $("approve"), "carry-on": $("carry-on"), pause: $("pause"), "keep-going": $("keep-going"), new: $("new") };
 const MIDDLE = ["start", "carry-on", "pause", "keep-going"];  // these share the middle of the port
 
@@ -44,14 +44,106 @@ let stageShown = null;    // the port turns when this changes
 let twist = 0;
 let pictureOf = null;     // the address the small monitor has a picture of
 
+// The key comes in the link, after the #. It is kept in this tab, and a duplicate of the tab
+// gets a copy. Local storage and cookies would outlive the tab, and every port shares a cookie.
+function takeKey() {
+  const given = location.hash.slice(1);
+  try {
+    if (!given) return sessionStorage.getItem(KEPT_AS) ?? "";
+    sessionStorage.setItem(KEPT_AS, given);
+  } catch {
+    return given;  // it can't be kept, so it stays in the address for a refresh
+  }
+  history.replaceState(null, "", location.pathname + location.search);
+  return given;
+}
+
+let key = takeKey();
+
+// A new link opened in this tab changes only the part after the #, which loads nothing.
+addEventListener("hashchange", () => {
+  const before = key;
+  key = takeKey();
+  if (key === before) return;
+  PanelSplash.markReload();
+  location.reload();
+});
+
+function dropKey() {
+  key = "";
+  try { sessionStorage.removeItem(KEPT_AS); } catch { /* it was never kept */ }
+}
+
+function keepKey(given) {
+  key = given;
+  try { sessionStorage.setItem(KEPT_AS, given); } catch { /* it lasts as long as the page */ }
+}
+
+// What a page that can't sign in shows. A modal dialog keeps the keyboard off what is behind.
+function landing() {
+  PanelSplash.gone();
+  $("state").textContent = "Not connected";
+  for (const button of Object.values(buttons)) button.disabled = true;
+  fit();  // nothing else does while no answer comes
+  if (!$("landing").open) $("landing").showModal();
+  $("landing").focus();
+}
+// Escape mustn't put it away.
+$("landing").addEventListener("cancel", (event) => event.preventDefault());
+$("landing").addEventListener("close", () => { $("landing").showModal(); });
+
+// The key was refused, as an old one is after the panel starts again. A remembered browser
+// signs in and reloads, but not a second time until a key has been accepted.
+let renewing = false;
+async function renew() {
+  if (renewing) return;
+  renewing = true;
+  let first = false;
+  try { first = !sessionStorage.getItem(TRIED_AS); } catch { /* with nowhere to mark it, don't reload */ }
+  const fresh = first ? await PanelRemember.signIn() : "";
+  if (!key && fresh) {  // a new link may have come meanwhile
+    try {
+      sessionStorage.setItem(TRIED_AS, "yes");
+      sessionStorage.setItem(KEPT_AS, fresh);
+      key = fresh;
+      PanelSplash.markReload();
+      location.reload();
+    } catch { /* it couldn't be kept over a reload */ }
+  }
+  if (!key) return landing();
+  // Still here: a reload can be called off, to keep changes that aren't saved.
+  renewing = false;
+  lookLater();
+}
+
+function notConnected() {
+  const error = new Error("This tab isn't connected.");
+  error.answered = true;
+  error.refused = true;
+  return error;
+}
+
 async function ask(path, body) {
-  const options = { headers: { "X-Astromech-Key": KEY } };
+  if (!key) throw notConnected();
+  const sent = key;
+  const options = { headers: { "X-Astromech-Key": sent } };
   if (body) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const answer = await fetch(path, options);
+  // The key changes each time the panel starts. A newer one may have come meanwhile.
+  if (answer.status === 403) {
+    if (key === sent) {
+      dropKey();
+      renew();
+    }
+    throw notConnected();
+  }
+  if (key === sent) {
+    try { sessionStorage.removeItem(TRIED_AS); } catch { /* it was never marked */ }
+  }
   const said = await answer.json();
   if (!answer.ok) {
     const error = new Error(said.message);
@@ -85,21 +177,30 @@ function addBox(name, help, value, required, note = "") {
   const shows = name === about.show?.parameter;
   if (shows) box.setAttribute("aria-label", called(name));
   else label.append(element("b", called(name)));
+  // What it's for shows when it's pointed at, so the plate has only its labels.
   label.title = [help, note].filter(Boolean).join("\n");
-  box.title = value;  // a long path doesn't fit in the box
-  box.addEventListener("input", () => { box.title = box.value; });
+  box.setAttribute("aria-description", help);
+  const tell = () => { box.title = box.value || label.title; };  // a long path doesn't fit in the box
+  tell();
+  box.addEventListener("input", tell);
   box.addEventListener("change", showText);
   label.append(box);
-  // An empty box says what it's for, or why nothing filled it.
-  if (!value && (note || help)) label.append(element("span", note || help, note ? "note" : ""));
+  if (!value && note) label.append(element("span", note, "note"));  // why nothing filled it
   $(shows ? "request-box" : "fields").append(label);
   return box;
 }
 
-// Buttons that only one of is on. What comes back is used the way a box is.
+// Buttons that only one of is on. What comes back is used the way a box is, and `changed`
+// is told when someone picks another.
 function radios(all, choices, picked, changed = () => {}) {
   let value;
+  function pick(wanted) {
+    if (value === wanted) return;
+    box.value = wanted;
+    changed(wanted);
+  }
   const box = {
+    focus() { (all.find((button) => button.tabIndex === 0) ?? all[0])?.focus(); },
     get value() { return value; },
     set value(wanted) {
       if (value === wanted) return;
@@ -109,18 +210,17 @@ function radios(all, choices, picked, changed = () => {}) {
         button.setAttribute("aria-checked", String(number === at));
         button.tabIndex = number === Math.max(at, 0) ? 0 : -1;
       });
-      changed(choices[at]);
     },
     set disabled(locked) { for (const button of all) button.disabled = locked; },
   };
   all.forEach((button, number) => {
-    button.addEventListener("click", () => { box.value = choices[number].value; });
+    button.addEventListener("click", () => pick(choices[number].value));
     button.addEventListener("keydown", (event) => {
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
       if (!step) return;
       event.preventDefault();
       const next = (number + step + all.length) % all.length;
-      box.value = choices[next].value;
+      pick(choices[next].value);
       all[next].focus();
     });
   });
@@ -146,7 +246,9 @@ function addChoices(field) {
   const box = radios(all, field.choices, field.value);
   const row = document.createElement("div");
   row.className = "wide";
-  row.append(element("p", called(field.name)), element("span", field.note || field.description, field.note ? "note" : ""), group);
+  row.title = field.description;
+  group.setAttribute("aria-description", field.description);
+  row.append(element("p", called(field.name)), ...(field.note ? [element("span", field.note, "note")] : []), group);
   group.append(...all);
   $("fields").append(row);
   return box;
@@ -220,18 +322,35 @@ function build() {
   $("no-set").textContent = ["Pick a runbook set to light the board.", about.groups?.error].filter(Boolean).join(" ");
   refreshLibrary();
   const models = about.droids && about.fields.find((field) => field.name === "models");
-  $("droids").hidden = !about.droids;
+  if (about.droids) $("droids").hidden = false;  // showPanel hides it, once it is out of sight
+  // If no droid has roles, a parameter called crew is about something else.
+  const haveCrews = Boolean(about.droids?.choices.some((choice) => choice.crew?.length));
+  const crewField = models && haveCrews && about.fields.find((field) => field.name === "crew");
+  crewWithoutBox = haveCrews ? about.droids.crew ?? "" : "";
   droid = null;
+  crewLoaded = false;
+  limitsFor = null;
+  if (crew !== null) crew.disabled = true;  // if it's open, it is about the last page
   if (about.droids) {
-    const hold = addDroids(models ? { ...about.droids, value: models.value } : about.droids);
+    problems = {};  // they were another runbook's
+    addDroids(models ? { ...about.droids, value: models.value } : about.droids);
     if (models) boxes.set("models", hold);
-    else hold.disabled = true;  // an earlier runbook picked it
+    else hold.disabled = true;  // an earlier runbook picked it, and its crew
+    crew ??= ModelPicker.on({
+      ask, play, changed: showCrew, light: (dialog) => hold.light(dialog), problems: () => problems, keep: keepCrew,
+      connected: renewDroids,
+    });
+    crewLoaded = true;
+    if (crewField) boxes.set("crew", crew);
+    const { choices, kept } = about.droids;
+    if (crewField) crew.load(choices, droid, crewField.value || null, crewField.by_variable, kept);
+    else crew.load(choices, droid, crewWithoutBox);
   }
   if (about.runbook === null) return;
   if (!about.resource_hidden) resource = addBox("resource", "What this run works on.",
     about.resource, !about.resource_by_variable, about.resource_note);
   for (const field of about.fields) {
-    if (field === models) continue;
+    if (field === models || field === crewField) continue;
     if (field.choices?.length) {
       boxes.set(field.name, addChoices(field));
       continue;
@@ -271,7 +390,7 @@ function stageState(stage, now) {
 
 // Sizes the console so all of it fits in the window. A phone is too small for
 // that, so there it scrolls.
-const NARROW = matchMedia("(max-width: 680px)");
+const NARROW = matchMedia("(max-width: 620px)");
 const SMALLEST = 0.6;  // any smaller and nobody could read it
 const LARGEST = 1.6;
 let fitted = LARGEST;
@@ -287,16 +406,18 @@ function fit() {
   const across = innerWidth / width;
   const usual = whole.offsetHeight;
   const down = (innerHeight - 16) / usual;
-  // It leaves room for the lights on the walls, unless the window is too narrow.
-  const share = innerWidth < 900 ? 0.98 : 0.87;
+  // It leaves room for the lights on the walls. A window under 1366 wide gives that up bit
+  // by bit, so the console doesn't get smaller until it has to.
+  const share = Math.min(0.98, Math.max(0.87, (1366 * 0.87) / innerWidth));
   const wide = across * share;
   // During a run it only gets smaller, so it doesn't jump about.
   fitted = Math.max(SMALLEST, Math.min(fitted, wide, down));
   root.style.setProperty("--fit", fitted);
   // In a wide window its plates get wider, and in a tall one longer, up to a point.
   // Then it sits in the middle.
-  root.style.setProperty("--across", `${Math.min((innerWidth * share) / fitted, width * 1.3)}px`);
   whole.style.minHeight = `${Math.min((innerHeight - 16) / fitted, usual * 1.3)}px`;
+  // If it still has to scroll down, the scroll bar takes some of the width.
+  root.style.setProperty("--across", `${Math.min((root.clientWidth * share) / fitted, width * 1.3)}px`);
   root.classList.toggle("no-room", innerWidth - whole.offsetWidth * fitted < 100);
 }
 
@@ -305,17 +426,23 @@ function fitAgain() {
   fit();
 }
 
-function showStage(stage, run, small) {
+// What a stage's light says: its state, and that state in words.
+function newsOf(stage, run) {
   // A stage that had nothing to do stays dark, and says it was skipped.
   // One that sent the work back is dark too, until it looks again.
   const back = stage.sent_back && stage.state === "completed";
   const state = stage.idle || back ? "not-started" : stageState(stage, run);
-  const waiting = state === "waiting";
+  const says = state === "waiting" ? "Needs your OK" : stage.idle ? "Skipped" : back ? "Sent back" : STAGES[state] ?? state;
+  return { state, says, plain: state === "not-started" && !stage.idle && !back };
+}
+
+function showStage(stage, run, small) {
+  const { state, says: words, plain } = newsOf(stage, run);
   const item = element("li", "", state);
-  const says = element("span", waiting ? "Needs your OK" : stage.idle ? "Skipped" : back ? "Sent back" : STAGES[state] ?? state);
-  const asks = stage.gated && !stage.approved_by && !waiting && !stage.idle;
+  const says = element("span", words);
+  const asks = stage.gated && !stage.approved_by && state !== "waiting" && !stage.idle;
   // A small tile's own light says it hasn't started.
-  if (small && state === "not-started" && !stage.idle && !back) says.className = "unseen";
+  if (small && plain) says.className = "unseen";
   item.append(element("b", stage.light || stage.id), says);
   if (stage.light_says) item.append(element("span", stage.light_says));
   if (asks) item.append(element("span", stage.asks_if_needed ? "May ask" : "Asks first"));
@@ -342,6 +469,31 @@ function showStages() {
   $("count-now").textContent = !now.stages.length ? "--/--" : `${two(at)}/${two(now.stages.length)}`;
 }
 
+// The bay on the left. A runbook with droids has the token graph and the Droid hold in it,
+// and any other has a schematic of its set. The bulbs say what the lights along the top do.
+const bay = PanelBay.on({ play });
+const BULBS = { completed: "done", "in-progress": "working", intended: "working", waiting: "needs", failed: "failed", stopped: "failed" };
+function showPanel() {
+  if (about.droids || now.usage) {
+    $("droids").hidden = !about.droids;
+    $("usage").hidden = false;
+    bay.widgets();
+    return;
+  }
+  getSounds().catch(() => {});
+  const names = about.set?.runbooks ?? [about.runbook];
+  const plain = (stage) => (stage.light || stage.id).replace(/[-_]+/g, " ").replace(/^./, (first) => first.toUpperCase())
+    .replace(/\b(api|dns|pr|sql|vm)\b/gi, (short) => short.toUpperCase());
+  const sections = about.runbook === null ? []
+    : now.boards.map(({ stages }, number) => ({ number, name: names[number], stages: stages.map(plain) }));
+  bay.schematic(sections, about.set?.at ?? 0, () => { $("droids").hidden = $("usage").hidden = true; });
+  bay.light(now.boards.map((run) => run.stages.map((stage) => {
+    const news = newsOf(stage, run);
+    if (stage.idle) return { state: "skipped", says: news.says };
+    return { state: BULBS[news.state] ?? "", says: !news.plain ? news.says : stage.gated && !stage.approved_by ? "Asks first" : "" };
+  })));
+}
+
 const two = (number) => String(number).padStart(2, "0");
 
 
@@ -352,39 +504,46 @@ function showClock() {
   $("clock-now").textContent = `${hours ? `${hours}:` : ""}${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
 }
 
-// Each agent's share of the job's tokens. The colour is how near Build is to its own
-// limit, where it stops to ask.
+// Each agent's share of the job's new tokens, which leaves out the cache. The colour is
+// how near Build is to its own limit, where it stops to ask.
 const LIGHTS = 16;  // in each agent's bar
 function showUsage() {
   const { usage } = now;
-  $("usage").hidden = !usage && !about.droids;
+  const bars = $("usage-bars");
+  if (!usage && !about.droids) return;
   // Between jobs there are no numbers, and the last job's would look like this one's.
   const agents = usage && !usage.last ? usage.agents : [];
   const all = agents.reduce((sum, agent) => sum + agent.tokens, 0);
-  const waving = $("usage-bars").classList.contains("wave");
-  $("usage-bars").classList.toggle("wave", !all);
   if (!all) {
     $("usage-who").replaceChildren();
     $("usage-says").replaceChildren(...(now.state === "running"
       ? [element("span", "The numbers come when an agent finishes", "none")] : []));
-    if (!waving) startWave();
+    if (!bars.classList.contains("wave")) {
+      bars.classList.add("wave");  // keeps the compact layout for the placeholder
+      drawRandom(bars);
+    }
     return;
   }
+  bars.classList.remove("wave");
   const colour = lightColour(usage.limit ?? 0);
   for (const id of ["usage-bars", "usage-who"]) $(id).style.setProperty("--columns", Math.max(4, agents.length));
-  $("usage-bars").replaceChildren(...agents.map(({ tokens }) => {
+  const means = (tokens) => `${tokens.toLocaleString()} new tokens, not counting the cache`;
+  bars.replaceChildren(...agents.map(({ tokens }) => {
     const column = document.createElement("div");
+    column.title = means(tokens);
     const lit = tokens ? Math.max(1, Math.round((tokens / all) * LIGHTS)) : 0;
     for (let light = LIGHTS; light > 0; light--) column.append(element("i", "", light > lit ? "" : colour));
     return column;
   }));
   $("usage-who").replaceChildren(...agents.map(({ name, tokens }) => {
     const who = element("span", name);
-    who.title = `${tokens.toLocaleString()} new tokens`;
+    who.title = means(tokens);
     who.append(element("b", `${Math.round((tokens / all) * 100)}%`));
     return who;
   }));
-  const says = [[usage.limit, " of round limit", colour], [usage.cached, " from cache", ""]];
+  // The cache is for all the agents together, so it says what it is a share of.
+  const says = [[usage.limit, " of round limit", colour],
+                [usage.cached, " of all input from\u00a0cache", ""]];
   $("usage-says").replaceChildren(...says.map(([much, what, name]) => {
     const one = element("span", what);
     one.prepend(element("b", much === null ? "–" : `${much}%`, much === null ? "" : name));
@@ -392,96 +551,182 @@ function showUsage() {
   }));
 }
 
-// With no numbers to show, the bars roll like a wave.
-const WAVE_BARS = 14;
-function startWave() {
-  $("usage-bars").style.setProperty("--columns", WAVE_BARS);
-  $("usage-bars").replaceChildren(...Array.from({ length: WAVE_BARS }, () => {
+// With no numbers to show, LEDs are lit at random. The pattern means nothing.
+function drawRandom(bars) {
+  const columns = 15;
+  bars.style.setProperty("--columns", columns);
+  bars.replaceChildren(...Array.from({ length: columns }, () => {
     const column = document.createElement("div");
-    column.append(...Array.from({ length: LIGHTS }, () => element("i", "")));
+    for (let light = 0; light < LIGHTS; light++) column.append(element("i", "", Math.random() < 0.4 ? "green" : ""));
     return column;
   }));
-  drawWave();
 }
-function drawWave() {
-  const time = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : performance.now() / 1000;
-  [...$("usage-bars").children].forEach((column, at) => {
-    const height = 0.52 + 0.3 * Math.sin(at * 0.55 - time * 1.6) + 0.16 * Math.sin(at * 0.9 + time * 0.9);
-    [...column.children].forEach((light, down) => {
-      const up = LIGHTS - down;
-      const colour = up > height * LIGHTS ? "" : up > 12 ? "red" : up > 8 ? "yellow" : "green";
-      if (light.className !== colour) light.className = colour;
-    });
-  });
-}
-setInterval(() => {
-  if (!document.hidden && $("usage-bars").classList.contains("wave")) drawWave();
-}, 80);
 
 const lightColour = (percent) => percent > 90 ? "red" : percent > 70 ? "yellow" : "green";
 
-// The Droid hold: a light for each AI that can do the work, and the picked one's droid.
-const EMBLEMS = {  // what it is called on its light, the picture's size, and the picture
-  ClaudeCode: ["Claude", "0 0 22 14", "M4 0h14v2h1v4h3v2h-3v3h-1v3h-2v-3h-1v3h-2v-3H9v3H7v-3H6v3H4v-3H3V8H0V6h3V2h1zM6 3v3h2V3zm8 0v3h2V3z"],
-  Codex: ["Codex", "0 0 26 16", "M3 .4l9.6 7L3 14.4V10.300l4-2.900-4-2.900zM13 12h10v3H13z"],
-};
+// The Droid hold: which AI does the work, and how much of its limits is used.
 const LIMITS_EVERY_MS = 300000;
-let droid = null;      // the picked AI
+let hold = null;       // the hold's own part, once a runbook has needed it
+let crew = null;       // the model picker, once a runbook has needed it
+let crewLoaded = false;  // it has this runbook's droids
+let crewWithoutBox = "";  // the crew where it has no box: the run's, or the one that the set hides
+let droid = null;      // the picked one
+let problems = {};     // AI -> what stops it from being used here
 let limitsFor = null;  // whose limits are showing
+let described = "";    // what the server says of the droid that is showing
+const CHECKS_AGAIN_MS = 1000;
+let checksTimer = 0;
+let checksAsked = 0;   // tells one question about the droids from the next
 
-function emblem([, size, line]) {
-  const SVG = "http://www.w3.org/2000/svg";
-  const picture = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
-  picture.setAttribute("viewBox", size);
-  path.setAttribute("d", line);
-  path.setAttribute("fill", "currentColor");
-  path.setAttribute("fill-rule", "evenodd");
-  picture.append(path);
-  return picture;
+// After this `hold` is used the way a box is, on the runbook that asks.
+function addDroids(droids) {
+  if (hold === null) {
+    const hologram = DroidHologram.on($("droids"), $("droid-bay"));
+    hold = DroidHold.on($("droid-bay"), {
+      changed: showDroid, play, quiet, hologram, pressed: () => crew.open(),
+      details: (choice, locked) => crewLoaded ? crew.details(choice, locked) : choice.details,
+    });
+    getSounds().catch(() => {});  // it works without them
+  }
+  hold.load(droids);
 }
 
-// Draws the hold. What comes back is used the way a box is, on the runbook that asks.
-function addDroids({ choices, value: picked }) {
-  const all = choices.map(({ value, description }) => {
-    const button = element("button", "", value);
-    button.type = "button";
-    button.setAttribute("role", "radio");
-    button.title = description;
-    const face = document.createElement("i");
-    face.append(emblem(EMBLEMS[value]));
-    button.append(face, element("span", EMBLEMS[value][0]));
-    return button;
-  });
-  $("picks").replaceChildren(...all);
-  return radios(all, choices, picked, (choice) => {
-    droid = choice?.value ?? null;
-    $("badge").hidden = !choice;
-    if (choice) $("badge").src = `parts/droid-${choice.value}.webp`;
-    $("badge").alt = choice?.name ?? "";
-    $("droid-says").textContent = choice?.description ?? "";
-    askLimits();
-  });
+function showDroid(choice) {
+  droid = choice?.value ?? null;
+  described = choice?.description ?? "";
+  if (crewLoaded) {
+    crew.show(droid);
+    if (!boxes.has("crew")) crew.value = crewWithoutBox;  // the run gets it whoever is picked
+  }
+  showDroidWords();
+  startChecks();
+  if (now) showButtons();
 }
+
+// The crew changed, or there are names for its models.
+function showCrew() {
+  if (!crewLoaded) return;  // the names came for a runbook that has gone
+  hold.problems = crew.withMixes(problems);
+  hold.pressable = boxes.has("crew") && crew.usable;
+  hold.retell();
+  showDroidWords();
+  if (whoseLimits() !== limitsFor) askLimits();
+  if (now) showButtons();
+}
+
+// Saves a droid's picks for the next time the panel opens, one after another so the last wins.
+let keeping = Promise.resolve();
+function keepCrew(value, text) {
+  keeping = keeping.then(() => ask("keep-crew", { droid: value, crew: text })).then(
+    () => { if ($("trouble").dataset.from === "keeping") trouble(null); },
+    (error) => {
+      if (error.refused) return;  // the page says how to connect again, which comes first
+      trouble("Your picks work for now, but they couldn't be saved for next time.");
+      $("trouble").dataset.from = "keeping";
+    });
+}
+
+// A droid was connected, so it and any that share its connection can have other models, and
+// what holds Run may have been put right.
+async function renewDroids() {
+  startChecks();
+  const page = about.page;
+  try {
+    const { droids } = await ask("about");
+    if (about.page === page) crew.renew(droids?.choices.filter((choice) => choice.connects) ?? []);
+  } catch { /* the page says when nothing answers */ }
+}
+
+function showDroidWords() {
+  $("droid-says").textContent = hold.held || [described, crewLoaded ? crew.news : ""].filter(Boolean).join(" ");
+  $("droid-says").classList.toggle("held", hold.held !== "");
+  warnDroid();
+}
+
+// Why a run can't start with what is picked, if it can't.
+const heldBack = () => boxes.get("models")?.held ?? "";
+
+// The small monitor's title for a droid that can't be used. Under it is why.
+const NOT_THESE = "These aren't the droids you're looking for";
+let warned = null;  // the droid it has sounded for
+
+// A droid that can't be used lights Failed and Needs you, takes the small monitor, and
+// sounds once when it is picked.
+function warnDroid() {
+  const held = heldBack() && droid;
+  if (held && held !== warned) play("nope");
+  warned = held || null;
+  if (!now) return;
+  showLights();
+  showPage();
+}
+
+// Whether each droid can be used here. This has the server find out, which it does in the
+// background, and then looks until it is done.
+const startChecks = () => lookAtChecks("checks?ask=1");
+
+// Only the newest question's answer counts. Without an answer, what was known still stands,
+// and the same question is asked again for as long as this tab is connected.
+async function lookAtChecks(question) {
+  clearTimeout(checksTimer);
+  const mine = ++checksAsked;
+  if (!about?.droids) return;
+  const page = about.page;
+  let known = null;
+  try { known = await ask(question); } catch { /* it is asked again below */ }
+  if (mine !== checksAsked || about.page !== page) return;
+  if (known) {
+    problems = known.problems;
+    hold.problems = crew.withMixes(problems);
+    crew.problemsChanged();
+    showDroidWords();
+    if (now) showButtons();
+  }
+  const next = !known ? question : known.asking ? "checks" : null;
+  if (next !== null && key) checksTimer = setTimeout(lookAtChecks, CHECKS_AGAIN_MS, next);
+}
+addEventListener("focus", startChecks);  // you may have just signed in
 
 async function askLimits() {
-  if (droid === null) return;
-  const wanted = droid;
+  if (!crewLoaded) return;
+  const { ais } = crew, wanted = whoseLimits();
   if (limitsFor !== wanted) showLimits(null);  // never another droid's numbers
   limitsFor = wanted;
-  let limits = [];
-  try { limits = (await ask(`limits?of=${encodeURIComponent(wanted)}`)).limits; } catch { /* the page says it has none */ }
-  if (droid === wanted) showLimits(limits);
+  const all = await Promise.all(ais.map((ai) => ask(`limits?of=${encodeURIComponent(ai)}`)
+    .then(({ limits }) => limits, () => [])));  // the page says it has none
+  if (limitsFor === wanted) showLimits(crew.mixed ? worst(ais, all) : all[0] ?? []);
+}
+
+const whoseLimits = () => [droid, ...crew.ais].join();
+
+// A mix has one bar, for the limit that matters most of all that its AIs have. 5 hours is a
+// small part of a week, about an eighth, so its percentage counts for more. One that is nearly
+// used up comes before any that isn't, and between those the highest percentage wins.
+const FIVE_HOURS_COUNT = 5, NEARLY_USED_UP = 90;
+function worst(ais, all) {
+  const weight = ({ name, used }) => used >= NEARLY_USED_UP ? used * 100 : name === "5 hours" ? used * FIVE_HOURS_COUNT : used;
+  const [most] = all.flatMap((limits, number) => limits.map((limit) => ({ ...limit, ai: ais[number] })))
+    .filter(({ used }) => used !== null).sort((a, b) => weight(b) - weight(a));
+  if (!most) return [];
+  const { details } = about.droids.choices.find((choice) => choice.value === most.ai);
+  return [{ name: `${details.title} · ${most.name.toLowerCase()}`, used: most.used }];
 }
 
 // 20 lights, 5% each: the first 14 are green, the next 4 yellow and the last 2 red.
+// Not every account has both limits. One that is missing gets no bar, unless both are missing.
+// One that couldn't be read comes without a number, and says "Not available".
 function showLimits(limits) {
-  $("limits").replaceChildren(...["5 hours", "Week"].map((name) => {
-    const limit = limits?.find((one) => one.name === name);
+  const limitOf = (name) => limits?.find((one) => one.name === name);
+  const order = ({ name }) => ["5 hours", "Week", "Month"].indexOf(name);
+  const names = limits?.length ? [...limits].sort((a, b) => order(a) - order(b)).map(({ name }) => name)
+    : crew.mixed ? ["Limits"] : ["5 hours", "Week"];
+  $("limits").replaceChildren(...names.map((name) => {
+    const limit = limitOf(name), used = limit?.used ?? null;
     const row = document.createElement("div"), bar = element("div", "", "bar"), top = document.createElement("p");
     bar.setAttribute("aria-hidden", "true");
-    top.append(element("span", name), element("b", limit ? `${limit.used}% used` : limits ? "Not available" : "Checking"),
+    top.append(element("span", name), element("b", used !== null ? `${used}% used` : limits ? "Not available" : "Checking"),
       element("span", limit?.resets ? `resets ${moment(limit.resets)}` : ""));
-    const lit = limit ? Math.ceil(limit.used / 5) : 0;
+    const lit = Math.ceil((used ?? 0) / 5);
     for (let light = 1; light <= 20; light++) bar.append(element("i", "", light > lit ? "" : lightColour(light * 5)));
     row.append(top, bar);
     return row;
@@ -491,6 +736,8 @@ function showLimits(limits) {
 function moment(at) {
   const when = new Date(at), time = { hour: "numeric", ...(when.getMinutes() && { minute: "2-digit" }) };
   const today = when.toDateString() === new Date().toDateString();
+  // Further off than the week's days can tell apart, as a month's limit can be.
+  if (at - Date.now() > 6 * 24 * 3600 * 1000) return when.toLocaleDateString([], { month: "short", day: "numeric" });
   return when.toLocaleString([], today ? time : { weekday: "short", ...time });
 }
 
@@ -498,8 +745,9 @@ const BAD = ["failed", "stopped", "changed", "unknown"];
 
 function showLights() {
   const waiting = now.state === "waiting";
-  $("red-light").classList.toggle("on", BAD.includes(now.state));
-  $("blue-light").classList.toggle("on", waiting || Boolean(now.link?.your_turn));
+  const held = heldBack() !== "";
+  $("red-light").classList.toggle("on", held || BAD.includes(now.state));
+  $("blue-light").classList.toggle("on", held || waiting || Boolean(now.link?.your_turn));
   callOut(waiting ? `${now.run_id} ${now.stage} ${now.buttons.includes("approve")}` : now.link?.your_turn ? `${now.run_id} next` : "");
   $("port").classList.toggle("going", now.state === "running");
   const stage = now.state === "running" ? now.stage ?? "" : null;
@@ -557,11 +805,52 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
+// The Droid hold's sounds, the bay's and the toggles', and how loud each is. "nope" is for a droid that
+// can't be used.
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8, toggle: 0.6 };
+const sounds = new Map();   // name -> the sound, once it is here
+const playing = new Map();  // name -> what is playing it
+let gotSounds = null;
+const getSounds = () => gotSounds ??= loadSounds();
+async function loadSounds() {
+  const decoder = new OfflineAudioContext(1, 1, 44100);  // unlike the speaker, it can start before a press
+  await Promise.all(Object.keys(SOUNDS).map(async (name) => {
+    const file = await fetch(`parts/droid-${name}.mp3`);
+    sounds.set(name, await decoder.decodeAudioData(await file.arrayBuffer()));
+  }));
+}
+
+// Gives how many milliseconds it takes to be heard, for a movement that keeps time with it.
+// A `rate` under 1 is slower and lower.
+function play(name, rate = 1) {
+  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return 0;
+  if (navigator.userActivation?.hasBeenActive === false) return 0;  // it would wait, and sound at your first press
+  wakeSpeaker();
+  playing.get(name)?.stop();
+  const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name), playbackRate: rate });
+  sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
+  sound.start();
+  playing.set(name, sound);
+  return speaker.state === "running" ? Math.min(60, (speaker.outputLatency || 0) * 1000) : 0;
+}
+
+// Every toggle clicks as its cap lands, a little lower on the way back.
+document.addEventListener("change", ({ target }) => {
+  if (target.type === "checkbox" && target.closest(".tick")) play("toggle", target.checked ? 1 : 0.82);
+});
+
+function quiet() {
+  for (const sound of playing.values()) sound.stop();
+  playing.clear();
+}
+
 $("comlink").addEventListener("click", () => {
   const on = $("comlink").ariaPressed !== "true";
   $("comlink").ariaPressed = String(on);
-  $("comlink").title = on ? "Beeps when a run needs you. Press to mute." : "Muted. Press to hear a beep when a run needs you.";
+  $("comlink").title = on ? "Beeps when a run needs you, and the Droid hold makes its sounds. Press to mute."
+    : "Muted. Press to hear a beep when a run needs you, and the Droid hold's sounds.";
   if (on) beep();
+  else quiet();
 });
 
 function turnPort() {
@@ -585,20 +874,24 @@ function showApproval() {
   $("what").replaceChildren(...facts.flatMap(([name, value]) => [element("dt", name), element("dd", value)]));
 }
 
+// The head of the centre panel: the runbook that is showing, and what is going on with it.
+// A command that would put things right waits behind "Show fix".
 function showOutcome() {
-  const titles = {
-    ready: "It didn't start", succeeded: "All done", failed: "It failed", paused: "It's paused",
-    stopped: "It stopped", changed: "The runbook changed", unknown: "Someone needs to look",
-  };
-  const shown = now.state === "succeeded" || (now.state in titles && Boolean(now.message));
-  $("outcome").hidden = !shown;
-  $("outcome-title").textContent = titles[now.state] ?? "";
-  const again = now.state === "unknown" && now.buttons.includes("carry-on");
-  $("why").textContent = (now.message ?? "Every stage finished.")
-    + (again ? ` "${now.stage}" can be undone, so Carry on does it again.` : "");
-  $("command").textContent = now.command ?? "";
-  $("command").hidden = !now.command;
+  const { set } = about;
+  $("runbook-title").textContent = set ? set.runbooks[set.at] : about.runbook ?? "";
+  $("why").textContent = now.message ?? "";
+  const command = now.command ?? "";
+  if ($("command").textContent !== command) showFix(false);
+  $("command").textContent = command;
+  $("show-fix").hidden = !command;
 }
+
+function showFix(open) {
+  $("command").hidden = !open;
+  $("show-fix").setAttribute("aria-expanded", String(open));
+  $("show-fix").textContent = open ? "Hide fix" : "Show fix";
+}
+$("show-fix").addEventListener("click", () => showFix($("command").hidden));
 
 // What the small monitor has to say, if anything.
 function screenWords() {
@@ -616,11 +909,17 @@ function showPage() {
   const { state } = now;
   const hidePage = state === "running" || (state === "succeeded" && !now.link?.your_turn);
   const link = hidePage ? null : now.link;
-  const words = (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
+  const why = heldBack(), held = why !== "";
+  const words = held ? NOT_THESE + why
+    : (link && state === "waiting" ? "" : screenWords()) || (link?.url ?? "");
   const open = $("open-page");
   const pictured = link?.picture === "ready" && pictureOf === link.url;
   $("page-logo").hidden = Boolean(words);
-  if ($("page-words").textContent !== words) $("page-words").textContent = words;
+  if ($("page-words").textContent !== words) {
+    if (held) $("page-words").replaceChildren(element("b", NOT_THESE), element("small", why));
+    else $("page-words").textContent = words;
+  }
+  $("page-words").classList.toggle("nope", held);
   $("page-words").classList.toggle("address", words === link?.url);
   $("page-picture").hidden = !pictured || words !== link.url;
   $("page-name").textContent = link?.name ?? "";
@@ -727,12 +1026,17 @@ function showBoxes() {
   showHidden();
   $("no-boxes").textContent = now.needs ? `${now.needs}.` : "Nothing to fill in. Press Run.";
   for (const box of [resource, tick, ...boxes.values()].filter(Boolean)) box.disabled = locked;
+  if (about.droids) showDroidWords();  // locked, it doesn't say what is wrong
   for (const browse of document.querySelectorAll("#fields button, #request-box button")) browse.disabled = locked;
 }
 
 function showButtons() {
   for (const [name, button] of Object.entries(buttons)) button.disabled = pressing || !now.buttons.includes(name);
+  buttons.start.disabled ||= heldBack() !== "";
+  buttons.start.title = heldBack();
   buttons.new.hidden = !now.buttons.includes("new");
+  $("new-job").hidden = !about?.set;
+  $("new-job").disabled = pressing || now.boards.some((board) => board.state === "running");
   const shown = MIDDLE.find((name) => now.buttons.includes(name)) ?? "start";
   for (const name of MIDDLE) buttons[name].hidden = name !== shown;
   buttons.start.textContent = now.state === "running" ? "Running" : "Run";
@@ -804,6 +1108,7 @@ function showLog(log) {
 function trouble(message) {
   $("trouble").textContent = message ?? "";
   $("trouble").hidden = !message;
+  if (message) PanelSplash.gone();  // it mustn't cover what is wrong
   fit();
 }
 
@@ -825,6 +1130,7 @@ async function look() {
     showStages();
     showClock();
     showUsage();
+    showPanel();
     showLights();
     showApproval();
     showOutcome();
@@ -843,19 +1149,28 @@ function lookOnce() {  // one at a time, or a log line could be added twice
   return looking;
 }
 
+let nextLook = 0;
+function lookLater() {  // only ever one waiting
+  clearTimeout(nextLook);
+  nextLook = setTimeout(keepLooking, EVERY_MS);
+}
+
 async function keepLooking() {
   try {
     await lookOnce();
+    PanelSplash.ready();
     if ($("trouble").dataset.from === "looking") trouble(null);
   } catch (error) {
     now = null;
     for (const button of Object.values(buttons)) button.disabled = true;
     $("state").textContent = "Not connected";
-    trouble(error.answered ? error.message
+    trouble(error.refused ? null : error.answered ? error.message
       : "The panel isn't answering. If you closed it, a run that was going is still going.");
     $("trouble").dataset.from = "looking";
+    if (key || !error.refused) lookLater();  // without a key, asking is no use
+    return;
   }
-  setTimeout(keepLooking, EVERY_MS);
+  lookLater();
 }
 
 async function press(path, body) {
@@ -866,7 +1181,7 @@ async function press(path, body) {
     trouble(null);
     await ask(path, body);
   } catch (error) {
-    trouble(error.answered ? error.message : "The panel isn't answering.");
+    if (!error.refused) trouble(error.answered ? error.message : "The panel isn't answering.");
     $("trouble").dataset.from = "pressing";
   }
   try { await lookOnce(); } catch { /* the next look says so */ }
@@ -876,6 +1191,7 @@ async function press(path, body) {
 
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (heldBack()) return;
   const parameters = Object.fromEntries([...boxes].map(([name, box]) => [name, box.value]));
   if (tick) parameters[about.tick.parameter] = tick.checked ? "yes" : "";
   press("start", { page: about.page, parameters, resource: resource?.value ?? "" });
@@ -884,6 +1200,47 @@ buttons.approve.addEventListener("click", () => press("approve", { run_id: now.r
 for (const name of ["carry-on", "pause", "keep-going", "new"]) {
   buttons[name].addEventListener("click", () => press(name, { run_id: now.run_id }));
 }
+// A new job puts every runbook's run away. It asks first if work that finished would be
+// left without the last runbook having finished too.
+$("new-job").addEventListener("click", () => {
+  const states = now.boards.map((board) => board.state);
+  const last = states.length - 1;
+  const done = states.slice(0, last).lastIndexOf("succeeded");
+  const { runbooks } = about.set;
+  if (done < 0 || states[last] === "succeeded") return startJob();
+  question("New job", `${runbooks[done]} finished, but ${runbooks[last]} hasn't. Start a new job anyway? The old runs are kept.`, "Start new job")
+    .then((yes) => { if (yes) startJob(); });
+});
+
+// The panel's own "are you sure?". Cancel, or Escape, is a no.
+let answer = null;
+function question(title, words, yes) {
+  answer?.(false);
+  $("ask-title").textContent = title;
+  $("ask-says").textContent = words;
+  $("ask-yes").textContent = yes;
+  if (!$("ask").open) $("ask").showModal();
+  return new Promise((give) => { answer = give; });
+}
+function settle(yes) {
+  const give = answer;
+  answer = null;
+  $("ask").close();
+  give?.(yes);
+}
+$("ask-no").addEventListener("click", () => settle(false));
+$("ask-yes").addEventListener("click", () => settle(true));
+// Closed some other way. By the time this is heard, the next question may be up.
+$("ask").addEventListener("close", () => { if (!$("ask").open) settle(false); });
+
+// The key clicks, and stays down and dark until the screen has cleared.
+async function startJob() {
+  play("click");
+  $("new-job").classList.add("out");
+  await press("new-job", { page: about.page });
+  $("new-job").classList.remove("out");
+}
+
 // The variable groups' library: a list of them, the chosen one to change, and the
 // holo pad. Nothing is sent until Save or Delete.
 const MOST_BYTES = 1_000_000;  // the biggest request the panel takes
@@ -923,7 +1280,8 @@ function guard() {
   else removeEventListener("beforeunload", warnOfLeaving);
 }
 
-const mayLeave = () => !saving && (!dirty() || confirm("This group has changes that aren't saved. Leave without saving them?"));
+const mayLeave = async () => !saving && (!dirty() || question("Unsaved changes",
+  "This group has changes that aren't saved. Leave without saving them?", "Leave without saving"));
 
 function drawList() {
   const { all, unset, error } = about.groups;
@@ -1032,9 +1390,9 @@ function openDraft(group, copy = false) {
   guard();
 }
 
-function pickGroup(id) {
+async function pickGroup(id) {
   if (draft?.id === id && !dirty() && draft.version === about.groups.version) return;
-  if (mayLeave()) openDraft(groupOf(id));
+  if (await mayLeave()) openDraft(groupOf(id));
 }
 
 // The panel looked again. What is being changed stays as it is.
@@ -1243,12 +1601,13 @@ $("delete-group").addEventListener("click", async () => {
   }
   const uses = group.uses.map((one) => `${one.file} (${one.runbook === null ? "everything" : `only ${one.runbook}`})`);
   const who = uses.length ? `These sets use it:\n${uses.join("\n")}` : "No set uses it.";
-  if (!confirm(`Delete ${group.name}?\n\n${who}`)) return;
+  const { id, version } = draft;  // what was asked about: the server says no if it has changed
+  if (!await question("Delete group", `Delete ${group.name}?\n\n${who}`, "Delete") || saving) return;
   saving = true;
   $("group-all").disabled = true;
   let gone = false;
   try {
-    await ask("delete-group", { version: draft.version, id: draft.id });
+    await ask("delete-group", { version, id });
     gone = true;
     libraryTrouble(null);
     draft = null;
@@ -1267,14 +1626,14 @@ $("delete-group").addEventListener("click", async () => {
   $("group-search").focus();
 });
 
-$("copy-group").addEventListener("click", () => {
+$("copy-group").addEventListener("click", async () => {
   const group = groupOf(draft.id);
-  if (!group || !mayLeave()) return;
+  if (!group || !await mayLeave()) return;
   openDraft(group, true);
   $("group-name").focus();
 });
-$("new-group").addEventListener("click", () => {
-  if (!mayLeave()) return;
+$("new-group").addEventListener("click", async () => {
+  if (!await mayLeave()) return;
   openDraft(null);
   $("group-name").focus();
 });
@@ -1297,8 +1656,8 @@ $("groups").addEventListener("click", () => {
   $("group-search").focus();
 });
 
-function closeLibrary() {
-  if (!mayLeave()) return;
+async function closeLibrary() {
+  if (!await mayLeave()) return;
   draft = null;
   guard();
   showHologram();
@@ -1309,7 +1668,7 @@ function closeLibrary() {
 $("close-library").addEventListener("click", closeLibrary);
 // Escape is taken here: a browser may close a dialog on a second one whatever it says.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !$("library").open) return;
+  if (event.key !== "Escape" || !$("library").open || $("ask").open) return;  // the question takes its own
   event.preventDefault();
   if (!event.repeat) closeLibrary();
 });
@@ -1355,6 +1714,7 @@ async function openPicker(title, path, then) {
     $("picker").showModal();
     $("narrow").focus();
   } catch (error) {
+    if (error.refused) return;
     trouble(error.answered ? error.message : "The panel isn't answering.");
     $("trouble").dataset.from = "pressing";
   }
@@ -1378,46 +1738,26 @@ $("picker").addEventListener("keydown", (event) => {
 });
 $("set").addEventListener("click", () => openPicker("Pick a runbook set", "sets",
   (name) => press("pick", { name })));
-// Puts the log in a small window that stays on top, so it and the panel can both
-// be seen. A browser that can't do that opens it over the panel instead.
-async function flyOut() {
-  const side = $("log-side");
-  flyout = await documentPictureInPicture.requestWindow({ width: 640, height: 720 });
-  for (const sheet of document.querySelectorAll("link[rel=stylesheet]")) {
-    const copy = flyout.document.createElement("link");
-    copy.rel = "stylesheet";
-    copy.href = sheet.href;
-    copy.addEventListener("load", () => { $("log").scrollTop = $("log").scrollHeight; });
-    flyout.document.head.append(copy);
-  }
-  flyout.document.title = "Scomp Trace";
-  flyout.document.body.className = "flyout";
-  flyout.document.body.append(side);
-  side.open = true;
-  $("pop").textContent = "Click to put back";
-  flyout.addEventListener("pagehide", () => {
-    $("pop").textContent = "Click to pop out";
-    side.open = false;
-    document.body.append(side);
-    flyout = null;
-  });
-}
 
+// Scomp Trace opens in a window of its own. A browser that won't open one shows
+// the plain log over the panel instead.
 $("open-log").addEventListener("click", async () => {
-  if (flyout) {
-    flyout.close();
+  // Opened now, while the browser still counts this as the click's doing.
+  const trace = window.open("", "scomp-trace", "popup,width=1000,height=720");
+  if (!trace) {
+    $("log-side").showModal();
+    $("log").scrollTop = $("log").scrollHeight;
     return;
   }
-  if ("documentPictureInPicture" in window) {
-    try {
-      await flyOut();
-      return;
-    } catch {
-      flyout = null;  // the browser said no
-    }
+  try {
+    const { url } = await ask("scomp", {});
+    trace.location.replace(url);
+    trace.focus();
+  } catch (error) {
+    trace.close();
+    if (error.refused) return;
+    trouble(error.answered ? error.message : "The panel isn't answering.");
   }
-  $("log-side").showModal();
-  $("log").scrollTop = $("log").scrollHeight;
 });
 $("close-log").addEventListener("click", () => $("log-side").close());
 
@@ -1435,7 +1775,11 @@ setInterval(() => {
   showClock();
 }, 250);
 
-setInterval(() => { if (!document.hidden) askLimits(); }, LIMITS_EVERY_MS);
+setInterval(() => {
+  if (document.hidden) return;
+  askLimits();
+  startChecks();
+}, LIMITS_EVERY_MS);
 
 const pen = $("snow").getContext("2d");
 const snow = pen.createImageData(150, 100);
@@ -1490,4 +1834,66 @@ setInterval(() => {
   if (!document.hidden) turnWheels(matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 0.08);
 }, 80);
 
-keepLooking();
+let remembered = null;  // what this browser keeps for this panel, if the panel knows it
+
+function sayRemember() {
+  $("remember").textContent = remembered ? "Forget this browser" : "Remember this browser";
+}
+
+// The worker that says the panel isn't running. The page works without it.
+function registerWorker() {
+  try {
+    navigator.serviceWorker?.register("worker.js").catch(() => {});
+  } catch { /* refused at once */ }
+}
+
+// Only at the panel's usual address, or the browser wouldn't find what it kept next time.
+async function offerRemember() {
+  $("remember").hidden = true;
+  if (location.hostname !== "127.0.0.1" || typeof indexedDB === "undefined") return;
+  try {
+    const { usual, panel, browsers } = await ask("remembering");
+    if (!usual) return;
+    registerWorker();
+    const record = await PanelRemember.kept(panel);
+    remembered = record && browsers.includes(record.browser) ? record : null;
+  } catch {
+    return;
+  }
+  sayRemember();
+  $("remember").hidden = false;
+}
+
+$("remember").addEventListener("click", async () => {
+  const focused = document.activeElement === $("remember");
+  $("remember").disabled = true;
+  try {
+    if (remembered) {
+      await PanelRemember.forget(ask, remembered);
+      remembered = null;
+    } else {
+      remembered = await PanelRemember.remember(ask);
+    }
+    trouble(null);
+  } catch (error) {
+    if (!error.refused) {
+      trouble(remembered ? "This browser couldn't be forgotten, so don't count on it being gone."
+        : "This browser couldn't be remembered.");
+      $("trouble").dataset.from = "pressing";
+    }
+  }
+  sayRemember();
+  $("remember").disabled = false;
+  if (focused) $("remember").focus();  // disabling it let go of it
+});
+
+async function begin() {
+  if (!key) {
+    const fresh = await PanelRemember.signIn();  // once: nothing here tries again
+    if (!key && fresh) keepKey(fresh);
+    if (!key) return landing();
+  }
+  offerRemember();
+  keepLooking();
+}
+begin();

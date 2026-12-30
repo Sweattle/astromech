@@ -19,9 +19,14 @@ PowerShell run's audit trail with the Python code.
 
 - [Part 1: Astromech CLI](#part-1-astromech-cli)
   - [1. Install](#1-install)
-  - [2. Quick start on Azurite](#2-quick-start-on-azurite)
+  - [2. Quick start](#2-quick-start)
   - [3. Write a runbook](#3-write-a-runbook)
   - [4. CLI reference](#4-cli-reference)
+    - [The SQLite store](#the-sqlite-store)
+    - [The panel](#the-panel)
+    - [Runbook sets](#runbook-sets)
+    - [Variable groups](#variable-groups)
+    - [Scomp Trace](#scomp-trace)
   - [5. Use the Azure CLI safely: the az guard](#5-use-the-azure-cli-safely-the-az-guard)
   - [6. Choose an audit store](#6-choose-an-audit-store)
   - [7. Call it from a pipeline or any other tool](#7-call-it-from-a-pipeline-or-any-other-tool)
@@ -46,7 +51,7 @@ PowerShell run's audit trail with the Python code.
 
 ## 1. Install
 
-**You need:** Python 3.11 or later.
+**You need:** Python 3.11 or later, and Git.
 
 **You need these only for script stages** in that language:
 
@@ -62,9 +67,11 @@ Python script stages use the same Python that runs Astromech. Each override must
 be an absolute path. On Windows, `bash` prefers Git for Windows' bash over the
 WSL launcher.
 
-**Install from the repo root:**
+**Get the code and install it:**
 
 ```bash
+git clone https://github.com/Sweattle/Astromech.git
+cd Astromech
 python -m venv .venv
 .venv/Scripts/activate        # Windows; on Linux or macOS: source .venv/bin/activate
 pip install --require-hashes -r requirements.txt
@@ -102,54 +109,63 @@ Check the install. `plan` only lists stages, so it needs no storage:
 astromech plan --runbook samples.cli.hello:runbook
 ```
 
-## 2. Quick start on Azurite
+## 2. Quick start
 
-[Azurite](https://github.com/Azure/Azurite) is Microsoft's local storage
-emulator. It lets you run everything on your own machine, with no Azure account.
+This runs the `hello` sample on your own computer. It "deploys" a setting into a
+JSON file, so it touches nothing real. You don't need a cloud account.
 
-**Step 1. Start Azurite** in a folder of its own:
+First [install Astromech](#1-install). Run every command from the repository
+folder, with the virtual environment on.
 
-```bash
-npm install -g azurite
-azurite --silent --location ./azurite-data
-```
+### Run it from the panel
 
-The Table service listens on `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
-
-**Step 2. Point Astromech at it.** From the repo root, in the same shell you run
-`astromech` from:
-
-Bash:
+**Step 1. Open the panel:**
 
 ```bash
-export ASTROMECH_TABLE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
-export ASTROMECH_AUDIT_STORE=file
+astromech ui --runbook samples.cli.hello:runbook
 ```
 
-PowerShell:
+Your browser opens on a control panel. If it doesn't, open the address the
+command prints. Keep that address to yourself, because it can start and approve
+runs.
 
-```powershell
-$env:ASTROMECH_TABLE_CONNECTION_STRING = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
-$env:ASTROMECH_AUDIT_STORE = "file"
-```
+**Step 2. Start a run.** Type `demo` in **Acts on**, then press **Run**.
+`prepare` runs. Then the run stops before `apply`, which needs a person's
+approval, and **Needs you** lights up blue.
 
-The account key is Azurite's public development key, the same on every machine,
-not a secret. A connection string is for a local emulator only: Astromech
-refuses one unless every endpoint it names is on this machine (`127.0.0.1`,
-`localhost` or `::1`) and it names `TableEndpoint` (and `BlobEndpoint` with the
-blob audit store), so an account key is never sent to Azure. In Azure, use
-`--table-endpoint` and sign in with an identity. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
-`astromech-audit.jsonl` in the current folder.
+**Step 3. Approve it.** The middle of the panel shows what you would be
+approving. Press **Approve**. `apply` and `verify` run, and every stage shows
+**Done**.
 
-**Step 3. Run the `hello` sample.** It "deploys" a setting into a JSON file, so
-it touches nothing real.
+`hello-world.json`, in the same folder, now holds `prepared`, `setting` and
+`verified`. To close the panel, press Ctrl+C in the terminal.
+
+[The panel](#the-panel) covers everything else it can do. To see a longer
+runbook, open the pretend region failover:
 
 ```bash
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=on
+astromech ui --runbook samples.cli.region_failover:runbook --resource pretend-region
 ```
 
-The run does `prepare`, then stops before `apply`, which is gated. It exits
-**2** (waiting for approval). That is expected:
+### Run it from the command line
+
+A pipeline does the same thing with commands.
+
+**Step 1. Keep the history in a local file.** The command line uses Azure unless
+you say otherwise:
+
+```bash
+export ASTROMECH_STORE=sqlite     # PowerShell: $env:ASTROMECH_STORE = "sqlite"
+```
+
+**Step 2. Start a run:**
+
+```bash
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=off
+```
+
+It does `prepare`, then stops before `apply` and exits **2** (waiting for
+approval). That is expected:
 
 ```
 Stage 1 of 3: prepare started
@@ -159,22 +175,21 @@ Stage 2 of 3: apply is waiting for approval
 WARNING: Run demo-1 is waiting for approval at stage apply. Approve it with: astromech approve --run-id demo-1 --stage apply
 ```
 
-**Step 4. Approve it**, then run the same run id again:
+**Step 3. Approve it**, then run the same run id again:
 
 ```bash
 astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by alice --evidence CHG-1
-astromech run     --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=on
+astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter value=off
 ```
 
 `prepare` is skipped because it is already done. `apply` and `verify` run, and
-the command exits **0**. `hello-world.json` now holds `prepared`, `setting` and
-`verified`.
+the command exits **0**.
 
-**Step 5. Look at the run and its audit trail:**
+**Step 4. Look at the run and its audit trail:**
 
 ```bash
 astromech status --runbook samples.cli.hello:runbook --run-id demo-1
-astromech audit  --runbook samples.cli.hello:runbook --run-id demo-1
+astromech audit --runbook samples.cli.hello:runbook --run-id demo-1
 ```
 
 `audit` lists every record (run started, intent recorded, stage completed,
@@ -182,6 +197,16 @@ approval recorded...) and ends with `Hash chain intact. Last hash: ...`.
 
 > **Tip:** set `ASTROMECH_RUNBOOK=samples.cli.hello:runbook` and
 > `ASTROMECH_RUN_ID=demo-1` to stop typing `--runbook` and `--run-id`.
+
+### Where to go next
+
+| I want to | Go to |
+| --- | --- |
+| Write a runbook of my own | [Write a runbook](#3-write-a-runbook) |
+| Run several runbooks in order | [Runbook sets](#runbook-sets) |
+| Know what the local file does and doesn't protect | [The SQLite store](#the-sqlite-store) |
+| Try the Azure stores without an Azure account | [Azurite](#try-the-azure-stores-on-azurite) |
+| Start runs from a pipeline | [Call it from a pipeline](#7-call-it-from-a-pipeline-or-any-other-tool) |
 
 ## 3. Write a runbook
 
@@ -264,8 +289,10 @@ The panel has a button for each, and starts with what the last run had:
 from astromech.models import Choice, Parameter
 
 Parameter("models", "Which AI does the work", default="ClaudeCode", choices=(
-    Choice("ClaudeCode", "AN-C2", "Claude Code"),
+    Choice("ClaudeCode", "CC-2", "Claude Code"),
     Choice("Codex", "C0-DX", "Codex"),
+    Choice("Grok", "GR-0K", "Grok"),
+    Choice("Gemini", "GM-N1", "Gemini"),
 ))
 ```
 
@@ -331,12 +358,16 @@ simply return. The Runner then waits: it asks every 30 seconds
 | What the Runner finds | What happens |
 | --- | --- |
 | Azure is still working | It waits. Out of time: outcome `paused` (exit 6). Run the same run id again to keep waiting |
+| Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, the busy check decides. Without one, the stage completes if `observe` shows the desired state; otherwise exit 3, and the same run id asks again |
+| There is no URL, and the busy check fails after it has said `True` | It asks again. Three failures running end the wait with exit 3 |
+| Azure no longer has the operation (it keeps them only for a while) | The busy check and `observe` decide |
 | Azure says succeeded, or the resource has settled and `observe` shows the desired state | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
 | Nothing is in flight and the change is not there | Exit 3, as before. It was refused or never arrived, and nothing can tell which, so a person decides |
 
-The step is never sent twice in any of these cases. The saved URL stays in the
-ledger; it is not written to the log or the audit trail.
+An irreversible step is never sent twice in any of these cases. A reversible one
+is sent again only once nothing seems to be in flight and the change is not
+there. The saved URL stays in the ledger; it is not written to the log or the audit trail.
 
 The CLI loads a runbook by `package.module:name`, where `name` is a `Runbook`
 or a function with no arguments that returns one. The current folder is
@@ -411,7 +442,7 @@ runbook = Runbook("tag-group", [
 | `args` | Fixed arguments, as a list of strings | none |
 | `check`, `want` | `check` prints the current state on its last line; `want` is the state to reach (a string, or `from_parameter("name", default)`). Give both or neither | none |
 | `busy_check` | A read-only script that prints `busy` or `idle` on its last line: is the resource mid-change? A run that finds the stage started but not finished waits while it says `busy`, and never runs the script twice | none |
-| `timeout` | Seconds before the script is stopped. Its outcome is then unknown | 3600 |
+| `timeout` | Seconds before the script, and everything it started, is stopped at once (no traps run). Its outcome is then unknown | 3600 |
 | `heartbeat` | Seconds of silence before a `still running, 4m10s elapsed` line. `None` turns it off | 30 |
 | `env` | Extra environment variables (not secrets) | none |
 | `cwd` | Where the script runs | current folder |
@@ -543,7 +574,7 @@ ran with; a further edit needs another. Approvals already given stay in force.
 | `reopen` | Puts a failed or in-progress stage back to "not started" | `--run-id`, `--stage`, `--reason`, `--by` |
 | `repin` | Accepts that the runbook's code changed since a run began | `--run-id`, `--by`, `--reason` |
 | `audit` | Prints a run's audit trail and checks its hash chain | `--run-id` |
-| `ui` | Runs one runbook from a page in the browser. See [The panel](#the-panel) | `--runbook` |
+| `ui` | Runs a runbook, or a set of them, from a page in the browser. See [The panel](#the-panel) | `--runbook`, `--set` or `--sets` |
 | `scomp` | Shows a live log in the browser. See [Scomp Trace](#scomp-trace) | A log file or folder |
 | `groups` | Lists and changes [variable groups](#variable-groups) | A groups file |
 
@@ -624,21 +655,13 @@ trusts the repository), and `permissions: id-token: write` on the job. The
 
 `--store sqlite` keeps the runs, approvals and audit trail in one local file
 instead of Azure Tables. It needs no storage account, no emulator and no
-sign-in. To try it with the hello sample, from the repository folder:
+sign-in. The [quick start](#2-quick-start) uses it. The panel does too, without being
+asked. For the command line, set `ASTROMECH_STORE=sqlite` or give `--store sqlite`.
 
-```bash
-export ASTROMECH_STORE=sqlite     # PowerShell: $env:ASTROMECH_STORE = "sqlite"
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
-astromech approve --runbook samples.cli.hello:runbook --run-id demo-1 --stage apply --by your-name
-astromech run --runbook samples.cli.hello:runbook --run-id demo-1 --resource demo --parameter path=hello-world.json --parameter value=on
-astromech audit --runbook samples.cli.hello:runbook --run-id demo-1
-```
-
-The first `run` stops at the gate (exit 2); the second finishes. The file is
-`.astromech/state.db` under the folder you run from, so run from the same folder
-each time, or set `--sqlite-path`. A different folder (or `--sqlite-path`) is a
-different store: it shares no lease or history, so a run that finished in one can
-act again in the other.
+The file is `.astromech/state.db` under the folder you run from, so run from the same
+folder each time, or set `--sqlite-path`. A different folder (or `--sqlite-path`) is a
+different store: it shares no lease or history, so a run that finished in one can act
+again in the other.
 
 The file holds run parameters in clear text, and the audit trail can hold script
 output, so don't commit or share it.
@@ -660,21 +683,77 @@ Its limits:
 - The Azure packages are still installed with Astromech for now, although this
   store does not contact Azure. Your runbook's own stages may.
 
+### Try the Azure stores on Azurite
+
+[Azurite](https://github.com/Azure/Azurite) is Microsoft's local storage
+emulator. Use it to try Azure Tables and Blob on your own computer, with no Azure
+account. If you only want to try Astromech, the [quick start](#2-quick-start) is
+simpler.
+
+**Step 1. Start Azurite** in a folder of its own:
+
+```bash
+npm install -g azurite
+azurite --silent --location ./azurite-data
+```
+
+The Table service listens on `127.0.0.1:10002` and Blob on `127.0.0.1:10000`.
+
+**Step 2. Point Astromech at it.** From the repository folder, in the same shell
+you run `astromech` from:
+
+Bash:
+
+```bash
+export ASTROMECH_TABLE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
+export ASTROMECH_AUDIT_STORE=file
+```
+
+PowerShell:
+
+```powershell
+$env:ASTROMECH_TABLE_CONNECTION_STRING = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
+$env:ASTROMECH_AUDIT_STORE = "file"
+```
+
+The account key is Azurite's public development key, the same on every machine,
+not a secret. A connection string is for a local emulator only: Astromech
+refuses one unless every endpoint it names is on this machine (`127.0.0.1`,
+`localhost` or `::1`) and it names `TableEndpoint` (and `BlobEndpoint` with the
+blob audit store), so an account key is never sent to Azure. In Azure, use
+`--table-endpoint` and sign in with an identity. `ASTROMECH_AUDIT_STORE=file` keeps the audit trail in
+`astromech-audit.jsonl` in the current folder.
+
+**Step 3. Run a sample.** Follow the [quick start](#run-it-from-the-command-line) from its
+step 2, in this shell. Skip its step 1: `ASTROMECH_STORE` must not be set to `sqlite`.
+
 ### The panel
 
-`astromech ui` opens a page in your browser that runs a runbook, or a
-[set of them](#runbook-sets). To try it with the hello sample, from the repository
-folder:
+The panel is a page in your browser that runs a runbook, or a
+[set of them](#runbook-sets). It works on this computer only, and keeps its
+history in [the SQLite store](#the-sqlite-store).
+
+![The panel, waiting for approval before the last stage of a pretend region failover](../assets/panel.webp)
+
+| I want to | Go to |
+| --- | --- |
+| Open it, or open it again | [Open the panel](#open-the-panel) |
+| Run, approve or pause | [Run a runbook](#run-a-runbook) |
+| Know what a light or a sound means | [Lights and sounds](#lights-and-sounds) |
+| See what a run is doing | [Read the log](#read-the-log) |
+| Fix a run that stopped | [When a run stops](#when-a-run-stops) |
+| Pick which AI does the work | [The Droid hold](#the-droid-hold) |
+| Use a model of my own | [Connecting Qwen and DeepSeek](#connecting-qwen-and-deepseek) |
+| Add an AI picker to my own runbook | [Droids in your own runbook](#droids-in-your-own-runbook) |
+| Look up an option | [Panel options](#panel-options) |
+
+#### Open the panel
+
+From the repository folder:
 
 ```bash
 astromech ui --runbook samples.cli.hello:runbook
 ```
-
-Fill in the boxes and choose **Run**. The stages and the log follow the run. At a
-gate it stops, shows [what you would be approving](#showing-what-a-yes-is-for),
-and waits for **Approve**. While a stage runs, the middle
-button is **Pause**: the stage finishes, and the run stops before the next one
-until you choose **Carry on**. Click the monitor to pop the log out into its own window that stays on top, and click it again to put it back. A browser that can't do that opens it over the panel. The panel sizes itself to fit the window. The strip of small lights under the lower monitor drifts slowly between white, grey and blue while nothing is running, and faster during a run. It turns red when a run fails. When a run needs you it pulses amber, and the round comlink beside it glows blue and beeps twice. If you can't approve yet, because checks are still running, it beeps again when you can. Press the comlink to mute it, and again to turn the sound back on. The sound is on each time you open or refresh the page, but a browser plays nothing until you have clicked or typed on the page.
 
 You can fill the boxes in from the command line. That never starts a run:
 
@@ -682,48 +761,340 @@ You can fill the boxes in from the command line. That never starts a run:
 astromech ui --runbook samples.cli.hello:runbook --resource demo --parameter value=off
 ```
 
-The panel runs the same `run`, `pause` and `approve` commands you would type. Each run is a
-program of its own, so closing the panel (Ctrl+C) does not stop it. Come back to
-it with `--run-id`; the id is on the left, under what the run is doing.
+**Closing the panel doesn't stop a run.** Each run is a program of its own, so it
+carries on after you press Ctrl+C. To come back to it, open the panel with
+`--run-id`. The id is on the page, under what the run is doing.
 
-**Time** is how long the run has really been working. Waiting for a yes doesn't
-count.
+**The address holds a key.** Anyone with it who can use this computer can start
+and approve runs, so keep it to yourself.
 
-**Who used the tokens** shows for a runbook with AI agents, such as the build team.
-Between jobs, and until the first agent finishes, its bars roll like a wave and mean nothing.
-Each bar is one agent's share of the tokens this job has used, leaving out what came
-from the cache. The colour is the same on every bar: green, then yellow once the
-round has used more than 70% of what it may, and red over 90%. At 100% Build stops
-and asks you.
+- The key changes every time you start the panel.
+- The page keeps the key in its own tab and takes it out of the address bar, so
+  you can refresh. A duplicate of the tab gets the key too.
+- Your browser's history may still hold the link you first opened.
+- A new tab, or a tab from before a restart, shows how to connect, unless the
+  panel remembers the browser. Open the full link from the window where you
+  started Astromech, or run `astromech ui` again.
 
-**Droid hold** picks which AI does the work: **AN-C2** is Claude Code, and **C0-DX**
-is Codex. Pick before you choose **Run**. The two bars are your own limits with that
-AI, for the last 5 hours and for the week, and each light is 5%. The panel asks the
-AI's own tool every few minutes, which uses no tokens. If the tool can't say, the
-panel shows "Not available".
+**Remembering a browser** lets a page sign in without the link. Open the panel
+with its link and press **Remember this browser** at the top.
 
-A runbook of your own gets these too:
+> A remembered browser can start and approve runs. Don't use this on a PC that
+> other people use.
+
+- The button shows only at `127.0.0.1` (not `localhost`) with the panel on its
+  usual port, 32187.
+- **Signing in** happens by itself. A new tab at `http://127.0.0.1:32187/` is
+  connected, and a tab from before a restart signs in once and reloads. A press
+  that was refused isn't sent again: press it again.
+- **Forget this browser** removes it from the browser and from the panel.
+- `astromech ui --forget-browsers` forgets every browser, also for a panel that
+  is open. It needs no runbook. If you use `--sqlite-path`, give the same one.
+- A browser that hasn't signed in for 30 days is forgotten.
+- The browser keeps a key that can sign but can't be read out. The panel keeps
+  its copy in `panel-browsers.json` beside the SQLite file. Keep that file private.
+- Forgetting stops later sign-ins. A tab that is already connected stays
+  connected until the panel closes.
+
+**Installing it as an app** gives the panel a window and an icon of its own, in
+Chrome or Edge:
+
+1. Open the panel with its link, at its usual port.
+2. Press **Remember this browser**, so that the app can sign in by itself. Do
+   this first: the app's window has no link with a key.
+3. In the same browser, go to `http://127.0.0.1:32187/` and install it from
+   there. If the address bar has an install icon, press that. Otherwise use the
+   menu:
+
+   - **Chrome:** open the **⋮** menu, then **Cast, save, and share** >
+     **Install page as app**.
+   - **Edge:** open the **…** menu, then **Apps** > **Install this site as an app**.
+
+**The icon doesn't start the panel.** Run `astromech ui` first. If the panel
+isn't running, the window says **The panel isn't running**: start it, then press
+**Try again**. That page is kept once the browser has opened the connected panel
+at `http://127.0.0.1:32187/`.
+
+**If the app says Not connected,** open the panel's full link in an ordinary tab
+of the same browser and press **Remember this browser** there. Then close the app
+and open it again.
+
+To remove the app:
+
+- **Chrome:** in the app's window, open the **⋮** menu and choose
+  **Uninstall Astromech**.
+- **Edge:** go to `edge://apps`, open the menu for Astromech and choose
+  **Uninstall**.
+
+#### Run a runbook
+
+1. **Fill in the boxes** and press **Run**. A runbook that doesn't declare its
+   [parameters](#parameters) gets no boxes, except for those you give with
+   `--parameter`.
+2. **Follow the run.** The stages light up along the top, and the monitor shows
+   the log. The panel runs the same `run`, `pause` and `approve` commands you
+   would type.
+3. **Approve.** At a gate the run stops and shows
+   [what you would be approving](#showing-what-a-yes-is-for). Press **Approve**
+   to carry on. It records your user name. As with `astromech approve`, that is a
+   pause, not proof of who you are.
+
+**To pause,** press **Pause**, the middle button while a stage runs. The stage
+finishes, and the run stops before the next one until you choose **Carry on**.
+
+**To run it again,** press **New run**.
+
+**To start a whole set again,** press **New job**, the square switch beside the
+[runbook set](#runbook-sets)'s name. It puts every runbook's run away, goes back to
+the first and unlocks the Droid hold.
+
+- The old runs are kept.
+- The runs you start after it are named `<job id>-<runbook>` and recorded as that
+  trip, so `astromech status --set FILE --run-id <job id>` finds them. If you use
+  **New run** on one runbook and run it again, that run gets an id of its own.
+- It asks first if a runbook finished and the last one hasn't, and it is off while
+  a run is going.
+
+#### Lights and sounds
+
+| Part | What it tells you |
+| --- | --- |
+| **Time** | How long the run has really been working. Waiting for a yes doesn't count |
+| **Failed** | The run failed, or you picked a droid that can't be used |
+| **Needs you** | The run is waiting for you, or you picked a droid that can't be used |
+| Strip of small lights | White, grey and blue, drifting slowly: nothing is running. Faster: a run is going. Red: a run failed. Pulsing amber: a run needs you |
+| Round comlink beside the strip | Glows blue and beeps twice when a run needs you. If you can't approve yet, because checks are still running, it beeps again when you can |
+
+The Droid hold makes sounds as it moves too.
+
+**Press the comlink** to mute every sound, and again to turn the sound back on. The
+sound is on each time you open or refresh the page, but a browser plays nothing
+until you have clicked or typed on the page.
+
+**Runbook sequence** shows for a runbook with no AI agents. It has a bulb for each
+stage of every runbook in the set, joined in the order they run.
+
+| Bulb | The stage |
+| --- | --- |
+| Dark | hasn't started |
+| Amber | is running |
+| Green | is done |
+| Blinking blue | needs your OK |
+| Red | failed |
+| Cream | was skipped |
+
+One bulb, picked at random each time a set is drawn, has a lens that years of use
+have burnt. It lights like the others, and means nothing about its stage. The
+sequence is drawn from the runbook's own stages, so there is nothing to set up. A
+narrow window leaves it out, since the lights along the top say the same. The panel
+sizes itself to fit the window.
+
+**Who used the tokens** takes the same place for a runbook with AI agents, such as
+the build team. Pick a set of the other kind and the two change places.
+
+- **Each bar** is one agent's share of the new tokens this job has used: what it
+  wrote, and what it read that wasn't in the cache. The bars add up to about 100%, and say
+  nothing about the cache.
+- **Of all input from cache** is a different number: of everything all the agents
+  read, how much came from the cache.
+- **The colour** is the same on every bar: green, then yellow once the round has
+  used more than 70% of what it may, and red over 90%.
+- **At 100%,** code that passes is still accepted. If it is sent back instead, the
+  round is over: after Round 1 Build stops and asks you, and after Round 2 it gives
+  up.
+- **A random pattern** means nothing. The LEDs are lit that way between jobs, and
+  until the first token numbers arrive.
+
+#### Read the log
+
+Click the monitor to open [Scomp Trace](#scomp-trace) for the current run in its own
+window. It has everything the monitor does: the runbook's own log, and under **Run**
+what the command printed, such as warnings, errors and where it crashed.
+
+It follows the panel from one run to the next, at a private address that stops
+working when the panel closes. A browser that won't open a window shows the plain log
+over the panel.
+
+Each run's log is in a `panel` folder beside the SQLite file. It holds whatever the
+runbook prints, so don't share it without looking.
+
+#### When a run stops
+
+| What happened | What to do |
+| --- | --- |
+| **The run needs a look** (its outcome is unknown), and the stage can be undone | Press **Carry on**. It does that stage again |
+| **The run needs a look,** and the stage can't be undone | Check what really happened, then run the command the panel shows |
+| **The runbook changed** since the run began | Check the change, then run the command the panel shows |
+| **A stage failed after it started** | There is no **Carry on**, because the run would stop there again. Check first, then run the `reopen` command the panel shows, and **Carry on** comes back. See [A stage that failed](#a-stage-that-failed) |
+
+#### The Droid hold
+
+The Droid hold picks which AI does the work, for a runbook that uses one. Pick before
+you press **Run**.
+
+| Droid | AI |
+| --- | --- |
+| **CC-2** | Claude Code |
+| **C0-DX** | Codex |
+| **GR-0K** | [Grok](#grok) |
+| **GM-N1** | [Gemini](#gemini) |
+| **C0-PLT** | [Copilot](#github-copilot-cli-and-fusion) |
+| **5P-LC** | Splice, which can have a different AI for each role |
+| **QW-3N** | Qwen, on a model you have somewhere. [Connect it](#connecting-qwen-and-deepseek) first |
+| **DP-S3k** | DeepSeek, on a model you have somewhere. [Connect it](#connecting-qwen-and-deepseek) first |
+
+**Pick a droid.** The two keys swap between the droids you used last, and the **Droid
+Bay** latch brings out the rest. With the keyboard, use Tab and the arrow keys, Space
+or Enter to pick, and Escape to put the bay away. During a run the latch says
+**Locked**.
+
+**See its models.** Point at a key or the medallion, or reach it with the keyboard,
+and a hologram shows which model that droid uses for each role, with any you have
+changed. Escape turns it off.
+
+**Change its models.** Press the medallion to choose the
+[model and effort of each role](#each-roles-model). Press a role, then its model.
+
+- You see the newest of each model, and **Older versions** has the rest.
+- The words under the hold count what you changed, and **Back to usual** undoes it.
+- Each droid keeps its own choices. They are saved as you make them, in
+  `droid-crews.json` beside the SQLite file, so they are there the next time you open
+  the panel. A crew that a runbook set gives comes first.
+- You can't press it during a run, or in a later runbook such as Build, but pointing
+  at it still shows who has each role.
+- The lists come from the AIs' own tools, or from the endpoint for Qwen and DeepSeek,
+  which uses no tokens. Claude Code can't list its models, so those come with
+  Astromech.
+
+**If a droid can't be used,** because its tool isn't installed or is signed out, or it
+isn't connected, **Run** stays off while it is picked. **Failed** and **Needs you**
+light, a sound plays, and the small monitor says these aren't the droids you're looking
+for, and why. The hologram and the words under the hold say what to do. Sign in, come
+back to the window, and it looks again. It asks the tools themselves, which uses no
+tokens. If one gives no answer, because you are offline, say, the panel says nothing and
+Plan finds out.
+
+**The bars are your own limits** with the AI you picked, for the last 5 hours and for the
+week, and each light is 5%.
+
+- If the AI's tool gives only one of them, there is one bar: not every account has both.
+  Grok has one limit, for the week or the month, depending on your plan.
+- The panel asks the tool every few minutes, which uses no tokens.
+- A limit the panel can't read says "Not available", and so do both if the tool gives
+  neither. They always do for Qwen and DeepSeek, as an endpoint doesn't say what is left.
+
+**Splice** (5P-LC) mixes AIs. Its picker has a key for each AI: press a role, then an AI,
+then one of its models.
+
+- A role starts on that AI's usual model, and Splice starts from Claude Code's usual crew.
+- Only the AIs its roles have can hold **Run** back, and that includes Lens Temper's, even
+  with its reviews off.
+- It has one bar, for the highest limit of any of them, with its name and how long the
+  limit is for. A 5-hour percentage counts five times as much as a weekly or monthly one,
+  so 30% of 5 hours comes before 50% of a week. A limit at 90% or more comes before any
+  that isn't, and between those the highest wins.
+
+#### Connecting Qwen and DeepSeek
+
+These two work with any endpoint that speaks the OpenAI chat completions API: a server on your
+own computer or another on your network, such as Ollama, LM Studio, llama.cpp or vLLM, or a
+service on the internet.
+Astromech runs the agent itself, so there is nothing else to install.
+
+Press the medallion. **Connection**, over the crew, has a lamp that shows how it is. Until the
+droid can be used, the picker opens there.
+
+| Lamp | Says | Meaning |
+| --- | --- | --- |
+| Green | Connected | It can be used |
+| Yellow | Not private | It can be used, but over `http` on your network |
+| Red | No key | It can be used, but so can anyone else on your network |
+| Red | Not connected, or Pick a model | It can't be used yet. The screen says what to do |
+| Blue | Connecting | The endpoint is being asked, as it is each time the picker opens |
+
+**Splice** has no lamp for these. Pick Qwen or DeepSeek itself to see how safe its connection is.
+
+1. Give the **Endpoint**, up to and with its `/v1` if it has one, such as
+   `http://localhost:11434/v1`. Give its **Key** if it needs one. Then press **Connect**.
+2. It is asked which models it has. With only one, that is it. Otherwise pick one, and it does
+   all of the work unless you change a role's. If the endpoint doesn't say, there is a box to
+   type their names in.
+
+Astromech has to know how much a model can read at once, or a long job can run out of room. If
+the endpoint doesn't say, there is a box for the **Context size**. If it doesn't say which
+efforts a model has, the picker shows none and none is asked for. If you know that it has some,
+type them in **Efforts**, such as `low, high`.
+
+What an address may be depends on where the model is:
+
+- **On your own computer,** `http` is fine, since nothing leaves it. These requests never go
+  through a proxy.
+- **On another computer of your network,** `http` works, but somebody who listens in could read
+  the key and what is sent. `https`, or an SSH tunnel to `localhost`, stops that. Give the server
+  a key, and one you use nowhere else: without it, anyone on the network can use the model.
+  If this computer uses a proxy, these requests go through it, unless `NO_PROXY` names the server.
+- **On the internet,** only `https` works.
+
+The address itself has to show that it is on your network, as the name isn't looked up. These
+do: private IP addresses, Tailscale's (`100.64.0.0/10`), names of one word, and names that end in
+`.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net`. For any other name, use the computer's
+IP address or `https`. With `https`, this computer has to trust the server's certificate, so add
+one that you made yourself to those it trusts.
+
+If any models were left out, it says under the screen how many the endpoint lists and why. It
+also says there if nobody gives the size of the model in use. Being on the list doesn't mean
+that your key may use a model: some services list everything to everyone, and only say no when
+one is asked for something.
+
+Each agent's part of the log says which model and effort were asked for, which model the
+endpoint says is answering, and how many tokens of thinking it reported. What the model thought
+is never logged.
+
+The model has to be able to call tools, and some servers need a setting for that: vLLM needs
+`--enable-auto-tool-choice` and a `--tool-call-parser`, for one.
+
+The agents get tools to read, search and list the project's files, and the Coder one to change
+them. Astromech does each of those things itself, and refuses anything outside the work copy or
+in `.git`. There is no tool that runs a command or goes online. What they read is sent to the
+endpoint.
+
+What you give is kept in `droid-connections.json` beside the SQLite file, and the key in it is
+plain text. On Linux and macOS no other user can read it. On Windows the folder's permissions
+decide who can, and that may include the accounts that Codex's sandbox runs its agents under. So
+keep the SQLite file in a folder that only you can open. Agents that run as you, such as Grok's,
+can still read it.
+
+A key is never shown, and one of 8 letters or more is taken out of any error the endpoint sends.
+An empty box keeps the key that is there, but only for the same address. If you change the
+address, even from `http` to `https`, type the key again. You can't connect while a run is going.
+
+From the command line, set `ASTROMECH_DROID_CONNECTIONS` to that file for Plan, Build and
+Release, and pass `--models Qwen` or `--models DeepSeek` to Plan. The team's limit is in tokens, as with Codex.
+
+#### Droids in your own runbook
+
+A runbook of your own gets these parts too:
 
 - **Droid hold** shows for a [parameter](#parameters) called `models` whose choices
-  are `ClaudeCode`, `Codex` or both.
+  are any of `ClaudeCode`, `Codex`, `Copilot`, `Grok`, `Gemini`, `Qwen`, `DeepSeek` and
+  `Splice`.
+- **The hologram** shows each choice's `details`, a
+  [`Details`](api-reference.md#details-frozen-dataclass). Without any, it shows the
+  name and the description.
+- **The model picker** shows if there is a parameter called `crew` too. Each choice's `crew`
+  says which roles it has and their usual models, and its `models` is a function that returns
+  the ones it could use. The picker fills `crew` in with what was changed, as
+  `role=model:effort, ...`, or with a lone comma to change nothing where a variable would
+  have filled it. For Splice, give each role in its `crew` an `ai`, the choice its usual model
+  is from. The picker then writes `role=ai/model:effort`.
+- **What isn't ready** comes from each choice's `check`, a function that returns what is wrong
+  and what to do, or `""`. If it can't tell, it should raise. Without one, nothing is checked.
 - **The tokens** come from `<run id>.usage.json` in the `--log-folder`:
   `{"agents": {"Plan": 12033}, "read": 68263, "cached": 56624, "limit": 3}`.
   `agents` has each one's new tokens, `cached` is how many of the `read` tokens came
   from the cache, and `limit` is the percentage of its limit used, or `null`.
 
-- **It works on this computer only,** with [the SQLite store](#the-sqlite-store),
-  which it uses without being asked. `--store azure` is refused.
-- **The address it prints holds a key.** Anyone with it who can use this computer
-  can start and approve runs, so keep it to yourself. It changes every time.
-- **Approve records your user name.** As with `astromech approve`, that is a pause,
-  not proof of who you are.
-- **If a run needs a look** (its outcome is unknown) and the stage can be undone,
-  **Carry on** does that stage again. If it can't be undone, or the runbook
-  changed, the panel shows the command to use instead. Check first, then run it.
-- **A runbook that doesn't declare its [parameters](#parameters)** gets no boxes, except
-  for those you give with `--parameter`.
-- **Each run's log** is in a `panel` folder beside the SQLite file. It holds
-  whatever the runbook prints, so don't share it without looking.
+#### Panel options
 
 | Option | Meaning |
 | --- | --- |
@@ -731,8 +1102,10 @@ A runbook of your own gets these too:
 | `--run-id` | Open a run that has already started |
 | `--set`, `--sets` | Open a [runbook set](#runbook-sets), or say which folder to pick one from |
 | `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
-| `--port` | The port to use. Default: any free one |
+| `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
+| `--forget-browsers` | Forget every [remembered browser](#open-the-panel), and stop without opening the panel |
+| `--store` | Only `sqlite`, which the panel uses without being asked. `azure` is refused |
 
 ### Runbook sets
 
@@ -851,45 +1224,142 @@ When running Plan through a set from the command line, pass
 runbook directly, pass `--parameter lens-temper=<folder>` with the path to your
 folder. Leaving the switch off or the parameter unset or blank skips the reviews.
 
+#### Merging the pull request
+
+Once Release has opened the pull request, you can approve `merge` straight away. You don't
+have to wait for the checks on GitHub or Azure DevOps. The run waits for them, looking every
+15 seconds, and merges only if they pass and the pull request still holds the commit you
+approved. If a check fails, or they take more than two hours, nothing is merged and the run
+says why. Nothing is ever merged without your approval.
+
+The run does the waiting, so keep the computer on. If it stops, choose **Carry on**, or give
+the `run` command again.
+
+If other pull requests into the same branch are still open, what you read before you approve
+names them. It is only a warning: the checks haven't seen the changes together.
+
 #### Each role's model
 
-The bounded team's Plan runbook has a parameter for the model of each role. Claude Code and
-Codex have their own, so changing AI never mixes them up:
+In the panel, press the droid's medallion. It fills in Plan's `crew` parameter, which changes
+the model and the effort of the roles it names. The rest keep their usual ones. To write it
+yourself:
 
-| Role | Claude Code | Codex |
-| --- | --- | --- |
-| Planner | `claude-planner` | `codex-planner` |
-| Coder | `claude-coder` | `codex-coder` |
-| Enforcer | `claude-enforcer` | `codex-enforcer` |
-| Code Reviewer | `claude-code-reviewer` | `codex-code-reviewer` |
-| Release Manager | `claude-release-manager` | `codex-release-manager` |
-| All three Lens Temper reviewers | `claude-lens-temper` | `codex-lens-temper` |
+```text
+coder=gpt-6.2-sol:high, planner=gpt-6.3-astra
+```
 
-Left empty, a role uses its usual model, which the parameter's description names. To keep
-your choices in a [variable group](#variable-groups), use a variable for each one in the
-set. Give each an empty value in the set's own variables, so a group only needs the ones
-you want to change:
+- **Roles:** `planner`, `coder`, `enforcer`, `code-reviewer`, `release-manager`, and
+  `lens-reviewer` for all three Lens Temper reviewers.
+- **Effort** is optional: `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Not every model
+  has them all.
+- **The names are for the AI you pick,** so change `crew` when you change AI.
+- **For Splice,** put the AI first, as in `coder=Codex/gpt-6.2-sol:high`. It is `ClaudeCode`,
+  `Codex`, `Grok`, `Gemini`, `Copilot`, `Qwen` or `DeepSeek`. A role you don't name keeps Claude
+  Code's usual model.
+- **A mixed team has both limits:** Claude Code's part is held to dollars, and the others'
+  to tokens. Build stops to ask you at whichever comes first.
+
+To keep your choices in a [variable group](#variable-groups), use a variable in the set. Give
+it an empty value in the set's own variables, so a group only needs it to change something:
 
 ```json
 {
-  "variables": { "CodexCoder": "", "CodexPlanner": "" },
+  "variables": { "Crew": "" },
   "runbooks": [
     {
       "name": "Plan",
       "runbook": "samples.cli.bounded_team.plan:runbook",
-      "parameters": { "codex-coder": "$(CodexCoder)", "codex-planner": "$(CodexPlanner)" }
+      "parameters": { "crew": "$(Crew)" }
     }
   ]
 }
 ```
 
+`crew` replaces the twelve parameters in 1.0.0, such as `codex-coder`. A run that still gives
+one is refused.
+
 - **Before any AI is used,** the log says which model each role has. The contract you
   approve lists them too, and Build and Release use those.
-- **Codex:** a model you don't have stops the run at the start, with the ones you do have.
+- **Before its first AI call,** Build checks that AI and those models again, and so does a
+  Build that carries on after a stop. If you are signed out it stops at no cost: sign in, and
+  run it again.
 - **Claude Code** can't list its models. Give a full name, such as `claude-opus-5-6`. A
   misspelled one stops the run when that role starts work.
+- **Every other AI:** a model you don't have stops the run at the start. For Qwen and DeepSeek,
+  names you typed yourself can't be checked, so a wrong one stops the run when it is first used.
 - **Give the Coder a different model from its reviewers.** With the same one they are more
   likely to miss the same things, so the log warns you.
+- **Gemini** has the effort in its models' names, so `gemini-4-neon:high` and
+  `gemini-4-neon-high` are the same.
+
+#### GitHub Copilot CLI and Fusion
+
+Install GitHub Copilot CLI, sign in with `copilot login`, and pick **C0-PLT** in the Droid
+Bay or pass `--models Copilot` to Plan. The Coder starts with GPT-6.1 Sol and the other roles
+with GPT-6.2 Sol. Authentication, models and monthly quota come from the CLI's own server;
+asking for them uses no AI tokens. Astromech reads no sign-in files or inherited API tokens.
+
+Press the medallion to choose each role's model. When your account advertises them, the
+picker also offers **Copilot Fusion Standard**, **High** and **Max**. For example:
+
+```text
+coder=fusion-high, code-reviewer=gpt-6.2-sol:high
+```
+
+Fusion picks the underlying models and reasoning itself; the separate effort choice does
+not apply to it. The selected tier is kept in the approved contract. Fusion is an optional
+choice, and its several model calls all count toward the team's token limit. In Splice,
+write `coder=Copilot/fusion-high`.
+
+Each role runs a fresh prompt-mode CLI process through the same runner as the other droids.
+It gets only file tools; only the Coder can edit. CLI permissions refuse edits outside the
+work copy or inside `.git`, and deny commands, web access and memory. Built-in MCP servers
+and custom instructions are disabled. Copilot's own settings and hooks still apply; it is
+the CLI, rather than an operating-system sandbox, that enforces tool permissions. Its
+process tree is ended when the call finishes or reaches its time limit. Scomp Trace has
+a separate Copilot CLI stream.
+
+#### Grok
+
+The bounded team can work with Grok, xAI's command line tool. Install it, sign in with
+`grok login`, and pick **GR-0K** in the panel or pass `--models Grok` to Plan. An API key in
+`XAI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that Grok is installed and signed in, and that you
+  have the models the team uses. Grok 4.6 codes, and Grok 4.7 does the rest.
+- **What holds the agents** is Grok itself. Each one gets a short list of tools, with no
+  commands and no web, and only the Coder can change files, in the work copy. On Windows
+  there is no operating-system sandbox behind that. All of them can read any file you can,
+  so don't use Grok where that matters.
+- **Your own setup is left out:** rules, plugins and servers from Claude Code and Cursor.
+  Rules and hooks you keep in Grok's own folder, `~/.grok`, still count, and an MCP server
+  you set up there stops the run until you turn it off.
+- **The limit is in tokens,** as with Codex, because Grok doesn't say what it cost.
+
+#### Gemini
+
+The bounded team can work with Gemini, through `agy`, Google's Antigravity command line tool.
+Install it, sign in with `agy login`, and pick **GM-N1** in the panel or pass
+`--models Gemini` to Plan. An API key in `GEMINI_API_KEY` is not used.
+
+- **Before any AI is used,** Plan checks that `agy` is installed and signed in, and that you
+  have the models the team uses. Gemini Hydrogen codes, and Gemini Helium does the rest.
+  Google's free plan has both.
+- **What holds the agents** is `agy` itself. Each one gets a short list of tools, with no
+  commands and no web. Only the Coder can change files, and only in the work copy, but not
+  in `.git` or `.agents` there. There is no operating-system sandbox behind that. If `agy`
+  reports a change anywhere else all the same, the run stops and names the file.
+- **They can't search the code.** `agy` no longer has a tool for that, so each agent gets a
+  list of the project's files, up to 3,000, and opens those it needs. That suits a small
+  project better than a big one.
+- **Asking for a file outside the work copy** ends that call. The agent is asked again, and
+  that counts as one of the run's unusable answers.
+- **Your own setup is left out:** rules, hooks, skills, servers and settings in `~/.gemini`.
+  This uses an option that `agy` has but doesn't document for this, so an update could
+  change it. `agy` does load hooks from the project's own `.agents` folder, and those can
+  run commands, so check them first.
+- **The limit is in tokens,** as with Codex, because `agy` doesn't say what it cost. A small
+  plan can run out of its own allowance first: watch the bars in the panel.
 
 ### Variable groups
 
@@ -1140,13 +1610,31 @@ goes in the audit trail when the run stops.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | 0 | Done (for `approve`, `reopen`, `repin` and `plan`: the command did what it said) | Nothing |
-| 1 | Failed. The reason is printed and saved. (`audit`: chain broken or empty) | Fix the cause, run the same run id again |
+| 1 | Failed. The reason is printed and saved. (`audit`: chain broken or empty) | Fix the cause. If `status` shows the stage as `FAILED`, [reopen it](#a-stage-that-failed). Then run the same run id again |
 | 2 | Waiting for approval (`--wait-ok` makes this 0) | `approve`, then `run` again |
 | 3 | Needs a look: outcome unknown, the worker stopped part way, or an unexpected error | Check the real system; see [Troubleshooting](#8-troubleshooting) |
 | 4 | Busy: another run holds the resource's lease. Nothing was done | Wait, then try again |
 | 5 | The runbook's code changed since the run began. Nothing was done | Put the old code back, or `repin` |
 | 6 | Paused: someone [asked it to](#pausing-a-run), or Azure is still working on a step and this run has waited as long as it may. Nothing is wrong | Run the same run id again to carry on |
 | 64 | Bad request: unknown runbook, run or stage, a missing setting, or a set value that is missing | Read the message and fix the command |
+
+#### A stage that failed
+
+What to do after exit 1 depends on whether the stage started. The command says which
+it is, and `status` shows it too:
+
+- **Nothing was started** (`status` shows "about to start" or "not started"). Fix the
+  cause, then run the same run id again.
+- **The stage is `FAILED`.** It may have changed something, so running again stops
+  there without trying it. Check the real system and fix the cause. Then reopen the
+  stage and run the same run id again:
+
+```bash
+astromech reopen --run-id 42 --stage apply --by ann --reason "quota raised, nothing changed"
+```
+
+A stage that can't be undone also needs `--confirm-irreversible`. The reason goes in
+the audit trail.
 
 With `--set`, `run` also ends 6 when a runbook finishes and leaves a web address
 for a person; give the command again to go on.
@@ -1322,6 +1810,7 @@ stage per gate.
 
 | You see | What it means | What to do |
 | --- | --- | --- |
+| Exit 1 | A stage failed. The reason is printed | Fix the cause. Reopen the stage if it is `FAILED`, then `run` again: see [A stage that failed](#a-stage-that-failed) |
 | Exit 2 | Waiting for approval | `astromech approve`, then `run` again |
 | Exit 3, "outcome unknown" | A stage started and never reported back | Check the real system. If nothing changed: `astromech reopen --stage <s> --by <you> --reason "..."` (add `--confirm-irreversible` for an irreversible stage), then `run` |
 | Exit 3, "Azure is not working on it now, and the change is not there" | A stage was started, the resource is idle and unchanged. The request was refused or never arrived | Check the real system, then `astromech reopen ... --confirm-irreversible` and `run` to send it again |
@@ -1362,7 +1851,7 @@ layer Automation lacks.
 
 | Sandbox behavior | How the module handles it |
 | --- | --- |
-| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus |
+| A background heartbeat may not run | The lease is stretched to cover each stage's `-MaxMinutes` before the stage starts, so the heartbeat is a bonus. If the lease can't be stretched, the job ends `paused` and starts nothing |
 | A job may not be able to read its own runbook file | Stage script blocks are hashed from memory for the pin; the file is hashed too when readable |
 | No warning before the 3-hour stop | The job stops between stages at 2h45m by default |
 
@@ -1395,7 +1884,7 @@ the repo's `.venv` Python when it exists.
 
 ## 2. Try it on Azurite
 
-With Azurite running ([Part 1, step 1](#2-quick-start-on-azurite)), save this as
+With Azurite running ([Part 1](#try-the-azure-stores-on-azurite)), save this as
 `try.ps1` and run it with `pwsh -File try.ps1` from the repo root. It runs
 entirely on your machine.
 
@@ -1522,6 +2011,9 @@ Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
 | What it finds | What happens |
 | --- | --- |
 | Azure is still working | It waits. At the stage's `-MaxMinutes` the job ends `paused`; the next job (same run id) reads the saved URL and waits on |
+| Azure can't be asked just now (throttled, a dropped connection) | It asks again. Once the URL has said Azure is working, only a clear answer from it ends the wait. If the URL can't be asked three times running, `-Busy` decides. Without it, the stage completes if `-Observe` shows `-Desired`; otherwise `indeterminate`, and the next job asks again |
+| There is no URL, and `-Busy` fails after it has said `$true` | It asks again. Three failures running end the wait as `indeterminate` |
+| Azure no longer has the operation (it keeps them only for a while) | `-Busy` and `-Observe` decide |
 | Azure says succeeded, or the resource has settled and `-Observe` shows `-Desired` | The stage completes |
 | Azure says failed | The stage fails, with Azure's reason |
 | Nothing is in flight and the change is not there | `indeterminate`. It was refused or never arrived, and nothing can tell which, so a person decides |
@@ -1529,9 +2021,10 @@ Astromech then does the waiting. It asks the saved URL every `-PollSeconds`
 `-Busy` is the fallback for when there is no URL: Azure gave none, or the job
 died in the instant between Azure accepting and the URL being saved. It
 returns `$true` while the resource is mid-change and `$false` once it has
-settled, and it must only read. The request is never sent twice in any of
-these cases. The URL stays in the ledger; it is not written to the job log or
-the audit trail.
+settled, and it must only read. An irreversible stage's request is never sent
+twice in any of these cases; a reversible stage's is sent again only once
+nothing seems to be in flight and the change is not there. The URL stays in the
+ledger; it is not written to the job log or the audit trail.
 
 ### Stages in other languages
 
@@ -1590,7 +2083,8 @@ in the account and is not. Python runbooks read positional arguments
 `New-AstroScriptStage` follows the CLI's `ScriptStage` rules exactly: exit 0
 means done; a missing interpreter or an edited script means nothing ran
 ("safe to run again"); a script past `-TimeoutSeconds` (default: the stage's
-`-MaxMinutes`) is stopped and its outcome is unknown; parameters arrive as
+`-MaxMinutes`) is stopped, with everything it started, and its outcome is
+unknown; parameters arrive as
 `ASTROMECH_PARAMETER_<NAME>` environment variables; output streams to the job log
 with secret-looking strings masked. `-Check` and `-Want` work like `check` and
 `want`, and `-BusyCheck` like `busy_check`. `-Arguments`, `-Environment` (a
@@ -1605,8 +2099,30 @@ only the runbook file, and has no Python, Bash or .NET.
 
 ### Failing on purpose
 
-By default an error thrown in `-Act` means "outcome unknown", so an
-irreversible stage waits for a person. When you know better, say so:
+By default an error in `-Act` means "outcome unknown", so an irreversible stage
+waits for a person. That includes an error that did not stop the script, which
+is how most cmdlets report a refusal. Such an error is noticed once `-Act`
+returns, so the lines after it still run. To stop at the first one, begin the
+block with `$ErrorActionPreference = 'Stop'`; commands from some modules ignore
+that, so give those `-ErrorAction Stop`. If an error is expected, handle it:
+use `try`/`catch` or `-ErrorAction SilentlyContinue`.
+
+The same goes for `-Observe`, `-Desired` and `-Busy`: an error there means the
+question could not be answered, so nothing is decided on it. If "not found" is one
+of the answers, don't use `-ErrorAction SilentlyContinue`: it also hides "could not
+ask" (throttled, not allowed), which would then be read as "not found". List and
+filter instead. A list leaves out what the identity may not see, so make sure it
+can read the resource:
+
+```powershell
+-Observe { if (Get-AzResourceGroup | Where-Object ResourceGroupName -eq $name) { 'there' } else { 'gone' } }
+```
+
+Programs such as `az` are different. What they write to stderr is shown as a
+warning and does not count as an error, and neither does their exit code. Check
+it yourself: `if ($LASTEXITCODE -ne 0) { throw 'az failed' }`.
+
+When you know better, say so:
 
 ```powershell
 Stop-AstroStage -NotStarted 'throttled, nothing was sent'      # next job tries again
@@ -1759,7 +2275,7 @@ wait, as above.
 | `lease-lost` | 3 | This job lost the lease and stopped | Failed |
 | `busy` | 4 | Another job holds the lease; nothing was done | Completed |
 | `runbook-changed` | 5 | The code is not what the run began with | Failed |
-| `paused` | 6 | Time budget nearly spent, or Azure is still working on a step; start a new job | Completed |
+| `paused` | 6 | Time budget nearly spent, Azure is still working on a step, or the lease could not be stretched to cover the next stage; start a new job | Completed |
 
 The codes match the CLI. The summary also holds `stage`, `message`, each
 stage's state, and `audit_head`, the hash of the last audit record. Keep it (the

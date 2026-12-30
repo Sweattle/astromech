@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import sys
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +13,11 @@ from astromech.operations import PreIssuanceFailure
 from samples.cli.bounded_team import build, codex
 from samples.cli.bounded_team.agent import CLAUDE_CODE, CODEX
 from samples.cli.bounded_team.codex import only_looks
-from samples.cli.bounded_team.roles import CREWS, MODELS, ROLE_MODELS, approved_role, crew, terms
+from samples.cli.bounded_team.endpoint import DROIDS
+from samples.cli.bounded_team.roles import CREWS, MODELS, SPLICE, approved_role, crew, terms
 from samples.cli.bounded_team.runlog import Speaker
 from samples.cli.bounded_team.setupcheck import ai_problems
+from tests.bounded_team import PYTHON
 from tests.test_bounded_team_build import (
     DONE, FILE, GOOD_CODE, MET, PASS, REJECT, WAITING, BuildRun,
 )
@@ -25,8 +27,14 @@ from tests.test_bounded_team_contract import GOOD, Bench
 _PRETEND_CODEX = """
 import json, pathlib, sys
 folder = pathlib.Path(sys.argv[1])
+if "login" in sys.argv:
+    if (folder / "no-answer").exists():
+        sys.exit("Error loading configuration")
+    if (folder / "signed-out").exists():
+        print("Not logged in", file=sys.stderr)
+        sys.exit(0 if (folder / "loses-exit-code").exists() else 1)
 if "exec" not in sys.argv:
-    sys.exit((folder / "signed-out").exists() and "login" in sys.argv)
+    sys.exit()
 number = len(list(folder.glob("prompt-*")))
 (folder / f"prompt-{number}").write_bytes(sys.stdin.buffer.read())
 (folder / f"arguments-{number}").write_text(json.dumps(sys.argv[2:]), encoding="utf-8")
@@ -51,7 +59,7 @@ class PretendCodex:
         self._folder.mkdir()
         script = self._folder / "codex.py"
         script.write_text(_PRETEND_CODEX, encoding="utf-8")
-        self.command = (sys.executable, str(script), str(self._folder))
+        self.command = (*PYTHON, str(script), str(self._folder))
         self._lined_up = 0
 
     def reply(self, *events: dict[str, Any], changes: dict[str, str] | None = None) -> None:
@@ -69,7 +77,10 @@ class PretendCodex:
                 "cache_write_input_tokens": 0, "output_tokens": 100}}, changes=changes)
 
     def sign_out(self) -> None:
-        (self._folder / "signed-out").touch()
+        self.note("signed-out")
+
+    def note(self, name: str) -> None:
+        (self._folder / name).touch()
 
     @property
     def calls(self) -> list[list[str]]:
@@ -98,6 +109,7 @@ class CodexBench(Bench):
         return {**super().parameters, "models": CODEX}
 
 
+@pytest.mark.io
 def test_the_choice_goes_in_the_contract_with_what_to_know_about_it(
     tmp_path: Path, pretend: PretendCodex,
 ) -> None:
@@ -116,6 +128,7 @@ def test_the_choice_goes_in_the_contract_with_what_to_know_about_it(
     assert "$" not in readable
 
 
+@pytest.mark.io
 def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.answer(
         {"summary": "Done", "conflict": ""},
@@ -149,6 +162,7 @@ def test_a_good_job_is_built(run: BuildRun, pretend: PretendCodex) -> None:
         "read": 18000, "cached": 15000, "limit": 0}
 
 
+@pytest.mark.io
 def test_it_asks_once_it_has_used_the_tokens(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.answer({"summary": "Done", "conflict": ""}, changes=GOOD_CODE, tokens=1_500_000)
     pretend.answer({**REJECT, "requirements": [MET]})
@@ -156,6 +170,7 @@ def test_it_asks_once_it_has_used_the_tokens(run: BuildRun, pretend: PretendCode
     assert "it has used 1,501,200 tokens" in run.log
 
 
+@pytest.mark.io
 def test_a_failed_call_stops_with_the_reason(run: BuildRun, pretend: PretendCodex) -> None:
     pretend.reply({"type": "error", "message": "Reconnecting"},
                   {"type": "turn.failed", "error": {"message": "You've hit your usage limit"}})
@@ -164,6 +179,7 @@ def test_a_failed_call_stops_with_the_reason(run: BuildRun, pretend: PretendCode
     assert "Codex reported no token counts" in run.log
 
 
+@pytest.mark.io
 def test_an_answer_that_is_not_in_the_format_is_asked_for_again(
     run: BuildRun, pretend: PretendCodex,
 ) -> None:
@@ -175,35 +191,51 @@ def test_an_answer_that_is_not_in_the_format_is_asked_for_again(
     assert run.record["retries_used"] == 1
 
 
+@pytest.mark.io
 def test_codex_must_be_installed_and_signed_in(
     pretend: PretendCodex, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert ai_problems(CODEX, ("no such claude",)) == []  # Claude isn't needed for it
     pretend.sign_out()
     assert "Codex is signed out" in ai_problems(CODEX, ())[0]
+    pretend.note("loses-exit-code")
+    assert "Codex is signed out" in ai_problems(CODEX, ())[0]
+    pretend.note("no-answer")
+    assert "could not check whether Codex is signed in" in ai_problems(CODEX, ())[0]
     monkeypatch.setattr(codex, "find", lambda: None)
     assert "isn't installed" in ai_problems(CODEX, ())[0]
 
 
 def test_there_is_a_crew_for_every_choice() -> None:
-    assert [choice.value for choice in MODELS.choices] == list(CREWS)
+    teams = [choice for choice in MODELS.choices if choice.crew]
+    assert [choice.value for choice in teams] == list(CREWS)
+    for choice in teams:  # the panel's hologram says what each role really has
+        team = CREWS[choice.value]
+        roles = (team.planner, *team.team, team.lens_reviewer)
+        assert [row[2] for row in choice.details.rows] == [
+            f"{role.effort} effort" for role in roles if choice.connection is None]
+        assert (choice.connection is not None) == (choice.value in DROIDS)
+        assert "Only the Coder can change files." in choice.details.note
     for name, one in CREWS.items():
+        if name == SPLICE:
+            continue
         assert {role.models for role in (one.planner, *one.team)} == {name}
-        assert one.coder.model != one.code_reviewer.model
+        if name not in DROIDS:  # these are one model for every role
+            assert one.coder.model != one.code_reviewer.model
     with pytest.raises(PreIssuanceFailure, match="--models ClaudeCode or Codex"):
         crew("Other")
 
 
+@pytest.mark.io
 def test_each_roles_model_can_be_set_and_goes_in_the_contract(
     tmp_path: Path, pretend: PretendCodex,
 ) -> None:
-    chosen = {"codex-planner": "model-a", "codex-coder": " model-b ", "codex-enforcer": "",
-              "codex-release-manager": "model-c", "claude-code-reviewer": "claude-other"}
+    chosen = "planner=model-a, coder = model-b:high ,, release-manager=model-c"
 
     class Chosen(CodexBench):
         @property
         def parameters(self) -> dict[str, str]:
-            return {**super().parameters, **chosen}
+            return {**super().parameters, "crew": chosen}
 
     bench = Chosen(tmp_path)
     pretend.answer(GOOD)
@@ -216,33 +248,50 @@ def test_each_roles_model_can_be_set_and_goes_in_the_contract(
     assert {member["role"]: member["model"] for member in saved["team"]} == {
         "Coder": "model-b", "Enforcer": usual.enforcer.model,
         "Code Reviewer": usual.code_reviewer.model, "Release Manager": "model-c"}
-    assert approved_role(saved, Speaker.CODER).model == "model-b"
-    assert crew(CLAUDE_CODE, chosen).code_reviewer.model == "claude-other"
+    coder = approved_role(saved, Speaker.CODER)
+    assert (coder.model, coder.effort) == ("model-b", "high")
 
 
-def test_every_role_has_a_model_to_set_for_each_ai() -> None:
-    for name, prefix in ((CLAUDE_CODE, "claude"), (CODEX, "codex")):
-        names = [one.name for one in ROLE_MODELS if one.name.startswith(f"{prefix}-")]
-        team = crew(name, {one: "claude-mine" for one in names})
-        roles = (team.planner, *team.team, team.lens_reviewer)
-        assert len(names) == len(roles)
-        assert {role.model for role in roles} == {"claude-mine"}
+@pytest.mark.parametrize("models", CREWS)
+def test_every_role_of_every_ai_can_be_changed(models: str) -> None:
+    names = ("planner", "coder", "enforcer", "code-reviewer", "release-manager", "lens-reviewer")
+    team = crew(models, ",".join(f"{name}=claude-mine:max" for name in names))
+    roles = (team.planner, *team.team, team.lens_reviewer)
+    assert len(roles) == len(names)
+    assert all(role.model.startswith("claude-mine") and role.effort == "max" for role in roles)
+    assert crew(models) == crew(models, " , ") == CREWS[models]
 
 
-@pytest.mark.parametrize("models,name,model", [
-    (CODEX, "codex-coder", "a model"), (CODEX, "codex-coder", "a&calc"),
-    (CODEX, "codex-lens-temper", "--full-auto"), (CLAUDE_CODE, "claude-coder", "opus"),
-    (CLAUDE_CODE, "claude-planner", "gpt-6.2-sol"),
+def test_a_model_without_an_effort_keeps_the_roles_own() -> None:
+    assert crew(CODEX, "coder=model-a").coder.effort == CREWS[CODEX].coder.effort
+    coder = crew(CLAUDE_CODE, "coder=vendor.claude-a-v1:0").coder  # its own colon
+    assert (coder.model, coder.effort) == (
+        "vendor.claude-a-v1:0", CREWS[CLAUDE_CODE].coder.effort)
+
+
+@pytest.mark.parametrize("models,changes,said", [
+    (CODEX, "coder=a model", "coder: 'a model' isn't the name of a model"),
+    (CODEX, "coder=a&calc", "coder: 'a&calc' isn't the name of a model"),
+    (CODEX, "lens-reviewer=--full-auto", "lens-reviewer: '--full-auto' isn't"),
+    (CODEX, "coder", "coder: '' isn't the name of a model"),
+    (CODEX, "coder=model-a:hihg", "coder: 'hihg' isn't an effort: pick low, medium"),
+    (CODEX, "coder=model-a:", "coder: '' isn't an effort: pick low, medium"),
+    (CODEX, "codr=model-a", "no role called 'codr': pick planner, coder"),
+    (CODEX, "coder=model-a, coder=model-b", "coder is there twice"),
+    (CLAUDE_CODE, "coder=claude-opus-5-6:ultra", "isn't an effort: pick low, medium, high, xhigh, max"),
+    (CLAUDE_CODE, "coder=opus", "coder: give the full name of a Claude model"),
+    (CLAUDE_CODE, "planner=gpt-6.2-sol", "planner: give the full name of a Claude model"),
 ])
-def test_what_cannot_be_a_model_is_refused(models: str, name: str, model: str) -> None:
-    with pytest.raises(PreIssuanceFailure, match=name):
-        crew(models, {name: model})
+def test_a_change_that_makes_no_sense_is_refused(models: str, changes: str, said: str) -> None:
+    with pytest.raises(PreIssuanceFailure, match=re.escape(said)):
+        crew(models, changes)
 
 
 def test_a_model_codex_does_not_have_stops_the_run_before_it_costs_anything(
     pretend: PretendCodex, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(codex, "codex_models", lambda command: ["model-a", "model-b"])
+    monkeypatch.setattr(codex, "codex_models", lambda command: [
+        {"model": "model-a"}, {"model": "model-b"}])
     assert codex.unknown_models(["model-b", "model-a"]) == []
     [problem] = codex.unknown_models(["model-a", "modle-b", "modle-b"])
     assert "no model called modle-b" in problem and "model-a, model-b" in problem

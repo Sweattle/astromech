@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "astromech-runner"
-version = "1.0.0"
+version = "1.1.0"
 description = "Astromech: a general-purpose runbook-executor harness (fenced lease, idempotent ledger, audit, gated stages)."
 requires-python = ">=3.11"
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "mypy>=1.10", "pip-audit>=2.7", "pip-tools>=7.4"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-xdist>=3.6", "mypy>=1.10", "pip-audit>=2.7", "pip-tools>=7.4", "coverage>=7.10"]
 
 [project.scripts]
 astromech = "astromech.cli:main"
@@ -23,13 +23,34 @@ astromech = "astromech.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"astromech.panel" = ["page.html", "page.css", "page.js", "hologram.js", "parts/*.webp"]
-"astromech.scomp" = ["page.html", "page.css", "page.js"]
+"astromech.panel" = ["page.html", "away.html", "app.webmanifest","*.css", "*.js", "parts/*.webp", "parts/*.png", "parts/*.mp3"]
+"astromech.scomp" = ["page.html", "page.css", "page.js", "monaco/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["io: starts programs or uses the network (leave these out with -m 'not io')"]
+
+# Only `coverage run` reads these; plain `pytest` measures nothing. Left out by
+# coverage's own defaults: `if TYPE_CHECKING:`, `...` bodies, `# pragma: no cover`.
+[tool.coverage.run]
+source = ["src/astromech", "samples/cli/bounded_team"]
+# Many tests start Python programs of their own, and code run there counts too.
+patch = ["subprocess"]
+parallel = true
+# sys.monitoring: the newer, lower-overhead tracer in Python 3.12.
+core = "sysmon"
+# A program that runs none of our code must not warn on the stderr a test reads.
+disable_warnings = ["no-data-collected", "module-not-measured"]
+
+[tool.coverage.report]
+fail_under = 90
+# Without this the total is rounded first, and 89.5% would pass.
+precision = 2
+show_missing = true
+skip_covered = true
 
 [tool.mypy]
 python_version = "3.11"

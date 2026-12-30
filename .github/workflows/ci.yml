@@ -1,4 +1,6 @@
-# CI: type check, test and audit every push to main and every pull request.
+# CI: type check, test and audit every push and every pull request. A push checks
+# the branch as it is, and a pull request checks it merged with the branch it is for.
+# The Python tests must cover at least 90% of the code (see pyproject.toml).
 #
 # Everything it installs is pinned: the actions to commit SHAs, the Azurite
 # image to a digest, and the Python packages to the hashes in the lockfiles.
@@ -8,12 +10,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push stops the run for the older one, except on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   python:
@@ -39,7 +46,11 @@ jobs:
       - name: Type check
         run: python -m mypy
       - name: Tests
-        run: python -m pytest -q
+        run: python -m coverage run -m pytest -q -n auto --maxschedchunk=1
+      - name: Coverage
+        run: |
+          python -m coverage combine
+          python -m coverage report
 
   powershell:
     runs-on: ubuntu-latest
@@ -51,6 +62,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Some of these tests check that Python and PowerShell can read each other's runs.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the locked dependencies
+        run: python -m pip install --require-hashes -r requirements.txt
       - name: Pester
         shell: pwsh
         run: |

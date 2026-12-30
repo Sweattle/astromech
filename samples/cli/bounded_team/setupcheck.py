@@ -8,7 +8,6 @@ command again.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -18,11 +17,12 @@ from astromech.models import Parameter
 from astromech.operations import PreIssuanceFailure
 from astromech.runner import StageContext, StageOutput
 
-from . import codex
-from .agent import CLAUDE_CODE, CODEX, clean_environment
+from .agent import CLAUDE_CODE, clean_environment
 from .candidate import set_aside
-from .roles import crew
+from .clilog import forget_older
+from .roles import CREWS, crew, plain_model
 from .runlog import Level, RunLog, Speaker
+from .vendors import vendor
 
 # The parameters that all three runbooks have.
 WORK = Parameter("work", "The agents' own copy of the project", required=True)
@@ -88,6 +88,7 @@ class CheckSetup:
         state = path_parameter(ctx.parameters, "state")
         repo, branch = (text_parameter(ctx.parameters, name) for name in ("repo", "branch"))
         log = open_log(ctx)
+        forget_older(state, ctx.run_id)  # CLI streams are kept for the latest job only
 
         lens_problems = setup_problems(ctx.parameters)
         problems = [
@@ -96,8 +97,7 @@ class CheckSetup:
             *get_ready(work, state, repo, branch, log),
         ]
         if not lens_problems:
-            problems.extend(ai_problems(ctx.parameters.get("models", ""), self._claude)
-                            or _model_problems(ctx.parameters, log))
+            problems.extend(_crew_problems(ctx.parameters, self._claude, log))
         for problem in problems:
             log.write(Speaker.ASTROMECH, problem, Level.ERROR)
         if problems:
@@ -110,39 +110,51 @@ class CheckSetup:
 
 
 def ai_problems(models: str, claude: Sequence[str]) -> list[str]:
-    """What stops the AI that does the work, whichever that is."""
-    return codex.problems() if models == CODEX else claude_problems(claude)
+    """What stops the AI that does the work, whichever that is. If none is named, it is
+    Claude Code."""
+    if ai := vendor(models):
+        return ai.problems(claude)
+    return [f"there is no AI called {models}: pick {' or '.join(CREWS)}"]
 
 
-def _model_problems(parameters: Mapping[str, str], log: RunLog) -> list[str]:
-    """What is wrong with the models that were set. The log says which will be used."""
+def team_problems(wanted: Mapping[str, Sequence[str]], claude: Sequence[str]) -> list[str]:
+    """What stops these AIs, or else the models that each of them should use."""
+    return ([problem for ai in wanted for problem in ai_problems(ai, claude)]
+            or [problem for ai, models in wanted.items()
+                for problem in unknown_models(ai, models)])
+
+
+def unknown_models(models: str, wanted: Sequence[str]) -> list[str]:
+    """The models this person doesn't have, by the AI's own list. Claude Code has no list."""
+    ai = vendor(models)
+    return ai.unknown_models(wanted) if ai else []
+
+
+def _crew_problems(parameters: Mapping[str, str], claude: Sequence[str],
+                   log: RunLog) -> list[str]:
+    """What stops the AIs that do the work, or the models that were set. The log says which
+    will be used."""
     models = parameters.get("models") or CLAUDE_CODE
     try:
-        team = crew(models, parameters)
+        team = crew(models, parameters.get("crew", ""))
     except PreIssuanceFailure as error:
         return [str(error)]
-    using = [(role.speaker.value, role.model) for role in (team.planner, *team.team)]
+    using = [(role.speaker.value, role) for role in (team.planner, *team.team)]
     if parameters.get("lens-temper", "").strip():
-        using.append(("Lens Temper", team.lens_reviewer.model))
-    if models == CODEX and (unknown := codex.unknown_models([model for _, model in using])):
-        return unknown
+        using.append(("Lens Temper", team.lens_reviewer))
+    wanted: dict[str, list[str]] = {}
+    for _, role in using:
+        wanted.setdefault(role.models, []).append(role.model)
+    if problems := team_problems(wanted, claude):
+        return problems
     log.write(Speaker.ASTROMECH,
-              "Models: " + ", ".join(f"{who} {model}" for who, model in using))
+              "Models: " + ", ".join(f"{who} {role.model}" for who, role in using))
     same = [role.speaker.value for role in (team.enforcer, team.code_reviewer)
-            if role.model == team.coder.model]
+            if plain_model(role) == plain_model(team.coder)]
     if same:
         log.write(Speaker.ASTROMECH, f"The Coder has the same model as the {' and the '.join(same)}"
                   ", so they are more likely to miss the same things", Level.WARNING)
     return []
-
-
-def claude_problems(claude: Sequence[str]) -> list[str]:
-    answer = _run([*claude, "auth", "status"])
-    try:
-        signed_in = json.loads(answer)["loggedIn"] is True
-    except (ValueError, TypeError, KeyError):
-        return ["the claude command gave no answer: check that it is installed"]
-    return [] if signed_in else ["Claude is signed out: run `claude auth login`"]
 
 
 def _job_problems(parameters: Mapping[str, str]) -> list[str]:

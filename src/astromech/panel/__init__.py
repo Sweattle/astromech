@@ -9,6 +9,7 @@
 - `board.py`   holds what is loaded: one runbook, or a set
 - `picture.py` takes a picture of the web page a run left
 - `server.py`  serves the page and takes its button presses, on this computer only
+- `browsers.py` keeps the remembered browsers, and signs them in
 - `page.*`     the page itself
 """
 

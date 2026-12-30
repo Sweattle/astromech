@@ -1,0 +1,28 @@
+#!/bin/sh
+# Type check and run the fast tests before a commit that touches code.
+# Turn it on with `git config core.hooksPath .githooks`. `git commit --no-verify`
+# skips it once. It checks the files as they are now, staged or not.
+
+git diff --cached --quiet -- src tests samples pyproject.toml && exit 0
+
+# The active environment, or else the .venv here or in the main checkout.
+python=python
+if [ -z "$VIRTUAL_ENV" ]; then
+    for folder in . "$(git rev-parse --git-common-dir)/.."; do
+        for file in "$folder/.venv/Scripts/python.exe" "$folder/.venv/bin/python"; do
+            [ -x "$file" ] && python=$file && break 2
+        done
+    done
+fi
+
+# Git tells a hook which repository it is in. No test may act on that one.
+unset $(git rev-parse --local-env-vars)
+
+workers=
+if "$python" -c "import xdist" 2>/dev/null; then
+    workers="-n 4"
+else
+    echo "The tests will be slow: pytest-xdist is missing. To install it, run:"
+    echo "  \"$python\" -m pip install --require-hashes -r requirements-dev.txt"
+fi
+"$python" -m mypy && "$python" -m pytest -q -m "not io" $workers

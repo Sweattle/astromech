@@ -6,12 +6,13 @@ import base64
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ..groups import GroupError, Library, UsedGroup, read_library, write_library
+from ..models import Connection, Link
 from ..sets import (
     Book,
     RunbookSet,
@@ -24,11 +25,16 @@ from ..sets import (
     missing,
 )
 from . import images
-from .driver import Driver, Refused
+from .checks import Checks
+from .crews import Crews
+from .driver import Driver, Refused, new_id
+from .jobs import Jobs
+from .kept import Kept
 from .limits import Limits
 from .picture import Pictures
 
 OpenBook = Callable[[Book], Driver]
+T = TypeVar("T")
 
 _MOST = 100_000  # characters of a file to show
 # What a stage's light shows.
@@ -43,10 +49,12 @@ class Board:
     def __init__(
         self, driver: Driver | None = None, *,
         folder: Path | None = None, open_book: OpenBook | None = None,
-        groups: Path | None = None,
+        groups: Path | None = None, crews: Path | None = None, jobs: Path | None = None,
     ) -> None:
         """Either `driver`, for one runbook, or `open_book`, for sets. `folder`
-        is where the picker looks for sets, and `groups` the variable groups' file."""
+        is where the picker looks for sets, `groups` the variable groups' file, and
+        `crews` the file for the models picked for each droid, and `jobs` the file
+        that remembers each set's newest job."""
         self._drivers: Sequence[Driver] = [driver] if driver is not None else []
         self._folder = folder
         self._open_book = open_book
@@ -62,6 +70,12 @@ class Board:
         self._lock = threading.RLock()
         self.pictures = Pictures()
         self.limits = Limits()
+        self._checks = Checks()
+        self._models = Kept()
+        self._crews = Crews(crews)
+        self._jobs = Jobs(jobs)
+        self._job = ""  # the trip that New job began, if it has been pressed for this set
+        self._path: Path | None = None  # the loaded set's file
 
     @property
     def driver(self) -> Driver:
@@ -100,7 +114,26 @@ class Board:
             self._set, self._drivers = replace(loaded, books=tuple(books)), drivers
             self._at, self._environment = 0, None
             self._page += 1
+            self._path = path.absolute()
+            self._job, away = self._jobs.of(self._path)
+            for book, driver in zip(loaded.books, drivers):
+                driver.away = away.get(book.name)
             self._pick_up()
+
+    def new_job(self, page: int) -> None:
+        """Put every runbook's run away and go back to the first one. The runs stay."""
+        with self._lock:
+            self._check_page(page)
+            if self._set is None or self._path is None:
+                raise Refused("A new job is for a runbook set.")
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going. Pause it or let it finish first.")
+            away = {book.name: newest for book, driver in zip(self._set.books, self._drivers)
+                    if (newest := driver.put_away()) is not None}
+            self._job, self._at, self._environment = new_id(), 0, None
+            self._done.clear()
+            self._page += 1
+            self._jobs.keep(self._path, self._job, away)
 
     def _pick_up(self) -> None:
         """Go on from where the set was when the panel closed. Runs of another job are
@@ -179,7 +212,8 @@ class Board:
                     parameters, resource = fill_in(book, parameters, resource, self._value)
                 except SetError as error:
                     raise Refused(str(error)) from error
-            driver.start(parameters, resource)
+            driver.start(parameters, resource, (self._job, self._set.books[self._at].name)
+                         if self._set is not None and self._job else None)
             # What comes after it hasn't been done for this job yet, so its lights go out.
             for later in self._drivers[self._at + 1:]:
                 last = later.now()
@@ -402,10 +436,14 @@ class Board:
             if not self._drivers:
                 return shown
             shown |= self.driver.about()
-            shown["droids"] = self._droids()
+            if droids := self._of_droids(Driver.droids):
+                shown["droids"] = {**droids, "kept": self._crews.all()}
             if self._set is None:
                 return shown
             book = self._set.books[self._at]
+            if shown["droids"] and "crew" in book.hide and self.driver.now()["parameters"] is None:
+                # It has no box to say so. Once a run has its records, its own counts.
+                shown["droids"]["crew"] = self._value(book.parameters["crew"]).text or ""
             shown["fields"] = [field for field in shown["fields"]
                                if field["name"] not in {*book.hide, book.tick.get("parameter")}]
             for field in shown["fields"]:
@@ -432,12 +470,63 @@ class Board:
                 },
             }
 
-    def _droids(self) -> dict[str, Any] | None:
-        """Which AI does the work. A later runbook shows what the one before it picked."""
-        for driver in reversed(self._drivers[:self._at + 1]):
-            if droids := driver.droids():
-                return droids
-        return next(filter(None, (driver.droids() for driver in self._drivers)), None)
+    def _of_droids(self, asked: Callable[[Driver], T | None]) -> T | None:
+        """What the runbook with the droids says. A later runbook shows what the one before
+        it picked, so it is this one or the nearest before it, or else any."""
+        with self._lock:
+            order = [*reversed(self._drivers[:self._at + 1]), *self._drivers]
+        return next((said for driver in order if (said := asked(driver)) is not None), None)
+
+    def checks(self, ask: bool) -> dict[str, Any]:
+        """What stops each droid the page shows, as far as is known. `ask` finds out again."""
+        return self._checks.of(self._of_droids(Driver.checks) or {}, ask)
+
+    def models(self, name: str) -> dict[str, Any]:
+        """The models this droid could use. An empty list means nobody knows."""
+        find_out = (self._of_droids(Driver.models) or {}).get(name)
+        return {"models": [asdict(model) for model in self._models.of(name, find_out)]
+                if find_out else []}
+
+    def keep_crew(self, droid: str, crew: str) -> None:
+        """The models picked for this droid, for the next time the panel opens."""
+        self._crews.keep(droid, crew)
+
+    # -- where the droids are reached ------------------------------------- #
+
+    # These can take seconds, so none of them holds the lock while it asks.
+
+    def connection(self, droid: str) -> dict[str, Any]:
+        """Where this droid's connection has got to."""
+        return asdict(self._connection(droid).show())
+
+    def connect(self, droid: str, given: Mapping[str, str]) -> dict[str, Any]:
+        """Connect it with what was typed."""
+        return self._change_link(droid, lambda link: link.connect(given))
+
+    def choose_model(self, droid: str, model: str) -> dict[str, Any]:
+        """Have this model do the droid's work, unless a role is given another."""
+        return self._change_link(droid, lambda link: link.choose(model))
+
+    def _connection(self, droid: str) -> Connection:
+        found = (self._of_droids(Driver.connections) or {}).get(droid)
+        if found is None:
+            raise Refused(f"{droid} has no connection to set.")
+        return found
+
+    def _change_link(self, droid: str, change: Callable[[Connection], Link]) -> dict[str, Any]:
+        """A run asks where its droid is at each call, so this can't change under one."""
+        link = self._connection(droid)
+        with self._lock:
+            if any(driver.now()["state"] == "running" for driver in self._drivers):
+                raise Refused("A run is going, and it may use this. Connect when it has stopped.")
+        said = change(link)
+        # Droids can share part of a connection, so what was known of any of them may be old.
+        together = self._of_droids(Driver.connections) or {}
+        for one in together:
+            self._models.forget(one)
+        checks = self._of_droids(Driver.checks) or {}
+        self._checks.forget(check for one, check in checks.items() if one in together)
+        return asdict(said)
 
     def _usage(self, at: int, running: bool) -> dict[str, Any] | None:
         """The tokens this job has used. Before the runbook at `at` has a run, that is
@@ -521,6 +610,11 @@ class Board:
                     needed.append(about["resource"])
                 if all(value.strip() for value in needed):
                     values = {box["name"]: box["value"] for box in about["fields"]}
+                    if about["droids"] and values.get("crew") == "":  # as the page fills it
+                        with_crew = {choice["value"] for choice in about["droids"]["choices"]
+                                     if choice["crew"]}
+                        if values.get("models") in with_crew:
+                            values["crew"] = about["droids"]["kept"].get(values["models"], "")
                     self.start(self._page, values, about["resource"])
             except Refused:
                 pass  # Run is there to press, and says what is wrong
@@ -529,6 +623,19 @@ class Board:
         if not self._drivers:
             return {"log": "", "lines": [], "after": (0, 0), "restarted": log_name != ""}
         return self.driver.lines(log_name, after)
+
+    def trace_log(self) -> Path | None:
+        return self._drivers[self._at].trace_log() if self._drivers else None
+
+    def trace(self, position: str) -> dict[str, Any]:
+        """New lines for the Scomp Trace window. `position` is how much of each log it has:
+        what this gave it last time, or 0."""
+        first, _, second = position.partition(",")
+        if not self._drivers:
+            return {"log": "no-run-yet", "lines": [], "position": "0", "restarted": position != "0"}
+        said = self._drivers[self._at].trace((int(first), int(second or 0)))
+        printed, own = said.pop("after")
+        return {**said, "position": f"{printed},{own}"}
 
     # -- the picker ----------------------------------------------------- #
 

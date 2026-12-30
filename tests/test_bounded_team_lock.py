@@ -17,6 +17,8 @@ from samples.cli.bounded_team.contract import as_markdown
 from samples.cli.bounded_team.lock import load_locked
 from tests.bounded_team import PretendClaude, make_work_copy
 
+pytestmark = pytest.mark.io
+
 ANSWER = {"requirements": [{"must": "The bug is gone", "proof": "A test"}],
           "files": ["src/cli.py"], "not_in_scope": [], "suggestions": [], "questions": []}
 

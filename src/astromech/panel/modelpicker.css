@@ -1,0 +1,161 @@
+/* The model picker, on a plate of its own. modelpicker.js fills it in. */
+#models { width: min(1060px, 96vw); height: fit-content; max-height: 96vh; overflow: hidden; translate: var(--aside, 0); font: 17px/1.3 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; }
+/* The projector in the Droid hold lights it: droidhologram.js says how much, from where, and
+   how far --aside the plate goes to leave it clear.
+   Its beam is on the page, so what dims the page is too, under the beam. */
+#models::backdrop { background: none; }
+html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inset: 0; background: #000b; }
+#models { filter: drop-shadow(var(--lit-x, 0) var(--lit-y, 0) 16px rgb(74 150 255 / calc(var(--lit, 0) * .75))) drop-shadow(0 0 5px rgb(140 196 255 / calc(var(--lit, 0) * .6))); }
+#models-body { display: grid; grid-template-columns: 388px minmax(0, 1fr); gap: 44px; min-height: 0; padding: 4px 48px 18px; overflow-y: auto; }  /* the rest stays put */
+#models h3 { margin: 0; font-size: 16px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: #e6ddcc; text-shadow: 0 1px 2px #000; }
+#models p, #models small { margin: 0; font-size: 16px; color: #c9c5ba; }
+#models footer { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 48px 22px; }
+#models .plain { flex: none; min-height: 44px; padding: 7px 28px 8px; }
+
+/* Lit from behind, or pressed in: nothing here has an outline, except where light can't show. */
+#models button:focus-visible, #models input:focus-visible { outline: none; }
+#models button:active:enabled { transform: translateY(1px) scale(.985); }
+@media (forced-colors: active) { #models button:focus-visible, #models input:focus-visible { outline: 2px solid; } }
+
+/* The droid, and a tile for each role */
+#crew-who { display: flex; align-items: center; gap: 16px; height: 88px; margin-bottom: 16px; }
+#crew-who img { width: 88px; height: 88px; filter: drop-shadow(0 3px 5px #000a); }
+#crew-ai { display: block; font-size: 26px; line-height: 1.1; }
+#crew, #efforts, #crew-says { border: 3px solid #0000; border-image: url(parts/board.webp) 32 fill / 13px / 0 stretch; }
+#crew { display: grid; gap: 4px; padding: 8px; }
+/* Lit tiles, which Splice's keys for the AIs are too */
+.crew-tile, .ai-key { border: 0; text-align: left; color: #0e0d0c; background: linear-gradient(#2a282488, #2a28246c), url(parts/tile-off.webp) center / 100% 100%; }
+:is(.crew-tile, .ai-key):is(:hover, :focus-visible) { background: linear-gradient(#5c43204d, #5c432038), url(parts/tile-off.webp) center / 100% 100%; }
+:is(.crew-tile, .ai-key)[aria-checked=true] { background: url(parts/tile-done.webp) center / 100% 100%; box-shadow: 0 0 12px #f6f3e877; }
+:is(.crew-tile, .ai-key)[aria-checked=true]:is(:hover, :focus-visible) { box-shadow: 0 0 22px 2px #ffdf9ecc; }
+.crew-tile { display: grid; grid-template-columns: minmax(0, 1fr) 176px; gap: 10px; align-items: center; min-height: 62px; padding: 4px 14px; line-height: 1.2; }
+.crew-tile:has(> img) { grid-template-columns: 44px minmax(0, 1fr) 156px; padding-left: 8px; }  /* Splice: whose model it is */
+.crew-tile > img { width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
+.crew-tile > b { font-size: 20px; }
+.crew-tile .uses { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; }
+.crew-tile .uses b { grid-column: 1 / -1; font-size: 19px; font-weight: 400; overflow-wrap: anywhere; }
+#models .crew-tile small { font-size: 15px; color: inherit; }
+.crew-tile em { font-size: 15px; font-style: normal; font-weight: 700; }
+.crew-tile em.older { color: #7d1409; }
+
+/* The role that is lit: its model on square switches, and its effort on a gauge */
+#role-pane { display: flex; flex-direction: column; gap: 14px; }
+#role-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 88px; }
+#models #role-name { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: 0; text-transform: none; color: var(--text); }
+/* Splice's keys: an AI for the role */
+#ais { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
+.ai-key { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 0 8px; line-height: 1.05; }
+.ai-key img { flex: none; width: 44px; height: 44px; filter: drop-shadow(0 2px 2px #000a); }
+.ai-key b { font-size: 17px; }
+#model-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+#older { flex-direction: row-reverse; margin: -6px 0; padding: 10px 0; color: #c9c5ba; }
+#older input:hover, #older input:focus-visible { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }
+#model-list { display: grid; align-content: start; min-height: 224px; }
+#model-list.older { grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.switch-row { display: grid; grid-template-columns: 36px 142px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 50px; padding: 4px 0; border: 0; text-align: left; background: none; }
+#model-list.older .switch-row { grid-template-columns: 36px minmax(0, 1fr); min-height: 37px; padding: 0; }
+.switch-row b { font-size: 20px; overflow-wrap: anywhere; }
+#model-list.older small { display: none; }
+#models .switch-row small { line-height: 1.15; }
+.switch-row i { width: 36px; height: 36px; background: linear-gradient(#0006, #0006) center / 28px 28px no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
+.switch-row:is(:hover, :focus-visible) i { background: linear-gradient(#ffc56b55, #ffc56b55) center / 28px 28px no-repeat, url(parts/switch-off.webp) center / 100% 100%; box-shadow: 0 0 10px #ffc56b66; }
+.switch-row[aria-checked=true] i { background: url(parts/switch-on.webp) center / 100% 100%; box-shadow: 0 0 10px #ffd58a88; }
+.switch-row[aria-checked=true]:is(:hover, :focus-visible) i { box-shadow: 0 0 20px 3px #ffd58acc; }
+.switch-row:is(:hover, :focus-visible) b { color: #ffe3b3; }
+
+#efforts { display: flex; gap: 5px; padding: 10px 10px 6px; }
+#efforts button { flex: 1; min-height: 44px; padding: 0; border: 0; font-size: 16px; color: #b4b3ad; background: none; }
+#efforts i { display: block; height: 18px; margin-bottom: 4px; background: url(parts/graph-off.webp) center / 100% 100%; }
+#efforts .green { background-image: url(parts/graph-green.webp); box-shadow: 0 0 6px #2fb34480; }
+#efforts .yellow { background-image: url(parts/graph-yellow.webp); box-shadow: 0 0 6px #e8c21a80; }
+#efforts .red { background-image: url(parts/graph-red.webp); box-shadow: 0 0 8px #f0291aa0; }
+#efforts [aria-checked=true] { font-weight: 600; color: #fff; }
+#efforts button:is(:hover, :focus-visible) { color: #ffe3b3; }
+#efforts button:is(:hover, :focus-visible) i { filter: brightness(1.7); }
+
+/* Where the droid is reached, for one that has to be told. Its tile is over the crew's, with a
+   lamp that says if it can be used: yellow and red also say how unsafe it is as it is. */
+#link { margin-bottom: 10px; padding: 8px; }
+#link, #link-screen { border: 3px solid #0000; }
+#link { border-image: url(parts/board.webp) 32 fill / 13px / 0 stretch; }
+#link .crew-tile { grid-template-columns: 34px minmax(0, 1fr) auto; width: 100%; height: 54px; padding: 0 14px 0 10px; }
+.bulb { display: block; width: 30px; height: 30px; border-radius: 50%; background: url(parts/lamp-red-off.webp) center / 100% 100%; }
+.bulb:is(.bad, .high) { background-image: url(parts/lamp-red-on.webp); box-shadow: 0 0 12px 2px #ff3423; }
+.bulb.good { background-image: url(parts/lamp-green-on.webp); box-shadow: 0 0 12px 2px #2cf06c; }
+.bulb.some { background-image: url(parts/lamp-yellow-on.webp); box-shadow: 0 0 12px 2px #ffc928; }
+.bulb.busy { background-image: url(parts/lamp-blue-on.webp); box-shadow: 0 0 12px 2px #3a62ff; animation: bulb-busy 1s steps(2, jump-none) infinite; }
+@keyframes bulb-busy { from { filter: brightness(.35); } }
+@media (prefers-reduced-motion: reduce) { .bulb.busy { animation: none; } }
+#link-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+#link-head { display: flex; flex-direction: column; justify-content: center; height: 88px; }
+#models #link-name { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: 0; text-transform: none; color: var(--text); }
+#link-screen { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 84px; padding: 14px 20px; border-image: url(parts/screen.webp) 24 fill / 12px / 0 stretch; }
+#models #link-says { font: 15px/1.35 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
+#models #link-screen.good #link-says { color: #8df0ae; text-shadow: 0 0 9px #2cf06c55; }
+#models #link-screen.some #link-says { color: #ffe066; text-shadow: 0 0 9px #ffc92866; }
+#models #link-screen.high #link-says { color: #ff8b7d; text-shadow: 0 0 9px #ff342388; }
+#models #link-note { margin: -6px 6px 0; font-size: 15px; overflow-wrap: anywhere; }  /* close under the screen it adds to */
+#link-models { display: grid; }
+#link-boxes { display: grid; gap: 10px; }
+#link-boxes label { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 12px; align-items: center; margin: 0; }
+#link-boxes label span { font-size: 17px; color: #e6ddcc; }
+#link-boxes input { margin: 0; min-height: 44px; font-size: 16px; }
+#link-boxes input:is(:hover, :focus-visible) { filter: brightness(1.3) drop-shadow(0 0 6px #ffbe6b88); }
+/* A switch with nothing more to say gives its name the room. */
+.switch-row:has(small:empty) b { grid-column: 2 / -1; }
+.switch-row small:empty { display: none; }
+
+/* What there is to say about it */
+#crew-says { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; padding: 0 6px 0 16px; }
+#crew-words { font: 15px/1.3 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
+#models #usual:disabled { opacity: 1; filter: brightness(.45) saturate(.4); }  /* its light is out */
+
+/* Splice's keys take a row, so what is around them gives some up */
+@media (max-height: 760px) and (min-width: 901px) {
+  #role-head:has(+ #ais:not([hidden])) { height: 68px; }
+  #ais:not([hidden]) ~ #model-list { min-height: 200px; }
+}
+/* Too narrow for two columns: the role goes under the crew */
+@media (max-width: 900px) and (min-height: 521px), (max-width: 620px) {
+  #models-body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 4px 30px 18px; }
+  #models footer { flex-wrap: wrap; justify-content: flex-end; padding: 10px 30px 22px; }
+  #crew-says { flex-basis: 100%; min-height: 48px; }
+}
+/* A phone: what was side by side goes one under the other */
+@media (max-width: 620px) {
+  .crew-tile { grid-template-columns: minmax(0, 1fr); align-content: center; gap: 0; }
+  .crew-tile:has(> img) { grid-template-columns: 44px minmax(0, 1fr); gap: 0 10px; height: 76px; }
+  .crew-tile > img { grid-row: 1 / 3; }
+  #link .crew-tile { gap: 0 10px; }
+  #link-head { height: auto; }
+  #link-boxes label { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .crew-tile .uses { display: flex; flex-wrap: wrap; align-items: baseline; }
+  #role-head { flex-direction: column; align-items: stretch; height: auto; }
+  .switch-row { grid-template-columns: 36px minmax(0, 1fr); gap: 0 12px; }
+  .switch-row i { grid-row: 1 / 3; }
+  #model-list.older .switch-row i { grid-row: auto; }
+}
+/* A phone on its side: both columns, with less in each */
+@media (max-height: 520px) and (min-width: 621px) {
+  #models header { padding-block: 8px 4px; }
+  #models-body { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 24px; padding: 4px 34px 10px; }
+  #models footer { padding: 6px 34px 14px; }
+  #crew-says { min-height: 44px; }
+  #crew-who, #models #role-does, #models .switch-row small { display: none; }
+  .crew-tile { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); height: 44px; }
+  .crew-tile:has(> img) { grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; }
+  .crew-tile > img { width: 32px; height: 32px; }
+  .ai-key img { width: 26px; height: 26px; }
+  .crew-tile > b, .crew-tile .uses b { font-size: 17px; }
+  .crew-tile:has(> img) > b { font-size: 15px; }
+  .ai-key b { font-size: 14px; }
+  #ais { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ai-key { gap: 5px; min-height: 44px; padding: 0 5px; }
+  #models .crew-tile small { font-size: 13px; }
+  #role-pane { gap: 8px; }
+  #role-head, #link-head { height: 48px; }
+  #link-who { display: none; }
+  #link .crew-tile { height: 44px; }
+  #model-list { grid-template-columns: 1fr 1fr; gap: 0 14px; min-height: 0; }
+  .switch-row { grid-template-columns: 36px minmax(0, 1fr); min-height: 44px; }
+}

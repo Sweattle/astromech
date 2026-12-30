@@ -64,10 +64,12 @@ from collections.abc import Callable, Mapping
 from azure.core.credentials import TokenCredential
 
 from .identity import managed_identity_credential
+from .leasekeeper import LeaseCheckError, LeaseLostError
 from .operations import (
     OperationStatus,
     PreIssuanceFailure,
     Progress,
+    ProviderTerminalFailure,
     arm_operation_status,
     automation_job_status,
     is_automation_job_url,
@@ -247,15 +249,28 @@ class AutomationRunbookStage:
 
         # 3. Create it. Parameters given as functions are worked out now,
         #    from the run's own parameters. Every value goes as text.
-        values = {key: (value(ctx) if callable(value) else str(value))
-                  for key, value in sorted(self.parameters.items())}
+        values: dict[str, str] = {}
+        for key, value in sorted(self.parameters.items()):
+            try:
+                values[key] = value(ctx) if callable(value) else str(value)
+            except (LeaseLostError, PreIssuanceFailure, ProviderTerminalFailure):
+                raise
+            except Exception as exc:
+                # No job has been asked for yet: safe to run again.
+                raise PreIssuanceFailure(
+                    f"parameter {key!r} could not be worked out: "
+                    f"{type(exc).__name__}: {exc}") from exc
         body = json.dumps({"properties": {
             "runbook": {"name": self.runbook},
             "parameters": values,
             "runOn": self.run_on or "",
         }}, sort_keys=True, separators=(",", ":"))
-        # The "still mine?" check right before the side effect.
-        ctx.ensure_lease()
+        # The "still mine?" check right before the side effect. If it could not
+        # be made, no job has been asked for: safe to run again.
+        try:
+            ctx.ensure_lease()
+        except LeaseCheckError as exc:
+            raise PreIssuanceFailure(str(exc)) from exc
         code, text = self._request("PUT", url, body)
         where = (f"on Hybrid Worker group {self.run_on!r}" if self.run_on
                  else "in Azure")

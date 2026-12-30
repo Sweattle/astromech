@@ -1,2 +1,6 @@
 # Shell scripts must keep LF endings, or bash fails on a Windows checkout.
 *.sh text eol=lf
+.githooks/* text eol=lf
+
+# Monaco, as it was published: leave its bytes alone.
+src/astromech/scomp/monaco/** -text

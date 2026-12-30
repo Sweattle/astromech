@@ -204,6 +204,7 @@ def _script_run(stage: ScriptStage) -> RunOutcome:
                               started_by="t").outcome
 
 
+@pytest.mark.io
 def test_a_quiet_script_gets_still_running_lines(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -215,6 +216,7 @@ def test_a_quiet_script_gets_still_running_lines(
     assert "[go] still running, " in shown and " elapsed" in shown
 
 
+@pytest.mark.io
 def test_the_heartbeat_can_be_turned_off(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

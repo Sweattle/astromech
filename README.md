@@ -22,6 +22,32 @@ Astromech makes sure the change runs once, on one worker, with a person's
 approval where you ask for it, and leaves a tamper-evident record of what
 happened.
 
+<p align="center">
+  <img src="assets/panel.webp" alt="The Astromech panel, waiting for a person's approval before the last stage of a pretend region failover" width="100%">
+</p>
+
+## Try it
+
+You need Python 3.11 or later, and Git. You don't need a cloud account.
+
+```bash
+git clone https://github.com/Sweattle/Astromech.git
+cd Astromech
+python -m venv .venv
+.venv/Scripts/activate        # Windows; on Linux or macOS: source .venv/bin/activate
+pip install --require-hashes -r requirements.txt
+pip install --no-deps -e .
+astromech ui --runbook samples.cli.region_failover:runbook --resource pretend-region
+```
+
+The panel opens in your browser with a pretend region failover, which touches
+nothing real. Press **Run**. It stops twice for your approval: press **Approve**
+to carry on.
+
+Next, follow the [quick start](docs/user-guide.md#2-quick-start) to do the same
+from the command line, or [write a runbook](docs/user-guide.md#3-write-a-runbook)
+of your own.
+
 ## Two products
 
 | | **Astromech CLI** | **Astromech.Automation** |
@@ -31,8 +57,9 @@ happened.
 | Runs in | Your machine, any CI agent, or an Azure deploymentScript | An Azure Automation job |
 | Stages are | Python classes; scripts in Python, PowerShell 7, Windows PowerShell 5.1, Bash or C# (`ScriptStage`); or Automation runbooks of any type, run as their own job (`AutomationRunbookStage`) | PowerShell script blocks; scripts on a Hybrid Runbook Worker in Python, PowerShell 7, Windows PowerShell 5.1, Bash or C# (`New-AstroScriptStage`); or Automation runbooks of any type (PowerShell 7.x or 5.1, Python 3, Workflow, graphical), run as their own job (`New-AstroRunbookStage`) |
 
-Both keep their state in Azure Table Storage in the same layout, so each can
-read the other's runs.
+In Azure, both keep their state in Table Storage in the same layout, so each can
+read the other's runs. The CLI can also keep it in one local file, with no Azure
+account.
 
 ## What you get
 
@@ -52,7 +79,7 @@ read the other's runs.
 
 | Product | Where it runs | Sample |
 | --- | --- | --- |
-| CLI | Your own machine, against the Azurite emulator | [samples/cli/hello](samples/cli/hello/runbook.py) |
+| CLI | Your own machine, in [the panel](docs/user-guide.md#the-panel) or a terminal, with no Azure account | [samples/cli/hello](samples/cli/hello/runbook.py) |
 | CLI | Any CI agent: Azure DevOps, GitHub Actions, Jenkins | [Azure DevOps pipeline](samples/pipelines/azure-pipelines.yml), [GitHub Actions workflow](samples/github-actions/astromech-cli.yml) |
 | CLI | An Azure deploymentScript, deployed with Bicep, ARM or Terraform | [Bicep](samples/bicep/README.md), [ARM](samples/arm/README.md), [Terraform](samples/terraform/README.md) |
 | Automation | An Azure Automation job, as a PowerShell 7 runbook | [samples/automation/tag-resource-group](samples/automation/tag-resource-group/Tag-ResourceGroup.ps1) |
@@ -77,7 +104,9 @@ Automation.
 
 | I want to | Go to |
 | --- | --- |
-| Try Astromech with no cloud account | [CLI quick start](docs/user-guide.md#2-quick-start-on-azurite) |
+| Try Astromech with no cloud account | [Quick start](docs/user-guide.md#2-quick-start) |
+| Run, approve and watch runbooks in my browser | [The panel](docs/user-guide.md#the-panel) |
+| Run several runbooks in order | [Runbook sets](docs/user-guide.md#runbook-sets) |
 | Write stages as scripts in Python, PowerShell or C# | [script_python](samples/cli/script_python/runbook.py), [script_pwsh](samples/cli/script_pwsh/runbook.py), [script_csharp](samples/cli/script_csharp/runbook.py), [automation/script-languages](samples/automation/script-languages/Script-Languages.ps1) |
 | Run other Automation runbooks, of any type, as stages | [cli/child_runbook](samples/cli/child_runbook/runbook.py), [automation/child-runbook](samples/automation/child-runbook/Child-Runbook.ps1) |
 | Change Azure with the Azure CLI, behind an approval gate | [script_bash_az](samples/cli/script_bash_az/runbook.py) |
@@ -130,7 +159,7 @@ A pipeline acts on the exit code. Both products use the same codes.
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | Failed. The reason is printed and saved |
+| 1 | Failed. The reason is printed and saved. A stage that is `FAILED` must be reopened before you run again |
 | 2 | Waiting for approval |
 | 3 | Needs a look: the outcome is unknown, or the worker stopped part way |
 | 4 | Busy: another run holds the resource. Nothing was done |
@@ -140,8 +169,8 @@ A pipeline acts on the exit code. Both products use the same codes.
 
 ## Learn more
 
-- [User guide](docs/user-guide.md): setup, writing runbooks, the command line,
-  audit stores and Azure DevOps. Part 2 covers Astromech.Automation.
+- [User guide](docs/user-guide.md): setup, writing runbooks, the panel, the command
+  line, audit stores and Azure DevOps. Part 2 covers Astromech.Automation.
 - [Astromech.Automation](automation/README.md): the module's commands, outcomes
   and storage.
 - [Calling Astromech from any tool](docs/calling-astromech.md): the parameters,
@@ -154,11 +183,16 @@ A pipeline acts on the exit code. Both products use the same codes.
 ```
 pip install --require-hashes -r requirements-dev.txt
 pip install --no-deps -e .
-pytest
+pytest                  # or on several cores at once: pytest -n 8 --maxschedchunk=1
+pytest -m "not io" -n 4 # the fast ones, to run between edits
+coverage run -m pytest; coverage combine; coverage report # what CI requires: 90%
 mypy
 pip-audit --disable-pip -r requirements.txt -r requirements-dev.txt
 Invoke-Pester -Path automation/tests
 ```
+
+To type check and run the fast tests before each commit, turn on the hook once
+with `git config core.hooksPath .githooks`.
 
 Dependencies are pinned with hashes in `requirements.txt` (and
 `requirements-dev.txt`), made from `pyproject.toml` with pip-compile; see the

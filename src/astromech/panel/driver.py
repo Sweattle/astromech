@@ -22,16 +22,19 @@ from pathlib import Path
 from typing import Any
 
 from ..audit import StoredAuditRecord
-from ..models import Choice
+from ..models import Choice, Connection, Model
 from ..runner import NOTHING_TO_DO, SENT_BACK
+from ..runs import describe_failed
 from ..scomp.reader import LogLine, News, read_news
 from ..sets import left_by_run, web_address
-from .limits import READERS
+from .limits import DROIDS
 from .lights import lights
+from .printed import in_order
 from .times import read_times
 
 _BUSY, _CHANGED, _PAUSED, _BAD_REQUEST = 4, 5, 6, 64
 _COMMAND_SECONDS = 120  # plan and approve; a run has no limit
+_NO_RUN = Path("no-run-yet")
 RUN = "Run"  # who a line is from when the line itself doesn't say
 EVIDENCE = "Approved in the Astromech panel"
 
@@ -106,14 +109,20 @@ class Driver:
         self._pressing = threading.Lock()  # one button at a time
         self._lock = threading.Lock()  # guards the fields below
         self._run_id = run_id
+        self.away: str | None = None  # the newest run when a new job began: not ours now
         self._log = self._log_for(run_id) if run_id else None
         self._process: subprocess.Popen[bytes] | None = None
         self._problem: str | None = None  # why the last run never started
 
     # -- the buttons ---------------------------------------------------- #
 
-    def start(self, parameters: Mapping[str, str], resource: str) -> None:
-        """Start a new run. Boxes left empty are left off, so defaults apply."""
+    def start(
+        self, parameters: Mapping[str, str], resource: str,
+        job: tuple[str, str] | None = None,
+    ) -> None:
+        """Start a new run. Boxes left empty are left off, so defaults apply. `job` is
+        a trip's id and this runbook's name in the set: the run is named for them, as
+        `run --set` would name it, unless the trip has had that run already."""
         with self._one_press():
             if self._run_id is not None:
                 raise Refused("There is already a run here. Choose New run first.")
@@ -124,8 +133,12 @@ class Driver:
                 raise Refused("Say what this run acts on.")
             self._check_same_code()
             given = {name: value for name, value in parameters.items() if value != ""}
-            run_id = f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
-            self._launch(run_id, resource.strip(), given)
+            run_id, trip = new_id(), None
+            if job is not None:
+                named = "-".join(job)
+                if Path(named).name == named and self._read_status(named) is None:
+                    run_id, trip = named, job[0]
+            self._launch(run_id, resource.strip(), given, trip)
 
     def carry_on(self, run_id: str) -> None:
         """Run the same run again, with the parameters it began with."""
@@ -175,13 +188,27 @@ class Driver:
             with self._lock:
                 self._run_id = self._log = self._process = self._problem = None
 
+    def put_away(self) -> str | None:
+        """For a new job: show no run, and count none from before. The run itself stays.
+        Gives the run that is not to be counted."""
+        with self._one_press():
+            newest = next(iter(self._recent_runs(1)), None)
+            with self._lock:
+                self.away = newest
+                self._run_id = self._log = self._process = self._problem = None
+        return newest
+
+    def _latest(self) -> str | None:
+        newest = next(iter(self._recent_runs(1)), None)
+        return None if newest == self.away else newest
+
     # -- what the page shows -------------------------------------------- #
 
     def about(self) -> dict[str, Any]:
         """What only changes when a run is started."""
         return {
             "runbook": self._runbook_id,
-            "fields": [asdict(self._as_last_time(field)) for field in self._fields],
+            "fields": [_field_for_page(self._as_last_time(field)) for field in self._fields],
             "lists_parameters": self._lists_parameters,
             "resource": self._resource,
             "user": self._user,
@@ -189,20 +216,53 @@ class Driver:
 
     def droids(self) -> dict[str, Any] | None:
         """The choice of AI, if every one is an AI the panel has a droid for."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        run = self._now()["parameters"]
+        if run is None:  # what the last job had, if it can be picked again
+            last = self._last_parameters(field)
+            run = last if last.get(field.name) in [choice.value for choice in field.choices] else {}
+        return {"choices": [_with_usual(shown, choice.connection) for shown, choice in zip(
+                    _field_for_page(field)["choices"], field.choices, strict=True)],
+                "value": run.get(field.name, field.value), "crew": run.get("crew", "")}
+
+    def checks(self) -> dict[str, Callable[[], str]] | None:
+        """How to find out if each droid can be used, for those that say. None if it has
+        no droids."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.check for choice in field.choices if choice.check}
+
+    def models(self) -> dict[str, Callable[[], Sequence[Model]]] | None:
+        """How to find out which models each droid could use, for those that say."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.models for choice in field.choices if choice.models}
+
+    def connections(self) -> dict[str, Connection] | None:
+        """How each droid that has to be told where it is reached is connected."""
+        field = self._droid_field()
+        if field is None:
+            return None
+        return {choice.value: choice.connection for choice in field.choices if choice.connection}
+
+    def _droid_field(self) -> Field | None:
         field = next((field for field in self._fields if field.name == "models"), None)
         if field is None or not field.choices or not {
-                choice.value for choice in field.choices} <= set(READERS):
+                choice.value for choice in field.choices} <= DROIDS:
             return None
-        now = self._now()["parameters"] or {}
-        shown = self._as_last_time(field)
-        return {"choices": [asdict(choice) for choice in field.choices],
-                "value": now.get(field.name, shown.value)}
+        return field
+
+    def _last_parameters(self, field: Field) -> dict[str, str]:
+        """What the newest run was given, if this field is to start as it was then."""
+        newest = self.newest_run() if field.remember else None
+        return newest["run"]["parameters"] if newest else {}
 
     def _as_last_time(self, field: Field) -> Field:
-        if not field.remember:
-            return field
-        newest = self.newest_run()
-        value = newest["run"]["parameters"].get(field.name) if newest else None
+        value = self._last_parameters(field).get(field.name)
         known = value in [choice.value for choice in field.choices]
         return replace(field, value=value) if value is not None and known else field
 
@@ -229,7 +289,7 @@ class Driver:
 
     def newest_run(self) -> Mapping[str, Any] | None:
         """The status of this runbook's newest run, from before the panel opened too."""
-        run_id = next(iter(self._recent_runs(1)), None)
+        run_id = self._latest()
         return self._read_status(run_id) if run_id is not None else None
 
     def pick_up(self, run_id: str) -> None:
@@ -242,7 +302,7 @@ class Driver:
         from before the panel opened. An older one is never used in its place."""
         run_id = self._run_id
         if run_id is None and earlier:
-            run_id = next(iter(self._recent_runs(1)), None)
+            run_id = self._latest()
         status = self._read_status(run_id) if run_id is not None else None
         succeeded = status is not None and status["outcome"] == "succeeded"
         return left_by_run("run", run_id, succeeded, lambda: [])
@@ -259,7 +319,7 @@ class Driver:
         run_id = self._run_id
         last = run_id is None
         if run_id is None:
-            run_id = next(iter(self._recent_runs(1)), None)
+            run_id = self._latest()
         name = f"{run_id}.usage.json"
         if self._log_folder is None or run_id is None or Path(name).name != name:
             return None
@@ -307,7 +367,9 @@ class Driver:
         now = {
             "run_id": run_id, "stage": status["stage"], "stages": status["stages"],
             "resource": status["resource_id"], "parameters": status["run"]["parameters"],
-            "message": status["message"], "buttons": [], "command": None,
+            # The start is the ledger's own word for a failure that is certain.
+            "message": (status["message"] or "").removeprefix("lro-failed: ") or None,
+            "buttons": [], "command": None,
             "for_approval": None,
         }
         if going or status["outcome"] == "busy":
@@ -334,16 +396,28 @@ class Driver:
             return {**now, "state": "waiting", "message": shown["problem"],
                     "for_approval": shown["text"],
                     "buttons": ["new"] if shown["problem"] else ["approve", "new"]}
+        stage = next((s for s in status["stages"] if s["id"] == status["stage"]), None)
         if status["outcome"] == "failed":
-            return {**now, "state": "failed", "buttons": ["carry-on", "new"]}
+            if stage is None or stage["state"] != "failed":
+                return {**now, "state": "failed", "buttons": ["carry-on", "new"]}
+            # The failure is saved, so running again would only stop here again.
+            return {**now, "state": "failed", "buttons": ["new"],
+                    "message": _and_then(now["message"], describe_failed(stage)
+                                         + " Once it's reopened, choose Carry on. "
+                                           "Reopen it with:"),
+                    "command": self._commands.shown("reopen", run_id, f"--stage={stage['id']}")}
         if status["outcome"] == "paused":
             return {**now, "state": "paused", "buttons": ["carry-on", "new"]}
         # Nobody knows how a step ended. One that can be undone is safe to do
         # again. For any other a person has to look first, so no button carries
         # on; the page shows the command to use once they have.
-        stage = next((s for s in status["stages"] if s["id"] == status["stage"]), None)
-        if stage is not None and stage["reversibility"] in ("reversible", "read-only"):
+        # Nothing of this stage has been started: it was reopened, say.
+        if stage is not None and stage["state"] in ("intended", "not-started"):
             return {**now, "state": "unknown", "buttons": ["carry-on", "new"]}
+        if stage is not None and stage["reversibility"] in ("reversible", "read-only"):
+            return {**now, "state": "unknown", "buttons": ["carry-on", "new"],
+                    "message": _and_then(now["message"], f'"{stage["id"]}" can be undone, '
+                                                         "so Carry on does it again.")}
         return {**now, "state": "unknown", "buttons": ["new"],
                 "command": self._commands.shown("status", run_id)}
 
@@ -360,7 +434,8 @@ class Driver:
 
         It is two files read as one: what the command printed, and the log the
         runbook wrote itself, if there is one. `after` is how much of each the
-        page already has."""
+        page already has. New lines come as they are found; from the start, the two
+        are put in the order they happened."""
         with self._lock:
             log, run_id = self._log, self._run_id
         if log is None or run_id is None:
@@ -370,13 +445,37 @@ class Driver:
         restarted = printed.restarted or own.restarted
         if restarted:  # one file began again, so show both from the start
             printed, own = self._read_both(log, run_id, (0, 0))
-        shown = [line for line in printed.lines
-                 if self._log_folder is None or not _ON_THE_TILES.match(line.text)]
+
+        def show(line: LogLine) -> bool:
+            return self._log_folder is None or not _ON_THE_TILES.match(line.text)
+
+        said = [_from_the_run(line) for line in printed.lines]
+        if own.lines and (restarted or not same or after == (0, 0)):
+            lines = in_order(said, own.lines, self._read_trail(run_id), show)
+        else:
+            lines = [*filter(show, said), *own.lines]
         return {
             "log": log.name, "after": (printed.position, own.position),
             "restarted": restarted or not same,
-            "lines": [asdict(line) for line in [*map(_from_the_run, shown), *own.lines]],
+            "lines": [asdict(line) for line in lines],
         }
+
+    def trace(self, after: tuple[int, int]) -> dict[str, Any]:
+        """The same lines, for the Scomp Trace window. It is told the log's whole path."""
+        with self._lock:
+            name = self._log.name if self._log else ""
+        return {**self.lines(name, after), "log": str(self.trace_log() or _NO_RUN)}
+
+    def trace_log(self) -> Path | None:
+        """The log Scomp Trace names: the runbook's own, which has each CLI's stream
+        beside it, or else what the command printed."""
+        with self._lock:
+            log, run_id = self._log, self._run_id
+        name = f"{run_id}.log"
+        if (run_id is not None and self._log_folder is not None and Path(name).name == name
+                and (self._log_folder / name).is_file()):
+            return self._log_folder / name
+        return log
 
     def _read_both(self, log: Path, run_id: str, after: tuple[int, int]) -> tuple[News, News]:
         own = News([], 0, restarted=False)
@@ -428,12 +527,15 @@ class Driver:
     def _relaunch(self, now: Mapping[str, Any]) -> None:
         self._launch(now["run_id"], now["resource"], now["parameters"])
 
-    def _launch(self, run_id: str, resource: str, parameters: Mapping[str, str]) -> None:
+    def _launch(
+        self, run_id: str, resource: str, parameters: Mapping[str, str], trip: str | None = None,
+    ) -> None:
         log = self._log_for(run_id)
         result = _result_file(log)
         line = self._commands.line(
             "run", f"--run-id={run_id}", f"--resource={resource}",
             f"--started-by={self._user}", f"--result-file={result}",
+            *([f"--trip={trip}"] if trip else []),
             *(f"--parameter={name}={value}" for name, value in parameters.items()))
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -462,12 +564,37 @@ class Driver:
         return self._folder / f"{readable}-{hashlib.sha256(both.encode()).hexdigest()[:8]}.log"
 
 
+def _field_for_page(field: Field) -> dict[str, Any]:
+    """The field as the page gets it. A choice's check, models and connection are code, so they
+    stay here."""
+    shown = asdict(replace(field, choices=tuple(
+        replace(choice, check=None, models=None, connection=None) for choice in field.choices)))
+    for choice in shown["choices"]:
+        del choice["check"], choice["models"], choice["connection"]
+    return shown
+
+
+def _with_usual(shown: dict[str, Any], connection: Connection | None) -> dict[str, Any]:
+    """A droid for the page: whether it has a connection, and the model chosen there for the
+    roles that name none."""
+    if connection is not None:
+        usual = connection.usual()
+        for role in shown["crew"]:
+            role["model"] = role["model"] or usual
+    return {**shown, "connects": connection is not None}
+
+
 def _from_the_run(line: LogLine) -> LogLine:
     """Name what Astromech prints. A runbook can also print lines that say who."""
     if line.date:
         return line
-    level = 3 if line.text.startswith("ERROR: ") else 2 if line.text.startswith("WARNING: ") else 1
+    # Python's own log has a name after the word, and Astromech has a colon.
+    level = 3 if re.match("ERROR[: ]", line.text) else 2 if re.match("WARNING[: ]", line.text) else 1
     return replace(line, who=RUN, level=level)
+
+
+def _and_then(message: str | None, more: str) -> str:
+    return f"{message.rstrip('. ')}. {more}" if message else more
 
 
 def _result_file(log: Path) -> Path:
@@ -485,3 +612,8 @@ def _out_of_sight() -> dict[str, Any]:
         return {"creationflags": subprocess.CREATE_NO_WINDOW
                 | subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+def new_id() -> str:
+    """For a run, or for a job's trip through a set."""
+    return f"panel-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"

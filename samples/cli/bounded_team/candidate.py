@@ -36,12 +36,20 @@ def tree_of(work: Path, commit: str) -> str:
 
 def changed_files(work: Path, old: str, new: str) -> list[str]:
     """Every file that differs. A renamed file counts under both names."""
+    if old == new:
+        return []
     return _names(_git(work, "diff-tree", "-r", "-z", "--no-renames", "--name-only", old, new))
 
 
 def ignored_files(work: Path) -> list[str]:
     """Files Git ignores. They are not part of the fingerprint, so there must be none."""
     return _names(_git(work, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"))
+
+
+def all_files(work: Path) -> list[str]:
+    """Every file in the copy now, but those Git ignores."""
+    names = _names(_git(work, "ls-files", "-z", "--cached", "--others", "--exclude-standard"))
+    return sorted(name for name in names if (work / name).is_file())
 
 
 def difference(work: Path, old: str, new: str) -> str:
@@ -113,12 +121,13 @@ def set_aside(work: Path) -> str:
     return branch
 
 
-def bring_back(work: Path, commit: str, tree: str) -> bool:
+def bring_back(work: Path, commit: str, tree: str, now: str) -> bool:
     """Put a job's code back, if the copy was cleared for another job since. A copy
-    with anything else in it is left alone. Returns whether it did."""
+    with anything else in it is left alone. Returns whether it did.
+
+    `now` is the fingerprint of the code as it is now."""
     head = _text(_git(work, "rev-parse", "--verify", "HEAD"))
-    now = tree_id(work)
-    if now != tree_of(work, head) or (head, now) == (commit, tree):
+    if (head, now) == (commit, tree) or now != tree_of(work, head):
         return False
     _git(work, "switch", "--quiet", "--detach", commit)
     put_back(work, changed_files(work, commit, tree), tree)

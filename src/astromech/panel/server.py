@@ -3,14 +3,18 @@
 A press can start real work, so everything but the page's own files needs a key
 made when the panel starts. It is in the address after `#`, which a browser
 never sends to a server, and the page sends it back in a header no other website
-can set.
+can set. A browser that the panel remembers can sign in to be given the key.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import secrets
+import socket
+import sys
+import threading
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -18,28 +22,90 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ..localpage import LocalPageHandler, LocalPageServer
+from ..scomp import ScompServer
 from .board import Board
+from .browsers import Browsers
 from .driver import Refused
+from .limits import DROIDS
 
 _HERE = Path(__file__).parent
 _KEY_HEADER = "X-Astromech-Key"
 _MOST_BYTES = 1_000_000
+_WITHOUT_KEY = ("/challenge", "/sign-in")  # how a page with no key gets it
 
 _PAGES = {
     "/": ("page.html", "text/html; charset=utf-8"),
     "/page.css": ("page.css", "text/css; charset=utf-8"),
+    "/droidhold.css": ("droidhold.css", "text/css; charset=utf-8"),
     "/hologram.js": ("hologram.js", "text/javascript; charset=utf-8"),
+    "/droidmachine.js": ("droidmachine.js", "text/javascript; charset=utf-8"),
+    "/droidhologram.js": ("droidhologram.js", "text/javascript; charset=utf-8"),
+    "/droidhold.js": ("droidhold.js", "text/javascript; charset=utf-8"),
+    "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
+    "/modelpicker.css": ("modelpicker.css", "text/css; charset=utf-8"),
+    "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
+    "/bay.css": ("bay.css", "text/css; charset=utf-8"),
+    "/bay.js": ("bay.js", "text/javascript; charset=utf-8"),
+    "/remember.js": ("remember.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
-    **{f"/parts/{part.name}": (f"parts/{part.name}", "image/webp")
-       for part in (_HERE / "parts").glob("*.webp")},
+    "/splash.js": ("splash.js", "text/javascript; charset=utf-8"),
+    "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
+    "/worker.js": ("worker.js", "text/javascript; charset=utf-8"),
+    "/away.html": ("away.html", "text/html; charset=utf-8"),
+    "/away.css": ("away.css", "text/css; charset=utf-8"),
+    "/away.js": ("away.js", "text/javascript; charset=utf-8"),
+    **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
+       for ending, kind in (("webp", "image/webp"), ("png", "image/png"), ("mp3", "audio/mpeg"))
+       for part in (_HERE / "parts").glob(f"*.{ending}")},
 }
 
 
 class PanelServer(LocalPageServer):
-    def __init__(self, board: Board, port: int = 0) -> None:
+    def __init__(
+        self, board: Board, port: int = 0, browsers: Browsers | None = None,
+        usual_port: int | None = None,
+    ) -> None:
+        # Set first: a port that is taken closes the server from inside the next line.
+        self._trace: ScompServer | None = None
+        self._tracing = threading.Lock()
         super().__init__(port, _Handler)
         self.board = board
         self.key = secrets.token_urlsafe(32)
+        self.browsers = browsers
+        self.usual = self.server_port == usual_port
+
+    def remembering(self) -> dict[str, Any]:
+        """What the page needs to offer to remember it."""
+        if self.browsers is None:
+            return {"usual": False, "panel": "", "browsers": []}
+        panel, browsers = self.browsers.listing()
+        return {"usual": self.usual, "panel": panel, "browsers": browsers}
+
+    def scomp_url(self) -> str:
+        """Where Scomp Trace shows the current run. It starts the first time it's asked
+        for, and follows the panel from one run to the next."""
+        with self._tracing:
+            if self._trace is None:
+                self._trace = ScompServer(
+                    lambda: self.board.trace_log() or Path("no-run-yet"),
+                    secret=secrets.token_urlsafe(16), read=self.board.trace)
+                threading.Thread(target=self._trace.serve_forever, daemon=True).start()
+            return self._trace.page_url
+
+    def server_close(self) -> None:
+        with self._tracing:
+            if self._trace is not None:
+                self._trace.shutdown()
+                self._trace.server_close()
+                self._trace = None
+        super().server_close()
+
+    def server_bind(self) -> None:
+        # On Windows another program could ask to share this port, and be sent the
+        # key. This keeps the port to the panel.
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     @property
     def private_url(self) -> str:
@@ -59,12 +125,15 @@ class _Handler(LocalPageHandler):
             name, kind = _PAGES[address.path]
             self.send(200, kind, (_HERE / name).read_bytes())
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
-                                  "/picture", "/image", "/limits"):
+                                  "/picture", "/image", "/limits", "/models", "/checks",
+                                  "/connection", "/remembering"):
             self.send(404, "text/plain", b"Not found")
         elif self._has_key():
             board = self.server.board
             asked = parse_qs(address.query)
-            if address.path == "/about":
+            if address.path == "/remembering":
+                self._answer(self.server.remembering)
+            elif address.path == "/about":
                 self._answer(board.about)
             elif address.path == "/sets":
                 self._answer(board.sets)
@@ -79,6 +148,15 @@ class _Handler(LocalPageHandler):
             elif address.path == "/limits":
                 ai = asked.get("of", [""])[0]
                 self._answer(lambda: board.limits.of(ai))
+            elif address.path == "/models":
+                ai = asked.get("of", [""])[0]
+                self._answer(lambda: board.models(ai))
+            elif address.path == "/checks":  # it never waits for them
+                again = asked.get("ask") == ["1"]
+                self._answer(lambda: board.checks(again))
+            elif address.path == "/connection":
+                droid = asked.get("of", [""])[0]
+                self._answer(lambda: board.connection(droid))
             elif address.path == "/files":
                 name = asked.get("parameter", [""])[0]
                 self._answer(lambda: board.files(name))
@@ -98,29 +176,73 @@ class _Handler(LocalPageHandler):
         # Read it even if it will be refused. Hanging up on an unread request
         # can lose the answer that says why.
         body = self._body()
-        if self.refuse_other_hosts() or not self._has_key():
+        if self.refuse_other_hosts():
+            return
+        path = urlsplit(self.path).path
+        if path in _WITHOUT_KEY:
+            self._sign_in(path, body)
+            return
+        if not self._has_key():
             return
         # Browsers say which site a press came from.
         origin = self.headers.get("Origin")
-        if origin is not None and origin not in [f"http://{h}" for h in self.own_hosts()]:
+        if origin is not None and origin not in self._own_origins():
             self._say(403, "The panel only takes presses from its own page")
             return
         if body is None:
             self._say(400, "That is not something the panel's page sends")
             return
-        press = self._press(urlsplit(self.path).path, body)
+        press = self._press(path, body)
         if press is None:
             self._say(400, "That is not something the panel's page sends")
             return
         self._answer(press)
+
+    def _own_origins(self) -> list[str]:
+        return [f"http://{h}" for h in self.own_hosts()]
+
+    def _sign_in(self, path: str, body: dict[str, Any] | None) -> None:
+        # Unlike a press, these have no key, so they must say they came from the page.
+        if self.headers.get("Origin") in self._own_origins():
+            if body is None:
+                self._say(400, "That is not something the panel's page sends")
+                return
+            browsers = self.server.browsers
+            if browsers is not None:
+                if path == "/challenge":
+                    self._answer(browsers.challenge)
+                    return
+                if browsers.sign_in(body.get("browser"), body.get("number"), body.get("proof")):
+                    self._answer(lambda: {"key": self.server.key})
+                    return
+        self._say(403, "The panel didn't sign this browser in")
 
     def _press(self, path: str, body: dict[str, Any]) -> Callable[[], object] | None:
         board = self.server.board
         run_id, stage = body.get("run_id"), body.get("stage")
         parameters, resource = body.get("parameters"), body.get("resource")
         page, at, name = body.get("page"), body.get("at"), body.get("name")
+        if path == "/scomp":
+            return lambda: {"url": self.server.scomp_url()}
+        browsers = self.server.browsers
+        secret, browser = body.get("secret"), body.get("browser")
+        if (path == "/remember" and browsers is not None and isinstance(secret, str)
+                and re.fullmatch(r"[0-9a-f]{64}", secret)):
+            return lambda: browsers.remember(secret)
+        if path == "/forget" and browsers is not None and isinstance(browser, str):
+            return lambda: browsers.forget(browser)
         if path == "/pick" and isinstance(name, str):
             return lambda: board.pick(name)
+        droid, crew = body.get("droid"), body.get("crew")
+        if (path == "/keep-crew" and isinstance(droid, str) and droid in DROIDS
+                and isinstance(crew, str)):
+            return lambda: board.keep_crew(droid, crew)
+        given, model = body.get("given"), body.get("model")
+        if (path == "/connect" and isinstance(droid, str) and isinstance(given, dict)
+                and all(isinstance(text, str) for text in given.values())):
+            return lambda: board.connect(droid, given)
+        if path == "/choose-model" and isinstance(droid, str) and isinstance(model, str):
+            return lambda: board.choose_model(droid, model)
         version, number = body.get("version"), body.get("id")
         if type(version) is int:
             if path == "/delete-group" and type(number) is int:
@@ -134,6 +256,8 @@ class _Handler(LocalPageHandler):
                     version, number, name, [(one, value) for one, value in variables],
                     image, use)
         elif type(page) is int:
+            if path == "/new-job":
+                return lambda: board.new_job(page)
             if path == "/choose" and type(at) is int:
                 return lambda: board.choose(page, at)
             if path == "/environment" and isinstance(name, str):
@@ -210,9 +334,30 @@ def _is_use(given: object) -> bool:
             and isinstance(given["runbook"], str | None))
 
 
-def serve(board: Board, port: int, open_browser: bool, say: Callable[[str], None]) -> None:
-    """Serve the panel until Ctrl+C."""
-    with PanelServer(board, port) as server:
+def _open(
+    board: Board, port: int, say: Callable[[str], None], or_any: bool,
+    browsers: Browsers | None, usual_port: int | None,
+) -> PanelServer:
+    try:
+        return PanelServer(board, port, browsers, usual_port)
+    except OSError as error:
+        # Windows says "not allowed" for a port that a program has to itself.
+        if error.errno not in (errno.EADDRINUSE, errno.EACCES):
+            raise
+        if not or_any:
+            raise OSError(f"port {port} is taken or not allowed. Give another --port, "
+                          "or leave it off") from error
+    server = PanelServer(board, 0, browsers, usual_port)
+    say(f"Port {port} is taken, so the panel is using port {server.server_port} this time.")
+    return server
+
+
+def serve(
+    board: Board, port: int, open_browser: bool, say: Callable[[str], None],
+    or_any: bool = False, browsers: Browsers | None = None, usual_port: int | None = None,
+) -> None:
+    """Serve the panel until Ctrl+C. `or_any` uses any free port if `port` is taken."""
+    with _open(board, port, say, or_any, browsers, usual_port) as server:
         say(f"The panel is at {server.private_url}")
         say("Keep that address to yourself: it can start and approve runs. "
             "Ctrl+C closes the panel; a run that is going carries on.")

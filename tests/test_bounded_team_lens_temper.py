@@ -160,11 +160,12 @@ def test_invalid_review_inputs_stop_before_any_reviewer_starts(
     assert not review_run.file("lens-temper.json").exists()
 
 
-@pytest.mark.parametrize("provider", [CLAUDE_CODE, CODEX])
+@pytest.mark.parametrize("provider,changes", [
+    (CLAUDE_CODE, "lens-reviewer=claude-mine:low"), (CODEX, "lens-reviewer=gpt-mine:low")])
 def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
-    review_run: ReviewRun, monkeypatch: pytest.MonkeyPatch, provider: str,
+    review_run: ReviewRun, monkeypatch: pytest.MonkeyPatch, provider: str, changes: str,
 ) -> None:
-    review_run.parameters["models"] = provider
+    review_run.parameters |= {"models": provider, "crew": changes}
     fingerprint = review_run.written = review_run.save_contract()
     contract = review_run.file("contract.json").read_bytes()
     contract_md = review_run.file("contract.md").read_bytes()
@@ -177,7 +178,8 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
 
     def transport(command: Sequence[str], prompt: str, role: Role, folder: Path,
                   add: Callable[[str], None], environment: Mapping[str, str]) -> str:
-        assert role == replace(crew(provider).lens_reviewer, speaker=role.speaker, progress=False)
+        assert role == replace(
+            crew(provider, changes).lens_reviewer, speaker=role.speaker, progress=False)
         assert folder == review_run.work
         assert command[command.index("--model") + 1] == role.model
         if provider == CODEX:
@@ -258,7 +260,7 @@ def test_reviewers_are_independent_parallel_and_use_the_read_only_planner(
     usage = json.loads(review_run.file("usage.json").read_bytes())
     assert usage == {"agents": {"Lens Temper": 36}, "read": 40, "cached": 12, "limit": None}
     approval = review_run.approval()
-    assert f"By {crew(provider).lens_reviewer.model}." in approval
+    assert f"By {crew(provider, changes).lens_reviewer.model}." in approval
     ordered = ["Critical (test-strategy)", "Major (risk)", "Minor (implementation)",
                "Questions for you", "Ask the owner", "# Contract"]
     positions = [approval.index(text) for text in ordered]
@@ -324,6 +326,7 @@ def test_git_problems_stop_the_run_after_all_reviews(
     assert not review_run.outputs and not review_run.file("lens-temper.json").exists()
 
 
+@pytest.mark.io
 def test_plan_shows_questions_even_without_findings_and_leaves_the_owner_to_approve(
     tmp_path: Path, lens_folder: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

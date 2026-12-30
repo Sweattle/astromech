@@ -50,7 +50,7 @@ returns one; the current directory is searched first).
 | `repin` | Approver escape: accept that the runbook's code changed since the run began, with `--by` and `--reason` (both required). Writes a `Repin` to the approvals table and a `runbook-repin-recorded` audit record; the next `run` moves the pin. Insert-only (outcome `already-repinned`); `not-needed` if nothing changed. 64 for a finished run or a run with no pin. | 0 |
 | `audit` | Print the run's audit trail and `verify_chain` it. Sets output variable `auditHeadHash`. | 0 intact, 1 broken, missing or empty |
 | `reopen` | Operator escape: take the resource's lease and `OperationLedger.reopen` a stuck or failed `--stage`, with `--reason` and `--by`. An irreversible stage also needs `--confirm-irreversible`. Marks the run "needs a look" until it is run again. | 0, or 4 if busy |
-| `ui` | The panel: serve a page on `127.0.0.1` that runs one `--runbook`, or a runbook set (`--set FILE`, or one picked on the page from `--sets FOLDER`), until Ctrl+C. It starts `run`, `pause` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--parameter` and `--parameters-file` fill in the page and start nothing; `--run-id` opens an existing run. A set can use [variable groups](user-guide.md#variable-groups), kept in `variable-groups.json` beside the SQLite file. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or 64 |
+| `ui` | The panel: serve a page on `127.0.0.1` that runs one `--runbook`, or a runbook set (`--set FILE`, or one picked on the page from `--sets FOLDER`), until Ctrl+C. It starts `run`, `pause` and `approve` as programs of their own, with this command's settings, so a run outlives it. `--resource`, `--parameter` and `--parameters-file` fill in the page and start nothing; `--run-id` opens an existing run. A set can use [variable groups](user-guide.md#variable-groups), kept in `variable-groups.json` beside the SQLite file. `--log-folder` adds the lines of `<run id>.log` in that folder to the page's log, with who said each one. Every request but the page's own files needs the key in the printed address, except the two that sign in a [remembered browser](user-guide.md#open-the-panel). `--forget-browsers` forgets them all and stops without opening the panel. The store defaults to `sqlite`, and any other is refused (64). `--port`, `--no-browser`. | 0 when closed, or when the browsers are forgotten, or 64 |
 | `scomp` | Scomp Trace: serve a live log as a web page on `127.0.0.1` until Ctrl+C. Takes a log file, or a folder (its newest `.log`). Needs no runbook or store, and only reads. `--port`, `--no-browser`. | 0, or 64 for no such log or a port in use |
 | `groups` | `list`, `show`, `create`, `set`, `remove`, `rename`, `delete` (`--even-if-used`) and `use` (`--set FILE` with `--everything`, `--name RUNBOOK` or `--unused`) the [variable groups](user-guide.md#variable-groups). Needs no runbook or run store; `--store` defaults to `sqlite`. | 0, or 64 |
 
@@ -141,7 +141,8 @@ stage started with a plain REST call (no SDK poller):
 | `PollsOperation` | `operation_status(ctx, url) -> OperationStatus` | GET a URL the stage saved with `ctx.save_operation` and say how the operation is getting on. `operations.arm_operation_status(status_code, body)` reads Azure's answer. |
 | `BusyCheck` | `busy(ctx) -> bool \| None` | `True` while the resource is mid-change, `False` once settled, `None` if it cannot tell. Read-only. The fallback when no URL was saved or it cannot be read. A non-bool answer raises `TypeError`. |
 
-`stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none).
+`stage_busy(handler, ctx)` asks a handler's busy check (`None` if it has none). An answer
+other than `True`, `False` or `None` raises `operations.BadBusyAnswer`, a `TypeError`.
 
 A gated stage's handler can have `approval_needed(ctx) -> bool` (`AsksIfNeeded`).
 `False` passes the stage over: nobody is asked and `act` isn't called. Anything else,
@@ -151,7 +152,9 @@ an error too, asks for approval. It must only read.
 
 `runbook_id`, `run_id`, `resource_id`, `stage`, `parameters: Mapping[str, str]`,
 `fencing_token`, `ensure_lease()` (raises `LeaseLostError` if the lease is
-gone; call it between side effects inside a long `act`), and
+gone, or `LeaseCheckError` if the store could not be asked; call it between side effects
+inside a long `act`), `ensure_lease_in_date()` (looks only at the clock, so it never waits
+for the store; use it to stop work that is under way), and
 `record_output(StageOutput(exit_codes=(), digests=(), text=None, nothing_to_do=False, sent_back=False))`, which puts
 those on the stage's terminal audit record (`native_exit_codes`,
 `artifact_digests`, and `text` added to `after_state`). `nothing_to_do=True` says the
@@ -266,7 +269,7 @@ read or written when the run starts, nothing is done.
 | `RunOutcome` | `exit_code` | Meaning |
 | --- | --- | --- |
 | `SUCCEEDED` | 0 | Every stage completed. |
-| `FAILED` | 1 | A stage failed (post-condition, provider rejection, pre-issuance rejection, policy drift). |
+| `FAILED` | 1 | A stage failed (post-condition, provider rejection, pre-issuance rejection, policy drift). A re-run retries a pre-issuance rejection. A stage whose ledger record is `FAILED` stops every re-run until it is `reopen`ed. |
 | `WAITING_FOR_APPROVAL` | 2 | Stopped at a gated stage; record an `Approval`, then re-run. |
 | `INDETERMINATE` | 3 | A stage's outcome is unknown. `message` says whether a re-run resumes it or an operator must reconcile and `reopen`. |
 | `LEASE_LOST` | 3 | This worker lost its lease part way and stopped. The run record is left to the new holder. |
@@ -389,7 +392,9 @@ Entering starts a daemon thread that renews every `renew_every` (default
 | Member | Description |
 | --- | --- |
 | `beat() -> bool` | Renew once. A refused renewal (`FencingError`) marks the lease lost for good; other errors are logged and tolerated. |
-| `ensure_held()` | **Raises** `LeaseLostError` if a renewal was refused, the lease has expired locally, or the store no longer shows this lease (`FencedLock.is_held`). |
+| `ensure_held()` | **Raises** `LeaseLostError` if a renewal was refused, the lease has expired locally, or the store no longer shows this lease (`FencedLock.is_held`); `LeaseCheckError` if the store could not be read. The check before `act` treats that as "nothing started, safe to re-run". |
+| `ensure_in_date()` | **Raises** `LeaseLostError` if the lease is known to be lost or is about to run out. Only looks at the clock, so it answers on time even while a store call hangs. |
+| `ensure_not_lost()` | The same, but a failed read is logged and tolerated while the lease is in date. For waiting on work already under way. |
 | `lease`, `fencing_token`, `lost` | Current lease, its token, and whether it is lost. |
 
 ---
@@ -423,9 +428,65 @@ default must be one of them, or it raises `ValueError`.
 
 ### `Choice` (frozen dataclass)
 
-`Choice(value: str, name: str = "", description: str = "")`
+`Choice(value: str, name: str = "", description: str = "", details: Details = Details(), check: Callable[[], str] | None = None, crew: tuple[CrewRole, ...] = (), models: Callable[[], Sequence[Model]] | None = None, connection: Connection | None = None)`
 
-One value a parameter can have. `value` is what a run gets; the panel shows the other two.
+One value a parameter can have. `value` is what a run gets; the panel shows the others.
+`check` returns what stops it from being used here and what to do, or `""`. The panel calls
+it in the background and holds **Run** on a problem. It should raise if it can't tell.
+`crew` and `models` are for the model picker: the roles, and a function that returns the models
+they could have. It should raise or return an empty list if it can't tell.
+`connection` is for an AI that has to be told where it is reached. The model picker then has a
+place to connect it, and a role in `crew` whose `model` is `""` uses the one chosen there.
+
+### `Connection` (protocol)
+
+What the panel needs of a connection. It draws what the `Link` says, and knows nothing else.
+
+- `usual() -> str` is the model that was chosen, or `""`. It must be quick.
+- `show() -> Link` is where the connection has got to.
+- `connect(given: Mapping[str, str]) -> Link` uses what was typed: each `Box`'s name and text.
+  An empty secret box leaves what was kept.
+- `choose(model: str) -> Link` has that model do the work.
+
+The last three can take seconds. They say what went wrong in the `Link`, and don't raise.
+`astromech.connections` keeps what was typed, in one file. On Linux and macOS only its owner
+can read it. On Windows it has the permissions of the folder it is in, so others who can read
+that folder can read it, and keys in it are plain text. It is read and written with
+`kept(section)` and `keep({section: values})`. The panel says where that file is, in
+`ASTROMECH_DROID_CONNECTIONS`.
+
+### `Link` and `Box` (frozen dataclasses)
+
+`Link(on: bool, brief: str, says: str, boxes: tuple[Box, ...] = (), models: tuple[Model, ...] = (), model: str = "", risk: Risk = "", note: str = "")`
+
+`Box(name: str, label: str, value: str = "", secret: bool = False, kept: bool = False, hint: str = "")`
+
+A `Link` is `on` when the AI can be used. `boxes` are what to type about where it is, and
+`models` are those it has there. Never put a secret in a `Box`: `kept` says that there is one.
+
+`Risk` is `Literal["", "some", "high"]`, and `risk` colours the lamp while the AI can still be
+used: `""` is green, `"some"` yellow and `"high"` red. `note` is what else is worth knowing,
+drawn under `says`.
+
+### `CrewRole` (frozen dataclass)
+
+`CrewRole(value: str, name: str, description: str, model: str, effort: str, reviews: str = "", ai: str = "")`
+
+One role in a choice's `crew`, with its usual model and effort. `value` is what the `crew`
+parameter calls it. `reviews` is the role whose work it judges. `ai` is the choice whose model
+it is, for a team that can mix them.
+
+### `Model` (frozen dataclass)
+
+`Model(value: str, name: str, description: str = "", efforts: tuple[str, ...] = (), newer: str = "")`
+
+A model an AI has. `newer` is the `value` of the newest version, if this isn't that one.
+
+### `Details` (frozen dataclass)
+
+`Details(title: str = "", maker: str = "", rows: tuple[tuple[str, ...], ...] = (), note: str = "")`
+
+More about a choice, for the Droid hold's hologram. Each row is a line of up to three columns.
 
 ### `OperationState` (Enum)
 
@@ -907,7 +968,12 @@ Execute one operation under the irreversible-op contract. In order:
    first, then the busy check. **Still running** → wait (`pause`), and raise
    `StillRunning` when the time is up (the Runner reports `PAUSED`). **Succeeded** →
    finalise through the post-condition gate. **Failed** → `FAILED`
-   (`operation-failed: ...`). **Settled** (busy check says idle) with the change not
+   (`operation-failed: ...`). **Could not be asked** (`UNKNOWN`: throttled, no
+   connection) → asked again. Once the URL has said "running", until it gives a clear
+   answer or the time is up. Otherwise three times in a row, then the busy check decides;
+   without one the record completes if it shows `desired_state` and is otherwise left
+   `IN_PROGRESS`. **Gone** (`GONE`: 404 or 410) → the busy check and `observe` decide.
+   **Settled** (busy check says idle) with the change not
    there, or **nothing could be asked** → left **`IN_PROGRESS`** (surfaced
    `INDETERMINATE`) with the reason noted; it is **never** re-invoked and **never**
    marked `FAILED` on a guess. A reversible stage with nothing in flight simply retries.
@@ -961,7 +1027,7 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | `args` | Fixed arguments, passed as they are. No shell is involved. |
 | `busy_check` | A read-only script whose last non-empty line is `busy` or `idle` (anything else, or a non-zero exit, raises `CheckFailed`). Pinned with the runbook. `ScriptStage.busy(ctx)` runs it; `None` without one. |
 | `check`, `want` | Both or neither. `check` is a script whose **last non-empty line of stdout** is the observed state; `want` is the state wanted, a string or a function of the `StageContext` such as `from_parameter("value", "on")`. Without them `desired` is `None`: the stage runs at most once. |
-| `timeout` | Seconds before the script is killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
+| `timeout` | Seconds before the script and everything it started are killed (`ScriptTimeout`, outcome unknown). `None` for no limit. |
 | `env`, `cwd` | Extra environment variables (not secrets), and the working directory (default: the current one). A name from `WITHHELD_VARIABLES` given in `env` is passed on as given. |
 
 | What happens | Result |
@@ -970,8 +1036,14 @@ a Python, PowerShell 7, Bash or single-file C# script instead of a class.
 | exit not 0 | `ProviderTerminalFailure("script x exited N: <end of stderr>")` → `FAILED`. |
 | interpreter not found, launch fails | `ScriptLaunchError` (a `PreIssuanceFailure`) → `FAILED`, safe to re-run. |
 | file no longer matches the pin | `ScriptPinError` (a `PreIssuanceFailure`), checked right before each run of the script or the check. |
-| timeout, lease lost mid-script | the script is killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
+| timeout, lease lost mid-script | the script and everything it started are killed; outcome unknown (`INDETERMINATE`; an irreversible stage is never run again). |
+| lease can't be read mid-script | the script runs on; it is stopped only if the lease is lost or runs out. |
+| Ctrl+C, SIGTERM, SIGHUP or SIGQUIT to Astromech (not Windows) | the script and everything it started get SIGTERM and five seconds to tidy up, then are killed; Astromech exits. Ctrl+Z does nothing while a script runs. |
 | check exits not 0 | `CheckFailed`: the state is unknown, the stage stops `INDETERMINATE`. |
+
+Two kinds of program can outlive the script on Linux and macOS: one that moves itself to
+another session (`setsid`), and one that runs as another user (`sudo`). The log warns about
+the second.
 
 The script gets `ASTROMECH_PARAMETER_<NAME>` for each run parameter (`parameter_variable(name)`
 gives the name), and `ASTROMECH_RUNBOOK_ID`, `ASTROMECH_RUN_ID`, `ASTROMECH_STAGE`,

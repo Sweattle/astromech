@@ -15,6 +15,8 @@ class LocalPageServer(ThreadingHTTPServer):
     """Port 0 means any free port; `url` says which it got."""
 
     daemon_threads = True
+    # A page asks for all its files at once, and the usual 5 waiting is too few on Windows.
+    request_queue_size = 64
     # On Windows, reusing an address would let two programs share one port.
     allow_reuse_address = sys.platform != "win32"
 
@@ -29,6 +31,8 @@ class LocalPageServer(ThreadingHTTPServer):
 class LocalPageHandler(BaseHTTPRequestHandler):
     server: LocalPageServer
     page_name = "This page"
+    # The page may only use its own files, so text in a log can't load anything.
+    policy = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 
     def own_hosts(self) -> tuple[str, str]:
         port = self.server.server_port
@@ -51,9 +55,7 @@ class LocalPageHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        # The page may only use its own files, so text in a log can't load anything.
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", self.policy)
         self.end_headers()
         self.wfile.write(body)
 

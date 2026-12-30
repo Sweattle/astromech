@@ -24,6 +24,8 @@ from astromech.runner import RunOutcome, Runbook, Runner, RunResult
 from tests.test_runner import TTL, Env
 from tests.test_scripts import _approve, _has, _record, _run, _sample
 
+pytestmark = pytest.mark.io
+
 SAMPLES = [
     ("samples.cli.cosmos_failover_python", "python"),
     ("samples.cli.cosmos_failover_pwsh", "pwsh"),

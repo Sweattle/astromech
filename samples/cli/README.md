@@ -9,6 +9,7 @@ sample in the language you use.
 | Sample | What it does | Language | Needs |
 | --- | --- | --- | --- |
 | [hello](#hello) | Sets a value in a local JSON file | Python classes | nothing extra |
+| [region_failover](region_failover/runbook.py) | Pretends to move a region, to see a longer runbook on the panel | Python classes | nothing extra |
 | [script_python](#the-json-file-samples) | Same as hello, as scripts | Python scripts | nothing extra |
 | [script_pwsh](#the-json-file-samples) | Same as hello, as scripts | PowerShell 7 | `pwsh` |
 | [script_csharp](#the-json-file-samples) | Same as hello, as scripts | C# (single file) | .NET 10 SDK |
@@ -19,7 +20,7 @@ sample in the language you use.
 
 ## Before you start
 
-1. Install Astromech from the repo root: `pip install -e .`
+1. [Install Astromech](../../docs/user-guide.md#1-install).
 2. Run every command below **from the repo root**, so `samples.cli.<name>` can be found.
 3. Check that it works. This only lists the stages, so it needs no storage:
 
@@ -27,27 +28,22 @@ sample in the language you use.
    astromech plan --runbook samples.cli.hello:runbook
    ```
 
-4. Astromech keeps its state in Azure Table Storage. To try a real run on your
-   own machine, start [Azurite](https://github.com/Azure/Azurite) (the local
-   storage emulator) and point Astromech at it. These settings also keep the
-   audit trail in a local file, which is fine for trying things out.
-
-   Bash:
+4. Keep the state in a local file, so you don't need an Azure account:
 
    ```bash
-   export ASTROMECH_TABLE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
-   export ASTROMECH_AUDIT_STORE=file
+   export ASTROMECH_STORE=sqlite     # PowerShell: $env:ASTROMECH_STORE = "sqlite"
    ```
 
-   PowerShell:
+   [The SQLite store](../../docs/user-guide.md#the-sqlite-store) says what that
+   file does and doesn't protect. To try the Azure stores instead, use
+   [Azurite](../../docs/user-guide.md#try-the-azure-stores-on-azurite).
 
-   ```powershell
-   $env:ASTROMECH_TABLE_CONNECTION_STRING = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;"
-   $env:ASTROMECH_AUDIT_STORE = "file"
-   ```
+To run a sample in your browser instead, open it in
+[the panel](../../docs/user-guide.md#the-panel). It needs no settings:
 
-   The account key above is Azurite's public, built-in development key, not a
-   secret.
+```bash
+astromech ui --runbook samples.cli.hello:runbook
+```
 
 ## The az account guard
 
@@ -306,7 +302,7 @@ steps.
 
 | You see | What it means | What to do |
 | --- | --- | --- |
-| Exit 1 | A stage failed. The reason is printed | Fix the cause, then run the same run id again |
+| Exit 1 | A stage failed. The reason is printed | Fix the cause. If the stage shows as `FAILED`, reopen it with the command it prints. Then run the same run id again |
 | Exit 2 | Waiting for approval | Run `astromech approve`, then `run` again |
 | Exit 3 | Outcome unknown: a stage started and never reported back | Check the real system. If nothing changed, `astromech reopen --stage <stage> --reason "..." --confirm-irreversible`, then run again |
 | Exit 4 | Another run holds the resource | Wait, then try again |

@@ -59,7 +59,7 @@ class RunRecord:
     contract: str  # the contract's fingerprint
     retries_used: int = 0  # over the whole job, not for each question
     dollars: float = 0  # what the calls cost at list price, as far as they said
-    tokens: int = 0  # what Codex used instead, as it doesn't say what it costs
+    tokens: int = 0  # what an AI that doesn't say what it costs used instead
 
     def save(self, path: Path) -> None:
         write_whole(path, (json.dumps(asdict(self), indent=2) + "\n").encode("utf-8"))

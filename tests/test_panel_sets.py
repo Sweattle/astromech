@@ -19,7 +19,7 @@ from astromech.panel.sets import list_sets, load_set
 
 RUNBOOK = '''
 from pathlib import Path
-from astromech.models import Parameter, Stage
+from astromech.models import Choice, CrewRole, Parameter, Stage
 from astromech.runner import Runbook, StageOutput
 
 class Step:
@@ -46,6 +46,11 @@ askagain = Runbook("askagain", [
     (Stage("open"), Ask("opened")), (Stage("again"), Idle("never")),
     (Stage("merge", gated=True), Step("merged"))], parameters=PARAMETERS)
 change = Runbook("change", [(Stage("swap", gated=True), Step("swapped"))], parameters=PARAMETERS)
+plan = Runbook("plan", [(Stage("look"), Step("looked"))], parameters=[
+    Parameter("models", "Which AI.", choices=(
+        Choice("ClaudeCode"),
+        Choice("Codex", crew=(CrewRole("coder", "Coder", "Codes", "sol", "high"),)))),
+    Parameter("crew", "Its models.")])
 '''
 
 SET: dict[str, Any] = {
@@ -208,6 +213,7 @@ def test_a_folder_says_it_is_not_a_set(open_panel: Open, folder: Path) -> None:
 
 # Using one
 
+@pytest.mark.io
 def test_picking_a_set_an_environment_and_running_it(open_panel: Open, folder: Path) -> None:
     board = open_panel_with_two(open_panel, folder)
     assert board.now()["state"] == "empty" and board.now()["buttons"] == []
@@ -251,6 +257,7 @@ def _with_run(folder: Path, **changes: Any) -> Path:
     ], **changes)
 
 
+@pytest.mark.io
 def test_a_box_can_use_the_run_before_it(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder, environments={}, variables={"Region": "west", "Account": "db"})
     board = open_panel(f"--set={path}")
@@ -273,6 +280,7 @@ def test_a_box_can_use_the_run_before_it(open_panel: Open, folder: Path) -> None
     _wait(board, "waiting")
 
 
+@pytest.mark.io
 def test_a_reopened_panel_goes_on_from_where_the_set_was(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder, environments={}, variables={"Region": "west", "Account": "db"})
     board = open_panel(f"--set={path}")
@@ -300,6 +308,7 @@ def test_a_reopened_panel_goes_on_from_where_the_set_was(open_panel: Open, folde
     assert (fresh["run_id"], fresh["state"]) == (None, "ready")
 
 
+@pytest.mark.io
 def test_one_environment_never_uses_a_run_from_another(open_panel: Open, folder: Path) -> None:
     path = _with_run(folder)
     board = open_panel(f"--set={path}")
@@ -329,6 +338,7 @@ def test_an_unfinished_run_is_not_passed_over_for_an_older_one() -> None:
     assert driver.last_finished(earlier=False) is None
 
 
+@pytest.mark.io
 def test_a_hidden_parameter_gets_no_box_but_is_still_used(open_panel: Open, folder: Path) -> None:
     check = {**SET["runbooks"][0], "hide": ["account", "file", "resource"],
              "parameters": {"account": "$(Account)", "file": "plain.txt"}}
@@ -343,6 +353,7 @@ def test_a_hidden_parameter_gets_no_box_but_is_still_used(open_panel: Open, fold
     assert done["resource"] == "test-db"
 
 
+@pytest.mark.io
 def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     open_panel: Open, folder: Path,
 ) -> None:
@@ -371,6 +382,7 @@ def test_a_hidden_parameter_that_has_no_value_yet_keeps_run_off(
     assert now["parameters"]["file"] == now["hidden"]["file"] == f"out/{run}.json"
 
 
+@pytest.mark.io
 def test_a_run_hands_its_fingerprint_to_the_next_runbook(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     ask = {**check, "name": "Ask", "runbook": "MODULE:ask"}
@@ -388,6 +400,7 @@ def test_a_run_hands_its_fingerprint_to_the_next_runbook(open_panel: Open, folde
     assert _wait(board, "waiting")["parameters"]["file"] == "abc123"
 
 
+@pytest.mark.io
 def test_a_run_that_recorded_no_fingerprint_is_said(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     change = {**change, "hide": ["file"],
@@ -401,6 +414,7 @@ def test_a_run_that_recorded_no_fingerprint_is_said(open_panel: Open, folder: Pa
     assert board.now()["needs"] == "Check's last run left no fingerprint"
 
 
+@pytest.mark.io
 def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     path = _write(folder, environments={}, variables={"Region": "west", "Account": "db"}, runbooks=[
@@ -428,6 +442,7 @@ def test_the_page_shows_the_text_a_run_works_from(open_panel: Open, folder: Path
     assert board.shown(str(path)) == {"text": "Say hello."}  # what is typed doesn't count
 
 
+@pytest.mark.io
 @pytest.mark.parametrize("value", ["$(Region).txt", "west.txt"])
 def test_a_tick_box_gives_the_sets_value_or_nothing(
     open_panel: Open, folder: Path, value: str,
@@ -450,6 +465,7 @@ def test_a_tick_box_gives_the_sets_value_or_nothing(
         assert ready["run_id"] is None and ready["parameters"] is None
 
 
+@pytest.mark.io
 def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Path) -> None:
     path = _write(folder)
     board = open_panel(f"--set={path}")
@@ -482,6 +498,7 @@ def test_one_press_goes_on_until_a_person_is_needed(open_panel: Open, folder: Pa
     _wait(board, "waiting")
 
 
+@pytest.mark.io
 def test_the_next_runbook_waits_if_a_box_is_empty(open_panel: Open, folder: Path) -> None:
     check, change = SET["runbooks"]
     board = open_panel(f"--set={_write(folder, runbooks=[check, {**change, 'parameters': {}}])}")
@@ -493,6 +510,7 @@ def test_the_next_runbook_waits_if_a_box_is_empty(open_panel: Open, folder: Path
     assert (now["state"], now["message"], now["buttons"]) == ("ready", None, ["start"])
 
 
+@pytest.mark.io
 def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     open_panel: Open, folder: Path,
 ) -> None:
@@ -515,6 +533,7 @@ def test_a_web_address_left_for_a_person_is_shown_and_the_next_runbook_waits(
     assert shown["address"] == done["link"]["url"] and shown["picture"] is not None
 
 
+@pytest.mark.io
 def test_the_page_shows_while_a_later_stage_waits_and_an_unneeded_stage_stays_dark(
     open_panel: Open, folder: Path,
 ) -> None:
@@ -588,6 +607,56 @@ def test_values_can_be_given_when_it_opens(open_panel: Open, folder: Path) -> No
     assert board.now()["run_id"] is None
 
 
+@pytest.mark.parametrize("in_set", [True, False])
+def test_picks_are_kept_beside_the_sqlite_file(
+    open_panel: Open, tmp_path: Path, folder: Path, in_set: bool,
+) -> None:
+    board = open_panel(f"--set={_write(folder)}" if in_set
+                       else f"--runbook=set_demo_{tmp_path.name}:plan",
+                       f"--sqlite-path={tmp_path / 'store' / 'runs.db'}")
+    board.keep_crew("Codex", "coder=sol:low")
+    assert json.loads((tmp_path / "store" / "droid-crews.json").read_text(encoding="utf-8")) == {
+        "Codex": "coder=sol:low"}
+
+
+@pytest.mark.parametrize("models,given,crew", [
+    ("Codex", "", "coder=sol:low"), ("Codex", "coder=sol:max", "coder=sol:max"),
+    ("ClaudeCode", "", "")])  # it has no roles here
+def test_a_runbook_that_starts_by_itself_has_the_picks_that_were_kept(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch, models: str, given: str,
+    crew: str,
+) -> None:
+    check, _ = SET["runbooks"]
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo",
+            "parameters": {"models": models, **({"crew": given} if given else {})}}
+    board = open_panel(f"--set={_write(folder, runbooks=[check, plan])}")
+    board.use(_page(board), "Test")
+    board.keep_crew("Codex", "coder=sol:low")
+    board.keep_crew("ClaudeCode", "coder=opus:low")
+    started: list[object] = []
+    monkeypatch.setattr(board, "start", lambda page, values, resource: started.append(values))
+    board._move_on(_page(board), [{"state": "succeeded", "run_id": "1", "your_turn": False},
+                                  {"state": "ready", "run_id": None}])
+    assert started == [{"models": models, "crew": crew}]
+
+
+def test_the_page_knows_the_crew_that_a_set_hides(
+    open_panel: Open, folder: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = {"name": "Plan", "runbook": "MODULE:plan", "resource": "demo", "hide": ["crew"],
+            "parameters": {"models": "Codex", "crew": "coder=$(Model):low"}}
+    board = open_panel(
+        f"--set={_write(folder, runbooks=[plan], variables={'Model': 'sol'}, required=[])}")
+    about = board.about()
+    assert [field["name"] for field in about["fields"]] == ["models"]
+    assert (about["droids"]["value"], about["droids"]["crew"]) == ("Codex", "coder=sol:low")
+    # A run's own counts, once it has its records.
+    for parameters, crew in ((None, "coder=sol:low"), ({}, "")):
+        run: dict[str, Any] = {"run_id": "7", "parameters": parameters}
+        monkeypatch.setattr(board.driver, "now", lambda run=run: run)
+        assert board.about()["droids"]["crew"] == crew
+
+
 def test_what_the_command_refuses(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, open_panel: Open,
 ) -> None:
@@ -611,3 +680,50 @@ def test_the_sample_set_loads(open_panel: Open, monkeypatch: pytest.MonkeyPatch)
     board = open_panel(f"--set={root / 'samples/sets/hello.json'}")
     board.use(_page(board), "Test")
     assert board.about()["fields"][0]["value"] == "./hello-test.json"
+
+
+# New job
+
+@pytest.mark.io
+def test_a_new_job_puts_every_run_away_and_the_command_line_finds_what_it_starts(
+    open_panel: Open, folder: Path,
+) -> None:
+    file = _write(folder)
+    board = open_panel(f"--set={file}")
+    board.use(_page(board), "Prod")
+    board.start(_page(board), {}, "")
+    first = _wait(board, "succeeded")["run_id"]
+    _wait(board, "waiting")  # Change has started by itself, and needs its OK
+
+    board.new_job(_page(board))
+    now = board.now()
+    assert (now["run_id"], board.about()["set"]["at"]) == (None, 0)
+    assert [one["state"] for one in now["boards"]] == ["ready", "ready"]
+
+    board.use(_page(board), "Prod")
+    board.start(_page(board), {}, "")
+    second = _wait(board, "succeeded")["run_id"]
+    assert second != first and second.endswith("-Check")
+    out = io.StringIO()
+    job = second.removesuffix("-Check")
+    code = main(["status", f"--set={file}", f"--run-id={job}", "--name=Check", "--store=sqlite"],
+                environ={}, stdout=out)
+    assert code == 0, out.getvalue()
+    assert second in out.getvalue()
+
+
+@pytest.mark.io
+def test_runs_from_before_a_new_job_do_not_come_back(open_panel: Open, folder: Path) -> None:
+    two = [{**SET["runbooks"][0]}, {**SET["runbooks"][1], "name": "Change"}]
+    file = _write(folder, environments={}, variables={"Account": "a", "Region": "west"},
+                  runbooks=two)
+    board = open_panel(f"--set={file}")
+    board.start(_page(board), {}, "")
+    _wait(board, "succeeded")
+    _wait(board, "waiting")
+    assert open_panel(f"--set={file}").about()["set"]["at"] == 1  # it goes on from there
+    board.new_job(_page(board))
+    again = open_panel(f"--set={file}")
+    assert again.about()["set"]["at"] == 0
+    assert [one["state"] for one in again.now()["boards"]] == ["ready", "ready"]
+

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from collections.abc import Mapping
@@ -25,6 +26,20 @@ def list_in(answer: Mapping[str, Any], name: str) -> list[Any]:
     if not isinstance(value, list):
         raise BadAnswer(f"{name} is not a list")
     return value
+
+
+def last_object(said: str) -> dict[str, Any]:
+    """The JSON object that an agent's last message ends with. It can say something first,
+    and may use a code fence all the same."""
+    said = said.strip().removesuffix("```")
+    for brace in re.finditer("{", said):
+        try:
+            answer = json.loads(said[brace.start():])
+        except ValueError:
+            continue
+        if isinstance(answer, dict):
+            return answer
+    raise BadAnswer("there was no answer in the format asked for")
 
 
 def tidy(text: str) -> str:

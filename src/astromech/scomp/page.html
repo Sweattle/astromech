@@ -6,18 +6,32 @@
 <title>Scomp Trace</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="page.css">
+<script src="monaco/vs/loader.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>Scomp Trace</h1>
-  <span id="log-name"></span>
-  <span id="state" role="status">Connecting</span>
-  <input id="search" type="search" placeholder="Search this log" aria-label="Search this log">
-</header>
-<nav id="streams" aria-label="Streams"></nav>
-<main id="river" tabindex="0" aria-label="Log lines"></main>
-<p id="empty">Waiting for the first line</p>
-<button id="live" type="button" hidden>Jump to live</button>
+<div class="chassis">
+  <div class="plate">
+    <header>
+      <h1>Scomp Trace</h1>
+      <span id="log-name"></span>
+      <span id="state" role="status">Connecting</span>
+      <button id="find" class="plain" type="button">Find</button>
+    </header>
+    <nav id="streams" aria-label="Streams"></nav>
+  </div>
+  <main class="screen">
+    <div id="river" aria-label="Log lines"></div>
+    <div id="changes" hidden>
+      <div id="files"></div>
+      <div id="side">
+        <p id="about">Nothing has been changed yet</p>
+        <div id="diff"></div>
+      </div>
+    </div>
+    <p id="empty">Waiting for the first line</p>
+    <button id="live" class="plain main" type="button" hidden>Jump to live</button>
+  </main>
+</div>
 </body>
 </html>

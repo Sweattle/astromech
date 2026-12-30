@@ -18,6 +18,18 @@ p { margin: 0 0 12px; overflow-wrap: anywhere; }
 code { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); overflow-wrap: anywhere; }
 .quiet { color: var(--quiet); }
 
+/* The splash, which splash.js puts up and takes away */
+#splash { display: none; }
+.splashing #splash { position: fixed; z-index: 10; inset: 0; display: grid; place-content: center; background: #0d1116; pointer-events: none; transition: opacity .2s; }
+.splashing.splash-going #splash { opacity: 0; }
+#splash-frame { display: grid; justify-items: center; gap: 18px; width: min(560px, calc(100vw - 24px)); padding: 34px 38px 36px; border: 2px solid #0000; border-radius: 14px; background: #2c353e padding-box; border-image: url(parts/plate.webp) 80 fill / 28px / 0 stretch; filter: drop-shadow(0 14px 24px #000c); }
+#splash-screen { display: grid; justify-items: center; gap: 14px; width: 100%; padding: 14px 10px 18px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; }
+#splash img { width: 256px; height: 256px; max-width: 100%; object-fit: contain; filter: drop-shadow(0 0 34px #ffb35c40); }
+#splash p { max-width: 23ch; margin: 0; font: 600 20px/1.35 Consolas, ui-monospace, monospace; text-align: center; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a88; }
+#splash-name { width: 100%; aspect-ratio: 704 / 84; border-radius: 6px; background: url(parts/maker-logo.webp) center / 100% 100%; box-shadow: 0 1px 3px #000a; }
+@media (max-height: 580px) { #splash-frame { zoom: .6; } }
+@media (prefers-reduced-motion: reduce) { .splashing #splash { transition: none; } }
+
 /* The room behind it: pipes, and a light panel each side */
 body::before, body::after {
   content: ""; position: fixed; z-index: -2; top: -6px; bottom: -6px; width: 60vw;
@@ -83,26 +95,32 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 
 /* On the left: where the run is, and the port that starts it */
 /* Side by side, because a tall stack would make the whole panel smaller. */
-#controls { display: grid; grid-template: auto 1fr auto / 274px 244px; justify-content: space-between; gap: 16px 0; }
-#console:has(#droids[hidden]):has(#usage[hidden]) { grid-template-columns: 290px minmax(0, 1fr) 346px; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto 1fr / 236px; justify-content: center; }
+/* bay.css lays it out in a window that is wide enough for the bay. */
+#controls { display: grid; justify-content: space-between; gap: 16px 0; }
 #job, #usage { grid-column: 1 / -1; }
-#job { display: grid; grid-template-columns: 1fr 1fr 130px; align-items: center; gap: 14px; }
-#job #set, #job #new { margin: 0; }
-#job #where { display: block; }
-#job #run-id { display: block; text-align: left; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) #job { display: block; }
-#controls:has(#droids[hidden]):has(#usage[hidden]) #where, #controls:has(#droids[hidden]):has(#usage[hidden]) #new { margin-top: 10px; }
+#job { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 14px; }
+#job #set, #job #new-job { margin: 0; }
 #set { margin-bottom: 10px; }
-#where { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; }
-#new { margin-top: 8px; }
+/* New job: a square switch like the set's, with its name beside it. Its green lamp lights
+   under the pointer, and goes down and out when it is pressed. */
+.switch { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; line-height: 1.2; color: #fff; background: none; }
+#new-job i { flex: none; width: 36px; height: 36px; background: url(parts/recycle-off.webp) center / 100% 100%; }
+#new-job:hover:enabled i, #new-job:focus-visible i { background-image: url(parts/recycle-on.webp); filter: drop-shadow(0 0 7px #3dff6e); }
+#new-job:active:enabled i, #new-job.out i { transform: translateY(2px); background-image: url(parts/recycle-off.webp); filter: none; }
+.switch:disabled { opacity: .5; }
+#job #new-job { grid-column: 2; }
+/* New run, at the head of the runbook it clears */
+#heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-inline: 12px; }
+#heading > div { min-width: 0; }
+#circuit #new { flex: none; width: 130px; }
+#show-fix { align-self: flex-start; margin-left: 12px; }
 #set { display: flex; align-items: center; gap: 12px; width: 100%; padding: 0; border: 0; text-align: left; line-height: 1.2; overflow-wrap: anywhere; background: none; }
 #set i, #environments i, .choices i { flex: none; width: 36px; height: 36px; background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/switch-off.webp) center / 100% 100%; }
 #set.on i, #environments [aria-pressed=true] i, .choices [aria-checked=true] i { background: url(parts/switch-on.webp) center / 100% 100%; }
+/* The set's own lamp is the same as Approve's */
+#set i { background: url(parts/approve-off.webp) center / 100% 100%; }
+#set.on i { background: url(parts/approve-on.webp) center / 100% 100%; }
 #set small { display: block; color: var(--quiet); }
-#state { display: block; font-size: 19px; font-weight: 600; }
-#state { flex: none; }
-#run-id { font-size: 11px; text-align: right; color: var(--quiet); overflow-wrap: anywhere; }
 /* Whose tokens the job has used, and the Droid hold: which AI does the work */
 #usage { display: grid; grid-template: auto minmax(100px, 190px) auto / 1fr 244px 1fr; align-content: center; width: 100%; text-align: center; font-size: 13px; }
 #usage h2 { margin: 0 0 4px; font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; color: inherit; }
@@ -127,7 +145,7 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 #usage-says .yellow { color: #f3d23c; }
 #usage-says .red { color: #ff6a5c; }
 /* On its own plate: each part sits in the place made for it, and grows with the plate. */
-@media (min-width: 681px) {
+@media (min-width: 621px) {
   #usage:not([hidden]) { display: block; position: relative; align-self: center; aspect-ratio: 1036 / 533; container-type: inline-size; font-family: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; color: #ded6c6; background: url(parts/tokens.webp) center / 100% 100%; filter: drop-shadow(0 2px 5px #0008); }
   #usage > *, #usage-says span { position: absolute; }
   #usage h2 { left: 34.3%; top: 2.6%; width: 31.3%; height: 7%; margin: 0; display: grid; place-content: center; font-size: 2.6cqw; font-weight: 400; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
@@ -137,25 +155,17 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
   #usage-says { position: static !important; }
   #usage-says span { left: 5.4%; top: 38.7%; width: 17.9%; height: 20.5%; display: grid; place-content: center; font-size: 2.1cqw; line-height: 1.1; color: inherit; }
   #usage-says span + span { left: 76.7%; }
-  #usage-says b { font-size: 5.2cqw; line-height: 1; }
+  #usage-says b { font-size: 4.4cqw; line-height: 1; }  /* leaves room for two lines under it */
   #usage-says .none { left: 29.8%; top: 85%; width: 40.4%; height: auto; }
 }
 /* On its own plate, 274 by 350: each part sits in the place made for it. */
 #droids { position: relative; width: 274px; height: 350px; font: 12px/1.2 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; text-align: center; color: #ded6c6; background: url(parts/droid-hold.webp) center / 100% 100%; filter: drop-shadow(0 2px 5px #0008); }
-#droids h2 { position: absolute; left: 88px; top: 10px; width: 98px; margin: 0; font-size: 13px; font-weight: 400; line-height: 19px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
-#badge { position: absolute; left: 113px; top: 53px; width: 114px; aspect-ratio: 1; }
-#picks button { position: absolute; left: 29px; top: 47px; width: 60px; padding: 0; border: 0; font: inherit; font-size: 13px; color: #aaa59a; background: none; }
-#picks button + button { top: 120px; }
-#picks [aria-checked=true] { color: #fff; }
-#picks i { display: grid; place-items: center; width: 42px; height: 43px; margin: 0 auto 9px; border-radius: 3px; color: #14110d; background: url(parts/switch-off.webp) center / 136% 136%; box-shadow: inset 0 0 6px #000a; }
-#picks svg { width: 28px; opacity: .6; }
-#picks [aria-checked=true] svg { opacity: 1; }
-#picks .ClaudeCode i { color: #2a120a; background: linear-gradient(#b9633f, #a65535); }
-#picks .ClaudeCode[aria-checked=true] i { color: #fff; background: radial-gradient(circle at 50% 42%, #ffb08e, #d97757 60%, #a84a2b); box-shadow: 0 0 16px #ff8a5cc0; }
-#picks .Codex[aria-checked=true] i { color: #0b0b0c; background: radial-gradient(circle at 50% 42%, #fff, #f4f6f8 60%, #c3c9cf); box-shadow: 0 0 16px #ffffffb0; }
-#droid-says { position: absolute; left: 26px; top: 187px; width: 222px; height: 46px; margin: 0; display: grid; place-content: center; font-size: 13px; }
+#droids h2 { position: absolute; left: 88px; top: 10px; width: 98px; margin: 0; font-size: 13px; font-weight: 400; line-height: 19px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 1px #151311; }
 #limits div:not(.bar) { position: absolute; left: 26px; top: 238px; width: 222px; }
 #limits div + div:not(.bar) { top: 282px; }
+/* With one limit, the hold has one slot, in the middle. */
+#droids:has(#limits > div:only-child) { background-image: url(parts/droid-hold-one.webp); }
+#limits > div:only-child { top: 260px; }
 #limits p { display: flex; justify-content: space-between; align-items: baseline; height: 19px; margin: 0; padding: 0 2px; line-height: 14px; }
 #limits b { font-weight: 600; color: #fff; }
 #limits .bar { height: 14px; padding: 2px; background: none; }
@@ -188,9 +198,23 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 
 /* In the middle: the parameters, or what needs your OK */
 #circuit { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
-#outcome-title, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
-#why, #command { max-height: 9em; overflow-y: auto; }  /* a long one can't shrink the whole panel */
-#command { display: block; }
+#heading-name, #needs-you-title { padding-inline: 12px; font-size: 19px; letter-spacing: 0; text-transform: none; color: var(--text); }
+/* What the run says, and the command that puts it right, each on a small screen of its own. A
+   long one is scrolled with a metal slide in a slot, so it can't shrink the whole panel. */
+#why, #command { display: block; flex: none; max-height: 154px; margin: 0; padding: 8px 14px; overflow-y: auto; border: 12px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; font: 15px/1.45 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; overflow-wrap: anywhere; }
+#command { color: var(--typed); text-shadow: none; }
+:is(#why, #command)::-webkit-scrollbar { width: 16px; }
+:is(#why, #command)::-webkit-scrollbar-button { display: none; }
+:is(#why, #command)::-webkit-scrollbar-track { margin: 3px; border-radius: 8px; background: linear-gradient(90deg, #000, #1d1f21 45%, #0a0a0a); box-shadow: inset 0 0 0 1px #000, inset 0 2px 5px #000; }
+:is(#why, #command)::-webkit-scrollbar-thumb { min-height: 34px; border: 2px solid #0000; border-radius: 8px; background: repeating-linear-gradient(#0000 0 3px, #0005 3px 4px, #fff3 4px 5px) center / 60% 15px no-repeat padding-box, linear-gradient(90deg, #55534e, #c9c6bd 40%, #8b8a86 65%, #3f3e3b) padding-box; }
+:is(#why, #command)::-webkit-scrollbar-thumb:hover { background: repeating-linear-gradient(#0000 0 3px, #0005 3px 4px, #fff3 4px 5px) center / 60% 15px no-repeat padding-box, linear-gradient(90deg, #6d6a63, #efece2 40%, #a9a7a1 65%, #55534e) padding-box; }
+@supports not selector(::-webkit-scrollbar) { #why, #command { scrollbar-color: #8b8a86 #141414; } }
+#heading-name { padding-inline: 0; margin-bottom: 4px; }
+#runbook-title:empty + .dash, #why:empty { display: none; }
+#run-id { display: block; font-size: 11px; color: var(--quiet); overflow-wrap: anywhere; }
+#new-job { text-align: left; }
+#new-job small { display: block; color: var(--quiet); }
+#command[hidden], #show-fix[hidden] { display: none; }
 #read { max-height: 260px; margin: 0 0 12px; padding: 10px 14px; overflow-y: auto; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; background: #0c0f13; border: 1px solid var(--edge); }
 #form { display: flex; flex-direction: column; flex: 1; }
 main.plate { padding: 16px 26px 14px; border-image: url(parts/params-plate.webp) 56 fill / 38px / 0 stretch; }
@@ -250,12 +274,26 @@ input:disabled { opacity: .7; }
 #console .plain:hover:enabled, #console .plain:focus-visible, .metal .plain:hover:enabled, .metal .plain:focus-visible, .metal .plain.main, .metal [aria-pressed=true] { background-position: 0 50%; }
 #console .plain:active:enabled, .metal .plain:active:enabled { padding: 7px 17px 6px; background-position: 0 100%; }
 #new { width: 100%; }
+#remember:disabled { opacity: .5; }
+
+/* A page with no key: what to do, on the monitor's screen in a metal frame */
+#landing { width: min(560px, 94vw); height: fit-content; outline: none; }
+#landing-says { margin: 0 30px 34px; padding: 10px 14px 0; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; font: 15px/1.6 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; }
 
 .tick { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 0 0 10px; }
 .field-with-tick { min-width: 0; }
 #fields > .tick { grid-column: 1 / -1; }
-.tick input { flex: none; width: 56px; height: 25px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 13px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) 0 0 / 100% 200%; }
-.tick input:checked { background-position: 0 100%; }
+/* A cap that slides in a slot, over a lamp that says ON. Its picture has the eleven places the
+   cap goes through side by side, and --cap (0 to 10) is the one it is at: a whole number, so it
+   never stops between two. The housing stays still. Held down, the cap takes up its
+   slack. Let go, it slides across, or back if you moved off it. */
+@property --cap { syntax: "<integer>"; inherits: false; initial-value: 0; }
+.tick input { --cap: 0; flex: none; width: 62px; height: 30px; margin: 0; padding: 0; border: 0; border-image: none; border-radius: 5px; appearance: none; cursor: pointer; background: url(parts/toggle.webp) calc(var(--cap) * 10%) 0 / 1100% 100%; transition: --cap .16s cubic-bezier(.45, 0, .8, 1); }
+.tick input:checked { --cap: 10; }
+.tick input:active:enabled { --cap: 1; transition-duration: .04s; }
+.tick input:checked:active:enabled { --cap: 9; }
+.tick input:disabled { cursor: default; filter: brightness(.7) saturate(.7); }
+@media (prefers-reduced-motion: reduce) { .tick input { transition: none; } }
 #foot .tick { margin: 0; }
 
 /* On the right: the monitor and the lights */
@@ -295,7 +333,7 @@ input:disabled { opacity: .7; }
 .hex.red.on { background-image: url(parts/hex-red-on.webp); filter: drop-shadow(0 0 11px #ff2a1acc); }
 .hex.blue.on { background-image: url(parts/hex-blue-on.webp); filter: drop-shadow(0 0 11px #3a52ffdd); }
 #approve { width: 58px; height: 58px; padding: 0; border: 0; background: url(parts/approve-on.webp) center / 100% 100%; }
-#approve:disabled { background: linear-gradient(#0005, #0005) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/approve-off.webp) center / 100% 100%; }
+#approve:disabled { background: url(parts/approve-off.webp) center / 100% 100%; }
 /* The small monitor: the logo, until there is something to say or a web page to look at */
 #viewer { width: 288px; margin: 16px auto 0; text-align: center; font-size: 13px; color: var(--quiet); }
 #open-page { position: relative; display: block; padding: 29px 32px 28px; color: inherit; text-decoration: none; }
@@ -309,6 +347,12 @@ input:disabled { opacity: .7; }
 #page-logo::after { content: ""; position: absolute; inset: 0; background: hsl(var(--hue) 100% 72%); mix-blend-mode: multiply; }
 #page-words { position: absolute; inset: 0; display: grid; place-content: center; padding: 14px; font: 17px/1.45 Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; color: hsl(var(--hue) 100% 78%); text-shadow: 0 0 6px hsl(var(--hue) 95% 55%); }
 #page-words.address { font-size: 12px; }
+/* A droid that can't be used: a title, and under it what to do */
+#page-words.nope { text-align: center; white-space: normal; overflow-wrap: normal; }
+#page-words.nope { padding: 10px 12px; }
+#page-words.nope b { font-size: 14px; line-height: 1.3; text-transform: uppercase; }
+/* The words under the hold have all of it, so a long one ends in dots here. */
+#page-words.nope small { display: -webkit-box; margin-top: 8px; font-size: 12px; line-height: 1.4; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
 #page-picture { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 /* A line that rolls down the glass now and then: page.js says when. */
 #sweep { position: absolute; left: 0; right: 0; top: -34px; height: 34px; z-index: 4; pointer-events: none; opacity: 0; mix-blend-mode: screen;
@@ -331,18 +375,9 @@ dialog { width: min(1100px, 94vw); height: min(760px, 88vh); padding: 0; border:
 dialog[open] { display: flex; flex-direction: column; }
 dialog::backdrop { background: #000b; }
 /* The log's own window */
-.flyout { display: block; padding: 0; background: #0d1116; }
-.flyout::before, .flyout::after { content: none; }
-.flyout #log-side { position: static; width: 100%; height: 100vh; max-width: none; max-height: none; border-radius: 0; }
-.flyout #close-log { display: none; }  /* its own window has one */
-.flyout #log-side header { display: flex; justify-content: center; }
-.flyout #log { margin: 0 20px 40px; }
-.flyout #streams { padding: 0 20px 10px; }
-.flyout #log > div { grid-template-columns: 62px 104px minmax(0, 1fr); }
 #log { flex: 1; min-height: 0; margin: 0 30px 28px; padding: 4px 12px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; scrollbar-color: #8b8a86 #202020; overflow-y: auto; font: 14px/1.6 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #streams { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 32px 12px; }
 /* The one that is showing is lit. */
-#streams .plain:not(:hover, :focus-visible, [aria-pressed=true]) { filter: saturate(.3) brightness(.72); }
 #log > div { display: grid; grid-template-columns: 72px 130px minmax(0, 1fr); gap: 12px; }
 #log time { color: var(--quiet); }
 .speaker-0 { color: #98a2b3; } .speaker-1 { color: #7db0ff; } .speaker-2 { color: #72d09a; }
@@ -357,6 +392,12 @@ dialog::backdrop { background: #000b; }
 .metal header h2 { grid-column: 2; margin: 0; height: 38px; padding: 0 40px; border-image: url(parts/nameplate.webp) 0 60 fill / 0 29px / 0 stretch; font: 400 18px/38px Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; letter-spacing: .1em; text-transform: uppercase; color: #e6ddcc; text-shadow: 0 1px 2px #000; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .metal header button { justify-self: end; }
 .metal .plain:disabled { opacity: .5; }
+/* A question before something is left behind */
+#ask { width: min(470px, 94vw); height: fit-content; }
+#ask header h2 { justify-self: center; }
+#ask p { margin: 0; padding: 4px 34px 20px; font-size: 16px; text-align: center; white-space: pre-line; overflow-wrap: anywhere; }
+#ask footer { display: flex; justify-content: center; gap: 16px; padding: 0 24px 26px; }
+#ask footer button { min-width: 140px; }
 .metal ::placeholder { color: #a39a8a; }
 /* A list on a dark screen. What's picked, or pointed at, lights up. */
 .list { padding: 2px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; overflow-y: auto; scrollbar-color: #8b8a86 #202020; }
@@ -393,7 +434,6 @@ dialog::backdrop { background: #000b; }
 #group-scroll { scrollbar-color: #8b8a86 #20282e; }
 #new-group { align-self: center; }
 /* Each row has one, so they stay dim until they're pointed at. */
-#library td .plain:not(:hover, :focus-visible) { filter: saturate(.3) brightness(.72); }
 #image-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 13px; color: var(--quiet); }
 #uses { margin: 0; padding-left: 18px; font-size: 14px; }
 select { width: 100%; margin-top: 4px; padding: 8px 36px 8px 16px; font: 15px/1.4 Consolas, monospace; letter-spacing: 0; color: var(--typed); border: 2px solid #0000; border-image: url(parts/input.webp) 23 fill / 11px / 0 stretch; appearance: none; background: none; }
@@ -438,13 +478,31 @@ option { color: var(--typed); background: #141414; }
 #things button { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 #things small { white-space: nowrap; opacity: .7; }
 
-@media (max-width: 680px) {
+/* A tall or small window: the controls go in a row across the top, so the middle gets the
+   width they had. page.js sizes this the same way, from its usual width. */
+@media (min-width: 621px) and (max-width: 870px), (min-width: 621px) and (max-width: 1200px) and (max-aspect-ratio: 1/1) {
+  #console { width: var(--across, 1200px); grid-template: auto auto 1fr / minmax(0, 1fr) 346px; }
+  #controls { grid-column: 1 / -1; grid-template: auto auto / minmax(0, 536px) 274px 244px; column-gap: 20px; }
+  #usage { grid-column: 1; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) { grid-template: auto / 290px 236px; justify-content: space-evenly; align-items: center; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) #job { display: block; grid-column: 1; }
+  #controls:has(#droids[hidden]):has(#usage[hidden]) #new-job { margin-top: 10px; }
+  /* Fewer lights across, so the names fit and the boards stay in one row. */
+  .many .board:has(li:nth-child(4)):not(:has(li:nth-child(5))) { --lights: 2 !important; }
+  .many .board:has(li:nth-child(9)) { --lights: 5 !important; }
+  /* What you're approving gets the spare height. */
+  #needs-you { flex: 1; display: flex; flex-direction: column; }
+  #read { flex: 1 1 260px; max-height: none; }
+  #what { margin-bottom: 20px; }  /* clear of the plate's screws */
+}
+@media (max-width: 620px) {
   .metal header { grid-template-columns: minmax(0, 1fr) auto; padding: 16px 30px 10px; }
   .metal header h2 { grid-column: 1; }
   #console { width: auto; }
   #console, #side { grid-template-columns: minmax(0, 1fr) !important; }
   #controls { grid-template: none / minmax(0, 274px) !important; justify-content: center; }
   #job { grid-template-columns: minmax(0, 1fr); }
+  #droid-says { grid-area: auto; }
   #active { grid-template-columns: 96px minmax(0, 1fr); }
   #groups { grid-column: 2; margin-top: 8px; }
   #usage { grid-template: auto 120px auto auto / 1fr 1fr; }
