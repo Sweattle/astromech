@@ -3,7 +3,7 @@
 "use strict";
 
 const OURS = "astromech-away-";
-const CACHE = `${OURS}1`;  // a new number whenever a kept file changes
+const CACHE = `${OURS}2`;  // a new number whenever a kept file changes
 // Each has a query that nothing in the panel asks with, so the panel's own requests pass by.
 const PAGE = "/away.html?away";
 const NEEDS = [
