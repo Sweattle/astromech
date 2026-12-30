@@ -478,9 +478,9 @@ test("a refusal of an older key leaves the newer one", async () => {
 
 const splashing = (page) => page.document.documentElement.classList.contains("splashing");
 
-test("the splash goes after the first answer, and not before 0.8 seconds", async () => {
+test("the splash goes after the first answer, and not before 1.8 seconds", async () => {
   const { page } = await opened();
-  await page.pass(799);
+  await page.pass(1799);
   assert.equal(splashing(page), true);
   await page.pass(1);
   assert.equal(splashing(page), false);

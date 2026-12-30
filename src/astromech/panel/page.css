@@ -22,7 +22,12 @@ code { font: 13px/1.5 Consolas, ui-monospace, monospace; color: var(--typed); ov
 #splash { display: none; }
 .splashing #splash { position: fixed; z-index: 10; inset: 0; display: grid; place-content: center; background: #0d1116; pointer-events: none; transition: opacity .2s; }
 .splashing.splash-going #splash { opacity: 0; }
-#splash img { width: 240px; height: 240px; max-width: 80vw; object-fit: contain; }
+#splash-frame { display: grid; justify-items: center; gap: 18px; width: min(560px, calc(100vw - 24px)); padding: 34px 38px 36px; border: 2px solid #0000; border-radius: 14px; background: #2c353e padding-box; border-image: url(parts/plate.webp) 80 fill / 28px / 0 stretch; filter: drop-shadow(0 14px 24px #000c); }
+#splash-screen { display: grid; justify-items: center; gap: 14px; width: 100%; padding: 14px 10px 18px; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; }
+#splash img { width: 256px; height: 256px; max-width: 100%; object-fit: contain; filter: drop-shadow(0 0 34px #ffb35c40); }
+#splash p { max-width: 23ch; margin: 0; font: 600 20px/1.35 Consolas, ui-monospace, monospace; text-align: center; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a88; }
+#splash-name { width: 100%; aspect-ratio: 704 / 84; border-radius: 6px; background: url(parts/maker-logo.webp) center / 100% 100%; box-shadow: 0 1px 3px #000a; }
+@media (max-height: 580px) { #splash-frame { zoom: .6; } }
 @media (prefers-reduced-motion: reduce) { .splashing #splash { transition: none; } }
 
 /* The room behind it: pipes, and a light panel each side */

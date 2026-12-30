@@ -2,7 +2,7 @@
 "use strict";
 
 const PanelSplash = (() => {
-  const LEAST_MS = 800, FADE_MS = 200, MOST_MS = 10000;
+  const LEAST_MS = 1800, FADE_MS = 200, MOST_MS = 10000;
   const RELOAD_AS = "astromech-reloading";
   // A reload that was called off leaves its mark, which mustn't count for good.
   const MARK_LASTS_MS = 30000;
