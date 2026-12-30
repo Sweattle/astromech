@@ -100,8 +100,11 @@ pip-compile --generate-hashes --strip-extras --allow-unsafe --no-emit-index-url 
 ```
 
 Dependabot proposes updates to both files, and to the actions CI uses, every
-week. CI (`.github/workflows/ci.yml`) runs mypy, both test suites (with
-Azurite) and pip-audit on every push and pull request.
+week. They go to `develop`, and security fixes go to `main`. Minor and patch
+updates merge themselves once CI passes. Major versions wait for you.
+
+CI (`.github/workflows/ci.yml`) runs mypy, both test suites (with Azurite) and
+pip-audit on every push and pull request.
 
 Check the install. `plan` only lists stages, so it needs no storage:
 
