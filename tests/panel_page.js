@@ -284,6 +284,7 @@ test("without a key it asks only to sign in, and shows how to connect", async ()
   assert.equal(page.$("landing").open, true);
   assert.equal(page.document.activeElement, page.$("landing"));
   assert.equal(page.$("trouble").textContent, "");
+  assert.equal(page.$("console").style.minHeight, "");  // set when it's fitted to the window
 });
 
 // What a browser that the panel remembers has kept.
