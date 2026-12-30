@@ -411,6 +411,26 @@ test("a browser is remembered only when asked, and forgotten on both sides", asy
   assert.equal(button.textContent, "Remember this browser");
 });
 
+test("a browser that refuses to keep the key says so, and can be pressed again", async () => {
+  const browsers = new Map();
+  browsers.set = () => { throw new Error("not a key it can keep"); };
+  const all = {
+    ...answers(),
+    remembering: () => ({ usual: true, panel: "p", browsers: [] }),
+    remember: () => ({ panel: "p", browser: "b" }),
+    forget: () => null,
+  };
+  const page = openPage({ hostname: "127.0.0.1", browsers, answers: all });
+  await page.settle();
+  const button = page.$("remember");
+  button.click();
+  await page.settle();
+  assert.match(page.$("trouble").textContent, /couldn't be remembered/);
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, "Remember this browser");
+  assert.deepEqual(page.asked.find((one) => one.name === "forget").body, { browser: "b" });
+});
+
 test("a new link in the same tab is noticed", async () => {
   const { page } = await opened();
   page.go("#the-key");

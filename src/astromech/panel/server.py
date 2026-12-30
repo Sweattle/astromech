@@ -3,7 +3,7 @@
 A press can start real work, so everything but the page's own files needs a key
 made when the panel starts. It is in the address after `#`, which a browser
 never sends to a server, and the page sends it back in a header no other website
-can set.
+can set. A browser that the panel remembers can sign in to be given the key.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ _PAGES = {
     "/remember.js": ("remember.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
-       for ending, kind in (("webp", "image/webp"), ("mp3", "audio/mpeg"))
+       for ending, kind in (("webp", "image/webp"), ("png", "image/png"), ("mp3", "audio/mpeg"))
        for part in (_HERE / "parts").glob(f"*.{ending}")},
 }
 
