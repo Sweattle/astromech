@@ -144,6 +144,7 @@ from .versioning import changed_sources, describe_change, describe_version
 
 if TYPE_CHECKING:
     from .panel import Book, Driver
+    from .panel.browsers import Browsers
     from .blobaudit import AppendBlobAuditSink
 
 EXIT_USAGE = 64
@@ -1557,6 +1558,8 @@ def cmd_ui(
             raise UsageError(f"the browsers could not be forgotten: {exc}") from exc
         out.line("Every remembered browser is forgotten")
         return _Result(0, {"command": "ui", "outcome": "browsers-forgotten"})
+    if args.stop or args.from_icon:
+        return _panel_without_terminal(args, browsers, out)
     given = _parse_parameters(args, strict=True)
     if args.runbook and args.set:
         raise UsageError("give --runbook or --set, not both")
@@ -1591,12 +1594,64 @@ def cmd_ui(
                 raise UsageError(str(exc)) from exc
         elif given or args.resource:
             raise UsageError("--parameter and --resource need --runbook or --set")
+    if args.desktop_icon:  # now that all it would open is known to load
+        return _desktop_icon(args, out)
     try:
         serve(board, _PANEL_PORT if args.port is None else args.port,
               not args.no_browser, out.line, args.port is None, browsers, _PANEL_PORT)
     except (OSError, OverflowError) as exc:  # the port is taken
         raise UsageError(f"the panel could not start: {exc}") from exc
     return _Result(0, {"command": "ui", "outcome": "closed"})
+
+
+def _panel_without_terminal(
+    args: argparse.Namespace, browsers: Browsers, out: Output,
+) -> _Result:
+    from .panel import icon
+
+    if args.stop:
+        try:
+            stopped = icon.stop(browsers, _PANEL_PORT if args.port is None else args.port)
+        except icon.IconError as exc:
+            raise UsageError(f"the panel could not be closed: {exc}") from exc
+        out.line("The panel is closed. A run that is going carries on" if stopped
+                 else "The panel isn't running")
+        return _Result(0, {"command": "ui", "outcome": "closed" if stopped else "not-running"})
+    words = [word for word in args.words if word != "--from-icon"]
+    log = Path(os.path.abspath(args.sqlite_path)).with_name(icon.LOG_NAME)
+    try:
+        icon.open_panel(browsers, _PANEL_PORT,
+                        lambda: icon.start_hidden(words, _PANEL_PORT, log),
+                        icon.installed_app(_PANEL_PORT))
+    except (icon.IconError, OSError) as exc:
+        icon.show_error(str(exc))
+        raise UsageError(str(exc)) from exc
+    return _Result(0, {"command": "ui", "outcome": "opened"})
+
+
+def _desktop_icon(args: argparse.Namespace, out: Output) -> _Result:
+    from .panel import icon
+
+    if sys.platform != "win32":
+        raise UsageError("--desktop-icon only works on Windows for now")
+    if args.port is not None:
+        raise UsageError("the icon always uses the panel's usual port: leave --port off")
+    # argparse takes a shortened option too.
+    words = [word for word in args.words
+             if len(word) < 3 or not "--desktop-icon".startswith(word)]
+    # The icon won't have this terminal's environment variables, so say what they said.
+    words += ["--store=sqlite", f"--sqlite-path={os.path.abspath(args.sqlite_path)}"]
+    for option, value in (("--sets", args.sets), ("--resource", args.resource),
+                          ("--groups-file", args.groups_file)):
+        if value:
+            words.append(f"{option}={value}")
+    try:
+        icon.make_icon([*words, "--from-icon"])
+    except (icon.IconError, OSError) as exc:
+        raise UsageError(f"the icon could not be made: {exc}") from exc
+    out.line("Astromech is on your desktop. Its icon starts the panel with no terminal, and "
+             "opens it. `astromech ui --stop` closes the panel")
+    return _Result(0, {"command": "ui", "outcome": "icon-made"})
 
 
 def _open_book(
@@ -2249,6 +2304,12 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     ui.add_argument("--forget-browsers", action="store_true",
                     help="forget every browser the panel remembers, and stop without "
                          "opening it")
+    ui.add_argument("--desktop-icon", action="store_true",
+                    help="put an icon on the desktop that opens this with no terminal, and "
+                         "stop without opening it (Windows only)")
+    ui.add_argument("--stop", action="store_true",
+                    help="close the panel that is running. A run that is going carries on")
+    ui.add_argument("--from-icon", action="store_true", help=argparse.SUPPRESS)
 
     # No `common` options: it only reads a log, so it needs no runbook or store.
     scomp = sub.add_parser("scomp", help="Scomp Trace: watch a live log in the "
@@ -2297,6 +2358,7 @@ def main(
             if new := _RENAMED.get(word.partition("=")[0]):
                 parser.error(f"{word.partition('=')[0]} is now {new}")
         args = parser.parse_args(argv)
+        args.words = list(sys.argv[1:] if argv is None else argv)
     except SystemExit as exc:  # argparse already printed why
         return 0 if exc.code == 0 else EXIT_USAGE
     if args.command == "scomp":
