@@ -84,6 +84,7 @@ function landing() {
   PanelSplash.gone();
   $("state").textContent = "Not connected";
   for (const button of Object.values(buttons)) button.disabled = true;
+  fit();  // nothing else does while no answer comes
   if (!$("landing").open) $("landing").showModal();
   $("landing").focus();
 }

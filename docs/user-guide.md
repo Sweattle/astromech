@@ -797,20 +797,27 @@ with its link and press **Remember this browser** at the top.
   connected until the panel closes.
 
 **Installing it as an app** gives the panel a window and an icon of its own, in
-Chrome or Edge. Open the panel at its usual port, then go to
-`http://127.0.0.1:32187/`.
+Chrome or Edge:
 
-- **Chrome:** open the **⋮** menu, then **Cast, save, and share** >
-  **Install page as app**.
-- **Edge:** open the **…** menu, then **Apps** > **Install this site as an app**.
+1. Open the panel with its link, at its usual port.
+2. Press **Remember this browser**, so that the app can sign in by itself. Do
+   this first: the app's window has no link with a key.
+3. In the same browser, go to `http://127.0.0.1:32187/` and install it from
+   there. If the address bar has an install icon, press that. Otherwise use the
+   menu:
+
+   - **Chrome:** open the **⋮** menu, then **Cast, save, and share** >
+     **Install page as app**.
+   - **Edge:** open the **…** menu, then **Apps** > **Install this site as an app**.
 
 **The icon doesn't start the panel.** Run `astromech ui` first. If the panel
 isn't running, the window says **The panel isn't running**: start it, then press
 **Try again**. That page is kept once the browser has opened the connected panel
 at `http://127.0.0.1:32187/`.
 
-The app's window has no link with a key. Press **Remember this browser** so that
-it signs in by itself.
+**If the app says Not connected,** open the panel's full link in an ordinary tab
+of the same browser and press **Remember this browser** there. Then close the app
+and open it again.
 
 To remove the app:
 
