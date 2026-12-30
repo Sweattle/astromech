@@ -119,7 +119,7 @@ function database(records) {
     createObjectStore() {}, close() {},
     transaction() {
       const doing = { objectStore: () => all };
-      setImmediate(() => setImmediate(() => doing.oncomplete()));  // after its requests
+      setImmediate(() => setImmediate(() => doing.oncomplete?.()));  // after its requests
       return doing;
     },
   };
