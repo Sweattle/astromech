@@ -8,19 +8,30 @@
 # The sample workflows in samples/github-actions are not scanned (Dependabot
 # reads only .github/workflows); they pin the same actions at the same SHAs,
 # so update them together with ci.yml.
+#
+# Version updates go to develop, once a release is 7 days old in case it is a bad
+# one. Security fixes skip the wait, and GitHub always opens them against main.
+# GitHub reads this file from main, so a change here starts at the next release.
+# dependabot-auto-merge.yml merges the small updates.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]

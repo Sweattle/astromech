@@ -1,0 +1,41 @@
+# Merges Dependabot's small updates (minor and patch versions) by themselves once
+# the required checks pass. A pull request with a major version in it waits for a
+# person, and so does one whose update type Dependabot does not say.
+#
+# It needs two settings on GitHub: "Allow auto-merge", and rules on the branch that
+# require the CI checks. Without required checks, GitHub would not wait for CI.
+
+name: Dependabot auto-merge
+
+on: pull_request
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'Sweattle/astromech'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+    steps:
+      # The pull request changed, so decide again. This comes first so that auto-merge
+      # stays off if the next step fails, as it does on commits not from Dependabot.
+      - name: Turn off auto-merge from before the change
+        if: github.event.pull_request.auto_merge
+        run: gh pr merge --disable-auto "$PR_URL"
+      - name: Read what Dependabot updated
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # The update type is the biggest one in the group.
+      - name: Merge a small update once the checks pass
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        run: gh pr merge --auto --merge "$PR_URL"
