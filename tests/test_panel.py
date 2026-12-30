@@ -1019,7 +1019,7 @@ def test_the_runner_refuses_a_droid_the_runbook_does_not_have(open_panel: Open, 
 def _parts_the_page_names() -> set[str]:
     named: set[str] = set()
     for file in [*PANEL.glob("*.css"), *PANEL.glob("*.js"), PANEL / "page.html"]:
-        named.update(re.findall(r"parts/([\w-]+\.(?:webp|mp3))", file.read_text(encoding="utf-8")))
+        named.update(re.findall(r"parts/([\w-]+\.(?:webp|png|mp3))", file.read_text(encoding="utf-8")))
     page = (PANEL / "page.js").read_text(encoding="utf-8")
     [sounds] = re.findall(r"^const SOUNDS = \{(.*)\};", page, re.M)
     named.update(f"droid-{name}.mp3" for name in re.findall(r"(\w+):", sounds))
@@ -1047,6 +1047,17 @@ def test_every_file_the_page_needs_is_installed_with_it() -> None:
     packed = {file for pattern in patterns for file in PANEL.glob(pattern)}
     assert {PANEL / file for file, _ in _PAGES.values()} <= packed
     assert {PANEL / "parts" / name for name in _parts_the_page_names()} <= packed
+
+
+def test_each_app_icon_is_the_size_it_says_and_is_served() -> None:
+    icons = {icon.stem: icon for icon in (PANEL / "parts").glob("app-icon-*.png")}
+    sizes = (16, 24, 32, 48, 64, 128, 192, 256, 512)
+    assert set(icons) == {f"app-icon-{size}" for size in sizes} | {
+        "app-icon-maskable-192", "app-icon-maskable-512"}
+    for name, icon in icons.items():
+        size = int(name.rpartition("-")[2]).to_bytes(4, "big")
+        assert icon.read_bytes()[:24] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + size + size
+        assert _PAGES[f"/parts/{icon.name}"] == (f"parts/{icon.name}", "image/png")
 
 
 def test_the_droid_hold_has_nothing_the_pages_own_policy_blocks() -> None:
@@ -1309,7 +1320,7 @@ def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelSer
 
 
 def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
-    kinds = {"webp": "image/webp", "mp3": "audio/mpeg",
+    kinds = {"webp": "image/webp", "png": "image/png", "mp3": "audio/mpeg",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
     assert sum(name.endswith(".mp3") for name in parts) == 7

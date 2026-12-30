@@ -13,10 +13,15 @@ const PanelRemember = (() => {
       opening.onerror = () => fail(opening.error);
       opening.onsuccess = () => {
         const database = opening.result;
-        const doing = database.transaction("browsers", mode);
-        const asked = work(doing.objectStore("browsers"));
-        doing.oncomplete = () => { database.close(); give(asked.result); };
-        doing.onabort = () => { database.close(); fail(doing.error); };
+        try {
+          const doing = database.transaction("browsers", mode);
+          const asked = work(doing.objectStore("browsers"));
+          doing.oncomplete = () => { database.close(); give(asked.result); };
+          doing.onabort = () => { database.close(); fail(doing.error); };
+        } catch (error) {  // a browser may refuse at once to keep a key
+          database.close();
+          fail(error);
+        }
       };
     });
   }
