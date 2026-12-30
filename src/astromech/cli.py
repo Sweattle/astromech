@@ -1545,7 +1545,9 @@ def cmd_ui(
     args: argparse.Namespace, services: Callable[[], Services], out: Output,
 ) -> _Result:
     """The panel. It runs this same command line for `run`, `pause` and `approve`."""
-    from .panel import Board, Book, Refused, serve  # only this needs a web server
+    import webbrowser
+
+    from .panel import Board, Book, Refused, icon, serve  # only this needs a web server
     from .panel.browsers import FILE_NAME, Browsers
 
     if args.store != "sqlite":
@@ -1570,6 +1572,17 @@ def cmd_ui(
                          "to open a run with --run-id")
     if args.log_folder is not None and not args.log_folder.is_dir():
         raise UsageError(f"there is no folder {args.log_folder} for --log-folder")
+    may_reuse = args.port is None and not args.desktop_icon
+    named = args.runbook or args.set
+    if may_reuse and not (named or given or args.resource):
+        link = icon.running(browsers, _PANEL_PORT)
+        if link:
+            out.line(f"The panel is already running, at {link}")
+            out.line("Keep that address to yourself: it can start and approve runs. "
+                     "`astromech ui --stop` closes the panel.")
+            if not args.no_browser:
+                webbrowser.open(link)
+            return _Result(0, {"command": "ui", "outcome": "already-running"})
     svc = services()
     crews = Path(os.path.abspath(args.sqlite_path)).parent / "droid-crews.json"
     # Where the droids are reached. The panel's own checks and the runs it starts read it too.
@@ -1596,6 +1609,11 @@ def cmd_ui(
             raise UsageError("--parameter and --resource need --runbook or --set")
     if args.desktop_icon:  # now that all it would open is known to load
         return _desktop_icon(args, out)
+    if may_reuse and named and icon.running(browsers, _PANEL_PORT):
+        raise UsageError(
+            "the panel is already running, and may have something else open. Open it with "
+            "`astromech ui`, close it with `astromech ui --stop`, or add --port 0 to start "
+            "another one beside it")
     try:
         serve(board, _PANEL_PORT if args.port is None else args.port,
               not args.no_browser, out.line, args.port is None, browsers, _PANEL_PORT)
@@ -2298,7 +2316,8 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                          "<run id>.log, to show who said what")
     ui.add_argument("--port", type=int,
                     help=f"the port to use (default: {_PANEL_PORT}, or any free one if "
-                         "that is taken; 0 means any free one)")
+                         "another program has that; 0 means any free one, for a second "
+                         "panel)")
     ui.add_argument("--no-browser", action="store_true",
                     help="print the address but don't open it")
     ui.add_argument("--forget-browsers", action="store_true",

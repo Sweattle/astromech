@@ -759,6 +759,16 @@ From the repository folder:
 astromech ui --runbook samples.cli.hello:runbook
 ```
 
+If the panel is already running, `astromech ui` with no `--runbook` or `--set` opens
+that one. With either, it says so and stops, as the panel may have something else
+open. Then you can:
+
+- Open the panel that is running: `astromech ui`
+- Close it, and start again: `astromech ui --stop`
+- Start another one beside it: add `--port 0`
+
+It finds a panel on the usual port that uses the same `--sqlite-path`.
+
 You can fill the boxes in from the command line. That never starts a run:
 
 ```bash
@@ -1137,7 +1147,7 @@ A runbook of your own gets these parts too:
 | `--run-id` | Open a run that has already started |
 | `--set`, `--sets` | Open a [runbook set](#runbook-sets), or say which folder to pick one from |
 | `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
-| `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
+| `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if another program has that. If [the panel is already running](#open-the-panel) there, a second one doesn't start. `0` means any free one, for a second panel, or for tests that open several: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
 | `--forget-browsers` | Forget every [remembered browser](#open-the-panel), and stop without opening the panel |
 | `--desktop-icon` | Put [an icon on the desktop](#start-it-with-no-terminal) that opens this with no terminal, and stop without opening it. Windows only |

@@ -250,6 +250,8 @@ def test_the_panel_and_the_command_line_give_the_same_values(
     path = _write(tmp_path / "sets", runbooks)
     opened: list[Board] = []
     monkeypatch.setattr("astromech.panel.serve", lambda board, *_: opened.append(board))
+    # There may be a real one on this computer.
+    monkeypatch.setattr("astromech.panel.icon.running", lambda *_: None)
     assert main(["ui", "--set", path], environ={}, stdout=io.StringIO()) == 0
     board = opened[0]
     board.use(board.about()["page"], "Test")
