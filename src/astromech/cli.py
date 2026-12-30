@@ -1545,9 +1545,18 @@ def cmd_ui(
 ) -> _Result:
     """The panel. It runs this same command line for `run`, `pause` and `approve`."""
     from .panel import Board, Book, Refused, serve  # only this needs a web server
+    from .panel.browsers import FILE_NAME, Browsers
 
     if args.store != "sqlite":
         raise UsageError("the panel only works with --store sqlite for now")
+    browsers = Browsers(Path(os.path.abspath(args.sqlite_path)).parent / FILE_NAME)
+    if args.forget_browsers:
+        try:
+            browsers.forget_all()
+        except OSError as exc:
+            raise UsageError(f"the browsers could not be forgotten: {exc}") from exc
+        out.line("Every remembered browser is forgotten")
+        return _Result(0, {"command": "ui", "outcome": "browsers-forgotten"})
     given = _parse_parameters(args, strict=True)
     if args.runbook and args.set:
         raise UsageError("give --runbook or --set, not both")
@@ -1584,7 +1593,7 @@ def cmd_ui(
             raise UsageError("--parameter and --resource need --runbook or --set")
     try:
         serve(board, _PANEL_PORT if args.port is None else args.port,
-              not args.no_browser, out.line, args.port is None)
+              not args.no_browser, out.line, args.port is None, browsers, _PANEL_PORT)
     except (OSError, OverflowError) as exc:  # the port is taken
         raise UsageError(f"the panel could not start: {exc}") from exc
     return _Result(0, {"command": "ui", "outcome": "closed"})
@@ -2237,6 +2246,9 @@ def build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
                          "that is taken; 0 means any free one)")
     ui.add_argument("--no-browser", action="store_true",
                     help="print the address but don't open it")
+    ui.add_argument("--forget-browsers", action="store_true",
+                    help="forget every browser the panel remembers, and stop without "
+                         "opening it")
 
     # No `common` options: it only reads a log, so it needs no runbook or store.
     scomp = sub.add_parser("scomp", help="Scomp Trace: watch a live log in the "

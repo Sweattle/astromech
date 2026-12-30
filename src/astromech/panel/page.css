@@ -262,6 +262,11 @@ input:disabled { opacity: .7; }
 #console .plain:hover:enabled, #console .plain:focus-visible, .metal .plain:hover:enabled, .metal .plain:focus-visible, .metal .plain.main, .metal [aria-pressed=true] { background-position: 0 50%; }
 #console .plain:active:enabled, .metal .plain:active:enabled { padding: 7px 17px 6px; background-position: 0 100%; }
 #new { width: 100%; }
+#remember:disabled { opacity: .5; }
+
+/* A page with no key: what to do, on the monitor's screen in a metal frame */
+#landing { width: min(560px, 94vw); height: auto; }
+#landing-says { margin: 0 30px 28px; padding: 10px 14px 0; border: 14px solid #0000; border-image: url(parts/screen.webp) 28 fill / 14px / 0 stretch; font: 15px/1.6 Consolas, monospace; color: #ffb35c; text-shadow: 0 0 9px #ff8a1a66; }
 
 .tick { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 0 0 10px; }
 .field-with-tick { min-width: 0; }

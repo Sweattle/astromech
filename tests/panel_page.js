@@ -4,6 +4,7 @@
 
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { createHmac } = require("node:crypto");
 const { openPage } = require("./fake_page.js");
 
 const AIS = ["ClaudeCode", "Codex", "Grok", "Gemini", "Splice"];
@@ -270,11 +271,144 @@ test("the key is taken from the link and kept for the tab", async () => {
   assert.equal(again.page.asked[0].key, "kept");
 });
 
-test("without a key it asks for nothing", async () => {
+const paths = (page) => page.asked.map((one) => one.name);
+const times = (page, name) => paths(page).filter((one) => one === name).length;
+
+test("without a key it asks only to sign in, and shows how to connect", async () => {
   const { page } = await opened({}, { hash: "" });
   await page.second();
-  assert.deepEqual(page.asked, []);
-  assert.match(page.$("trouble").textContent, /isn't connected/);
+  assert.deepEqual(paths(page), ["challenge"]);
+  assert.equal(page.$("landing").open, true);
+  assert.equal(page.document.activeElement, page.$("landing"));
+  assert.equal(page.$("trouble").textContent, "");
+});
+
+// What a browser that the panel remembers has kept.
+const known = () => new Map([["p", { panel: "p", browser: "b", key: { secret: Buffer.alloc(32, 7) } }]]);
+const signing = { challenge: () => ({ panel: "p", number: "n" }), "sign-in": () => ({ key: "new" }) };
+const refusal = () => ({ status: 403, body: { message: "No" } });
+const restarted = () => ({ ...answers(), ...signing, about: refusal, now: refusal, checks: refusal });
+
+test("a remembered browser signs in on a page that has no key", async () => {
+  const page = openPage({ hash: "", browsers: known(), answers: { ...answers(), ...signing } });
+  await page.settle();
+  assert.equal(page.kept.get(KEPT_AS), "new");
+  assert.equal(page.$("landing").open, false);
+  const { body } = page.asked.find((one) => one.name === "sign-in");
+  const proof = createHmac("sha256", Buffer.alloc(32, 7)).update('["p","b","n"]').digest("hex");
+  assert.deepEqual(body, { browser: "b", number: "n", proof });
+  assert.equal(page.asked.find((one) => one.name === "now").key, "new");
+});
+
+test("after the panel restarts it signs in once and reloads", async () => {
+  const page = openPage({ hash: "", kept: { [KEPT_AS]: "old" }, browsers: known(), answers: restarted() });
+  await page.settle();
+  assert.equal(page.reloads, 1);
+  assert.equal(page.kept.get(KEPT_AS), "new");
+  await page.second();
+  assert.equal(times(page, "sign-in"), 1);
+  assert.equal(page.reloads, 1);
+});
+
+test("a reload that is called off leaves the page looking with the new key", async () => {
+  const all = { ...answers(), ...signing };
+  const usual = all.now;
+  let old = true;
+  all.now = (address) => {
+    if (!old) return usual(address);
+    old = false;
+    return refusal();
+  };
+  const page = openPage({ hash: "", kept: { [KEPT_AS]: "old" }, browsers: known(), answers: all });
+  await page.settle();
+  assert.equal(page.reloads, 1);  // the fake page stays, as one does when the person says so
+  const before = times(page, "now");
+  await page.second();
+  await page.second();
+  assert.equal(times(page, "now"), before + 2);
+  assert.equal(page.asked.findLast((one) => one.name === "now").key, "new");
+  assert.equal(page.$("landing").open, false);
+});
+
+test("two tabs leave one remembered browser, and either can forget it", async () => {
+  const browsers = new Map(), inPanel = new Set();
+  let made = 0;
+  const all = {
+    ...answers(),
+    remembering: () => ({ usual: true, panel: "p", browsers: [...inPanel] }),
+    remember: () => {
+      inPanel.add(`b${++made}`);
+      return { panel: "p", browser: `b${made}` };
+    },
+    forget: () => null,
+  };
+  const tab = () => openPage({ hostname: "127.0.0.1", browsers, answers: all });
+  const first = tab(), second = tab();
+  await first.settle();
+  await second.settle();
+  const press = async (page) => {
+    page.$("remember").click();
+    await page.settle();
+    for (const { name, body } of page.asked.splice(0)) if (name === "forget") inPanel.delete(body.browser);
+  };
+
+  await press(first);
+  await press(second);
+  assert.deepEqual([...inPanel], ["b2"]);
+  await press(first);  // it still says Forget, about the one that was replaced
+  assert.deepEqual([...inPanel], []);
+  assert.equal(browsers.size, 0);
+});
+
+test("a key that is refused after signing in isn't tried again", async () => {
+  const browsers = known();
+  const first = openPage({ hash: "", kept: { [KEPT_AS]: "old" }, browsers, answers: restarted() });
+  await first.settle();
+  const second = openPage({ hash: "", kept: Object.fromEntries(first.kept), browsers, answers: restarted() });
+  await second.settle();
+  await second.second();
+  await second.second();
+  assert.equal(times(second, "sign-in"), 0);
+  assert.equal(second.reloads, 0);
+  assert.equal(second.$("landing").open, true);
+});
+
+test("a browser is remembered only when asked, and forgotten on both sides", async () => {
+  const browsers = new Map();
+  const { page } = await opened({}, { hostname: "127.0.0.1", browsers });
+  assert.equal(page.$("remember").hidden, true);  // nothing answered whether the port is the usual one
+
+  page.answers.remembering = () => ({ usual: true, panel: "p", browsers: [] });
+  page.answers.remember = () => ({ panel: "p", browser: "b" });
+  page.answers.forget = () => null;
+  const usual = openPage({ hostname: "127.0.0.1", browsers, answers: page.answers });
+  await usual.settle();
+  const button = usual.$("remember");
+  assert.equal(button.hidden, false);
+  assert.equal(times(usual, "remember"), 0);
+  assert.equal(browsers.size, 0);
+
+  button.click();
+  await usual.settle();
+  const { secret } = usual.asked.find((one) => one.name === "remember").body;
+  const { key } = browsers.get("p");
+  assert.equal(secret.length, 64);
+  assert.equal(key.extractable, false);
+  assert.deepEqual(key.algorithm, { name: "HMAC", hash: "SHA-256" });
+  assert.deepEqual(key.usages, ["sign"]);
+  assert.equal(button.textContent, "Forget this browser");
+
+  page.answers.forget = () => ({ status: 500, body: { message: "Broken" } });
+  button.click();
+  await usual.settle();
+  assert.equal(browsers.size, 1);
+  assert.match(usual.$("trouble").textContent, /couldn't be forgotten/);
+
+  page.answers.forget = () => null;
+  button.click();
+  await usual.settle();
+  assert.equal(browsers.size, 0);
+  assert.equal(button.textContent, "Remember this browser");
 });
 
 test("a new link in the same tab is noticed", async () => {
@@ -840,10 +974,9 @@ test("a save that is refused leaves the words about connecting again", async () 
   await open();
   page.answers.now = refused;
   await page.second();
-  const before = page.$("trouble").textContent;
-  assert.match(before, /isn't connected/);
+  assert.equal(page.$("landing").open, true);
   await press("ais", 0);
-  assert.equal(page.$("trouble").textContent, before);
+  assert.equal(page.$("trouble").textContent, "");
 });
 
 test("limits that come after the droids have gone are ignored", async () => {

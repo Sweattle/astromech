@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createHmac, randomFillSync } = require("node:crypto");
 
 const PANEL = path.join(__dirname, "..", "src", "astromech", "panel");
 
@@ -103,9 +104,48 @@ function pen() {
   return new Proxy(can, { get: (all, name) => all[name] ?? (() => {}) });
 }
 
+// The one store the page uses, over a Map of panel id to record that outlasts a page.
+function database(records) {
+  const all = {
+    get(panel) {
+      const asked = { result: records.get(panel) };
+      setImmediate(() => asked.onsuccess?.());
+      return asked;
+    },
+    put(record) { records.set(record.panel, record); return {}; },
+    delete(panel) { records.delete(panel); return {}; },
+  };
+  const opened = {
+    createObjectStore() {}, close() {},
+    transaction() {
+      const doing = { objectStore: () => all };
+      setImmediate(() => setImmediate(() => doing.oncomplete()));  // after its requests
+      return doing;
+    },
+  };
+  return {
+    open() {
+      const opening = { result: opened };
+      setImmediate(() => opening.onsuccess());
+      return opening;
+    },
+  };
+}
+
+// Keys that sign at once. What they were made with is kept, for a test to look at.
+const webCrypto = {
+  getRandomValues: (bytes) => randomFillSync(bytes),
+  subtle: {
+    async importKey(format, bytes, algorithm, extractable, usages) {
+      return { format, algorithm: { ...algorithm }, extractable, usages: [...usages], secret: Buffer.from(bytes) };
+    },
+    async sign(_, key, data) { return Uint8Array.from(createHmac("sha256", key.secret).update(data).digest()).buffer; },
+  },
+};
+
 // Opens the panel's page. `answers` has what the server says to each path, as a function of
 // the request: what it gives is the JSON, or { status, body }, and what it throws is no answer.
-function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true }) {
+function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true, hostname = "localhost", browsers = new Map() }) {
   const ids = new Map(), listeners = [], intervals = new Map(), sized = [];
   let timer = 0, elapsed = 0;
   const page = {
@@ -142,7 +182,8 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true 
   }, "cookie", refuse("a cookie"));
   const world = {
     console, performance: { now: () => elapsed }, document: page.document, devicePixelRatio: 1, innerWidth: 1000, innerHeight: 800,
-    location: { hash, pathname: "/", search: "", reload() { page.reloads++; } },
+    location: { hash, hostname, pathname: "/", search: "", reload() { page.reloads++; } },
+    indexedDB: database(browsers), crypto: webCrypto, TextEncoder,
     history: { replaceState(_, __, address) { page.replaced.push(address); world.location.hash = ""; } },
     sessionStorage: { getItem: (name) => page.kept.get(name) ?? null, setItem: (name, value) => page.kept.set(name, value), removeItem: (name) => page.kept.delete(name) },
     matchMedia: (query) => ({ get matches() { return query.startsWith("(max-width: 870px)") ? !page.roomy : query !== "(prefers-reduced-motion: reduce)" || reducedMotion; }, addEventListener() {} }),

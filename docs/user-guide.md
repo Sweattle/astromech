@@ -772,8 +772,29 @@ and approve runs, so keep it to yourself.
 - The page keeps the key in its own tab and takes it out of the address bar, so
   you can refresh. A duplicate of the tab gets the key too.
 - Your browser's history may still hold the link you first opened.
-- A new tab, or a tab from before a restart, says it isn't connected. Open the
-  full link from the window where you started Astromech, or start it again.
+- A new tab, or a tab from before a restart, shows how to connect, unless the
+  panel remembers the browser. Open the full link from the window where you
+  started Astromech, or run `astromech ui` again.
+
+**Remembering a browser** lets a page sign in without the link. Open the panel
+with its link and press **Remember this browser** at the top.
+
+> A remembered browser can start and approve runs. Don't use this on a PC that
+> other people use.
+
+- The button shows only at `127.0.0.1` (not `localhost`) with the panel on its
+  usual port, 32187.
+- **Signing in** happens by itself. A new tab at `http://127.0.0.1:32187/` is
+  connected, and a tab from before a restart signs in once and reloads. A press
+  that was refused isn't sent again: press it again.
+- **Forget this browser** removes it from the browser and from the panel.
+- `astromech ui --forget-browsers` forgets every browser, also for a panel that
+  is open. It needs no runbook. If you use `--sqlite-path`, give the same one.
+- A browser that hasn't signed in for 30 days is forgotten.
+- The browser keeps a key that can sign but can't be read out. The panel keeps
+  its copy in `panel-browsers.json` beside the SQLite file. Keep that file private.
+- Forgetting stops later sign-ins. A tab that is already connected stays
+  connected until the panel closes.
 
 #### Run a runbook
 
@@ -1053,6 +1074,7 @@ A runbook of your own gets these parts too:
 | `--log-folder` | Where the runbook writes a log of its own, named `<run id>.log`. In [Scomp Trace's layout](#scomp-trace), it shows who said each line, and you can pick one speaker. The page then leaves out Astromech's own stage by stage lines, which the tiles show |
 | `--port` | The port to use. If it is taken, the panel doesn't start. Default: 32187, or any free one if that is taken. `0` means any free one, which suits tests that open several panels: read the address each one prints |
 | `--no-browser` | Print the address without opening it |
+| `--forget-browsers` | Forget every [remembered browser](#open-the-panel), and stop without opening the panel |
 | `--store` | Only `sqlite`, which the panel uses without being asked. `azure` is refused |
 
 ### Runbook sets

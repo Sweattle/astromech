@@ -16,6 +16,7 @@
 <script src="connection.js" defer></script>
 <script src="modelpicker.js" defer></script>
 <script src="bay.js" defer></script>
+<script src="remember.js" defer></script>
 <script src="page.js" defer></script>
 </head>
 <body>
@@ -25,6 +26,7 @@
     <div id="top">
       <h1 id="runbook">Astromech</h1>
       <div id="maker" role="img" aria-label="Astromech"></div>
+      <button id="remember" type="button" class="plain" title="A remembered browser can start and approve runs. Don't use this on a PC that other people use." hidden>Remember this browser</button>
       <div id="count"><small>Stage</small><span id="count-now">--/--</span></div>
       <div id="clock"><small>Time</small><span id="clock-now">00:00</span></div>
     </div>
@@ -167,6 +169,14 @@
     </section>
   </div>
 </div>
+
+<dialog id="landing" class="metal" aria-labelledby="landing-title" aria-describedby="landing-says" closedby="none" tabindex="-1">
+  <header><h2 id="landing-title">Not connected</h2></header>
+  <div id="landing-says">
+    <p>The panel can start work, so this page needs the key in its link.</p>
+    <p>Open the full link from the window where Astromech was started, or run <code>astromech ui</code> again.</p>
+  </div>
+</dialog>
 
 <dialog id="picker" class="metal" aria-labelledby="picker-title">
   <header><h2 id="picker-title"></h2><button id="close-picker" type="button" class="plain">Close</button></header>
