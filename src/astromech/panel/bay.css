@@ -2,7 +2,7 @@
 
 /* A narrow or tall window has no bay: its parts stand where page.css puts them. */
 #bay, #hole, #deep, #widgets, #widgets .face, .fittings { display: contents; }
-#wall, #cables, .bay-side, .lip, .bay-rail, #schematic, #rim, #latches, .slab-shadow, .slab, .steel, .dusk { display: none; }
+#wall, #cables, .bay-side, .lip, .bay-rail, #schematic, #rim, #latches, .slab-shadow, .slab, .steel, .dusk, #repair, #spider, #lid { display: none; }
 #droid-says { grid-area: 3 / 1 / auto / -1; margin: -8px 0 0; font: 14px/17px Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; font-stretch: 85%; color: #ded6c6; }
 #droid-says.held { color: var(--warning); }
 #controls:has(#droids[hidden]) #droid-says { display: none; }
@@ -12,6 +12,10 @@
   #controls { grid-template: auto minmax(672px, 1fr) 17px / minmax(0, 1fr); gap: 10px 0; }
   #bay, #dock { grid-area: 2 / 1; }
   #bay { display: block; position: relative; margin: 6px -6px 0; }
+  #controls { position: relative; }
+  /* Spider walks over all of this, and out past its sides a little, but takes no presses. */
+  #spider { display: block; grid-area: 2 / 1; position: absolute; z-index: 4; left: -40px; top: 0; width: calc(100% + 80px); height: calc(100% + 24px); pointer-events: none; }
+  #lid { display: block; grid-area: 2 / 1; place-self: end; position: relative; z-index: 5; width: 236px; height: 88px; margin-right: -2px; perspective: 760px; pointer-events: none; filter: drop-shadow(0 9px 7px #000b); }
   #dock { place-self: end; position: relative; margin-right: -2px; }
   #droid-says { grid-area: 3 / 1; margin: 0; white-space: nowrap; }
   #controls:has(#droids[hidden]) #droid-says { display: block; visibility: hidden; }
@@ -31,6 +35,7 @@
   #rim .edge { stroke: #8d8069bf; stroke-width: 1.6; }
   #latches { display: block; position: absolute; inset: 0; pointer-events: none; }
   #latches i { position: absolute; width: 34px; height: 15px; margin: -7.5px -17px; border-radius: 8px; background: radial-gradient(circle at 50% 50%, #1b1917 0 3px, #a59a88 3px 4px, #0000 4px), linear-gradient(#b3aa9b, #5a544b 50%, #322e2a); box-shadow: 0 3px 4px #000b, 0 0 0 1px #171513; transform: rotate(calc(var(--shut) + var(--open, 0) * 90deg)); }
+  #repair:not([hidden]) { display: block; }
 
   /* Shut, it is flat, and what is in it is an ordinary part of the page. */
   #bay:not(.open) :is(.slab, .slab-shadow) { display: none; }
@@ -110,4 +115,27 @@
 .bulb-key .needs { --c: #3d7dff; }
 .bulb-key .failed { --c: #ff2d18; }
 .bulb-key .skipped { --c: #c4b69c; }
+
+/* The burnt bulb can be pressed, which sends for the repair droid. Its label swings out over it. */
+#repair { position: absolute; width: var(--b); height: var(--b); margin: calc(var(--b) / -2); padding: 0; border: 0; border-radius: 50%; background: none; perspective: 300px; }
+#repair span { position: absolute; left: calc(50% + var(--shift)); bottom: calc(100% + 3px); display: grid; place-content: center; width: 160px; height: 28px; margin-left: -80px; border-image: url(parts/nameplate.webp) 0 60 fill / 0 20px / 0 stretch; font: 13px/1 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif; white-space: nowrap; color: #ffe3b3; text-shadow: 0 1px 2px #000; filter: drop-shadow(0 4px 4px #000b); pointer-events: none; transform-origin: 50% 100%; transform: rotateX(-90deg); opacity: 0; transition: transform .16s ease-in, opacity 0s .16s; }
+#repair:is(:hover, :focus-visible) span { transform: none; opacity: 1; transition: transform .26s cubic-bezier(.3, 1.5, .6, 1), opacity 0s; }
+#repair:focus-visible { outline: none; }
+@media (forced-colors: active) { #repair:focus-visible { outline: 2px solid; } }
+#bay:has(#repair:is(:hover, :focus-visible)) .stage-lamp.burnt { filter: brightness(1.45) drop-shadow(0 0 8px #ffc56bcc); }
+#bay:has(#repair:active) .stage-lamp.burnt { transform: translateY(2px) scale(.94); }
+
+.stage-lamp.relit i, .stage:has(.relit) .halo { animation: relight .9s linear; }
+@keyframes relight { 0%, 9%, 24%, 31%, 52% { opacity: 0; } 4%, 14%, 21%, 36%, 46%, 60%, 100% { opacity: var(--lit); } 12%, 40% { opacity: .35; } }
+
+/* The hazard plate is a hatch, hinged along its bottom. Its top tips out towards you, partway, and
+   spider.js draws what is inside. The lid is over #spider, which walks in and out behind it. Shut, neither is there. */
+#hazard { position: relative; }
+#hazard i { position: absolute; inset: 0; border-radius: 6px; background: #0a0b0c; box-shadow: inset 0 0 0 1px #0a0b0c, inset 0 0 0 5px #30363a, inset 0 0 0 6px #6d6a61; }
+#hazard i, #lid { visibility: hidden; transition: visibility 0s .34s; }
+#hazard.open i, #controls:has(#hazard.open) #lid { visibility: visible; transition: none; }
+#lid b { position: absolute; inset: 0; border-radius: 9px; background: url(parts/hazard.webp) center / 100% 100%; transform-origin: 50% 100%; transform-style: preserve-3d; transition: transform .34s cubic-bezier(.55, 0, .9, .6), background-color .34s; background-blend-mode: multiply; }
+/* Its top edge, which comes round to face you as it opens */
+#lid b::after { content: ""; position: absolute; left: 1px; right: 1px; bottom: 100%; height: 8px; background: linear-gradient(#a8a396, #5c5f5f 25%, #33383b 80%, #15181a); transform-origin: 50% 100%; transform: rotateX(90deg); }
+#controls:has(#hazard.open) #lid b { transform: rotateX(-63deg); background-color: #a9a9ad; transition: transform .55s cubic-bezier(.3, 1.45, .5, 1), background-color .4s; }
 @media (prefers-reduced-motion: reduce) { #bay *, #bay *::before, #bay *::after { animation: none !important; transition: none !important; } }

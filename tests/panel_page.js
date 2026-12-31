@@ -100,8 +100,8 @@ test("a panel that opens with token numbers draws only the real bars", async () 
 
 const stage = (id, more = {}) => ({ id, light: "", light_says: "", state: "not-started", gated: false, reversibility: "reversible", ...more });
 // Opens a runbook without droids, in a window with room for the bay.
-async function schematic(stages, more = {}) {
-  const page = openPage({ answers: answers({ about: runbook(null), stages, boards: [{ state: "ready", stages, ...more }], ...more }) });
+async function schematic(stages, { reducedMotion, frames, ...more } = {}) {
+  const page = openPage({ reducedMotion, frames, answers: answers({ about: runbook(null), stages, boards: [{ state: "ready", stages, ...more }], ...more }) });
   Object.assign(page.$("bay"), { offsetWidth: 548, offsetHeight: 672 });
   page.widen();
   await page.settle();
@@ -150,6 +150,78 @@ test("one bulb is burnt, picked at random, and it stays the one while its set is
     assert.ok(bulbs().every((one) => one.classes.includes("done")));
   }
   assert.ok(picked.size > 1);
+});
+
+// Presses the burnt bulb of a set with four stages.
+async function burntSet(more) {
+  const stages = ["one", "two", "three", "four"].map((name) => stage(name));
+  const { page, bulbs } = await schematic(stages, more);
+  return { page, bulbs, burnt: () => bulbs().filter((one) => one.querySelectorAll(".burnt").length).length };
+}
+
+test("with less motion, pressing the burnt bulb just mends it, until another set is shown", async () => {
+  const { page, burnt } = await burntSet();
+  assert.equal(page.$("repair").hidden, false);
+  page.$("repair").click();
+  assert.equal(burnt(), 0);
+  assert.equal(page.$("hazard").classes.includes("open"), false);
+  assert.equal(page.$("repair").hidden, true);
+
+  const show = (number, names) => {
+    const stages = names.map((name) => stage(name));
+    Object.assign(page.answers, answers({ about: runbook(null, number), stages, boards: [{ state: "ready", stages }] }));
+  };
+  show(2, ["one", "two", "three", "four"]);
+  await page.second();
+  assert.equal(burnt(), 0);
+  show(3, ["five", "six"]);
+  await page.second();
+  assert.equal(burnt(), 1);
+  assert.equal(page.$("repair").hidden, false);
+});
+
+const isOut = (page) => page.$("hazard").classes.includes("open");
+
+test("Spider comes out of its hatch, mends the bulb and goes home, while the bulbs go on saying how the stages are", async () => {
+  const { page, bulbs, burnt } = await burntSet({ reducedMotion: false, frames: true });
+  page.$("repair").click();
+  page.$("repair").click();
+  await page.pass(100);
+  assert.deepEqual([isOut(page), burnt(), page.$("repair").hidden], [true, 1, true]);
+
+  const stages = ["one", "two", "three", "four"].map((name) => stage(name, { state: "completed" }));
+  page.answers.now = answers({ about: runbook(null), stages, boards: [{ state: "succeeded", stages }] }).now;
+  await page.second();
+  assert.ok(bulbs().every((one) => one.classes.includes("done")));
+
+  let mendedWhileOut = false;
+  for (let seconds = 0; seconds < 30 && isOut(page); seconds++) {
+    await page.pass(1000);
+    mendedWhileOut ||= isOut(page) && burnt() === 0;
+  }
+  assert.deepEqual([mendedWhileOut, isOut(page), burnt(), page.$("repair").hidden], [true, false, 0, true]);
+});
+
+test("the bulb is mended even if Spider never gets there, as in a tab that isn't drawn", async () => {
+  const { page, burnt } = await burntSet({ reducedMotion: false });
+  page.$("repair").click();
+  await page.pass(10000);
+  assert.equal(burnt(), 1);
+  await page.pass(40000);
+  assert.equal(burnt(), 0);
+});
+
+test("Spider goes when another set is shown, and the new set has its own burnt bulb", async () => {
+  const { page, burnt } = await burntSet({ reducedMotion: false, frames: true });
+  page.$("repair").click();
+  await page.pass(100);
+  assert.equal(isOut(page), true);
+  const stages = [stage("five"), stage("six")];
+  Object.assign(page.answers, answers({ about: runbook(null, 2), stages, boards: [{ state: "ready", stages }] }));
+  await page.second();
+  assert.deepEqual([isOut(page), burnt()], [false, 1]);
+  await page.pass(50000);
+  assert.deepEqual([burnt(), page.$("repair").hidden], [1, false]);
 });
 
 test("changing between a runbook with droids and one without swaps what is in the bay", async () => {

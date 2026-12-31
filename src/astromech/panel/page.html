@@ -19,6 +19,7 @@
 <script src="droidhold.js" defer></script>
 <script src="connection.js" defer></script>
 <script src="modelpicker.js" defer></script>
+<script src="spider.js" defer></script>
 <script src="bay.js" defer></script>
 <script src="remember.js" defer></script>
 <script src="page.js" defer></script>
@@ -86,6 +87,7 @@
       </div></div>
       <svg id="rim" aria-hidden="true"></svg>
       <div id="latches" aria-hidden="true"></div>
+      <button id="repair" type="button" hidden><span>Send repair droid</span></button>
     </div>
     <p id="droid-says"></p>
     <div id="dock">
@@ -96,8 +98,10 @@
         <button id="pause" type="button" class="dial white" hidden>Pause</button>
         <button id="keep-going" type="button" class="dial white pressed" hidden>Pausing</button>
       </div>
-      <div id="hazard" aria-hidden="true"></div>
+      <div id="hazard" aria-hidden="true"><i></i></div>
     </div>
+    <canvas id="spider" aria-hidden="true"></canvas>
+    <div id="lid" aria-hidden="true"><b></b></div>
   </div>
 
   <main class="plate">

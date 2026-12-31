@@ -46,6 +46,7 @@ _PAGES = {
     "/modelpicker.js": ("modelpicker.js", "text/javascript; charset=utf-8"),
     "/bay.css": ("bay.css", "text/css; charset=utf-8"),
     "/bay.js": ("bay.js", "text/javascript; charset=utf-8"),
+    "/spider.js": ("spider.js", "text/javascript; charset=utf-8"),
     "/remember.js": ("remember.js", "text/javascript; charset=utf-8"),
     "/page.js": ("page.js", "text/javascript; charset=utf-8"),
     "/splash.js": ("splash.js", "text/javascript; charset=utf-8"),
@@ -55,7 +56,8 @@ _PAGES = {
     "/away.css": ("away.css", "text/css; charset=utf-8"),
     "/away.js": ("away.js", "text/javascript; charset=utf-8"),
     **{f"/parts/{part.name}": (f"parts/{part.name}", kind)
-       for ending, kind in (("webp", "image/webp"), ("png", "image/png"), ("mp3", "audio/mpeg"))
+       for ending, kind in (("webp", "image/webp"), ("png", "image/png"), ("mp3", "audio/mpeg"),
+                            ("wav", "audio/wav"))
        for part in (_HERE / "parts").glob(f"*.{ending}")},
 }
 

@@ -16,6 +16,7 @@ const PanelBay = (() => {
   const CLEAR = 34;  // how far the lines keep from the seam round the port
   const TIME = 1500, NEAR = -95, FAR = -205, AWAY = 680;
   const EYE = 950, SHEET = -268, EDGE = 130;  // where the eye is, and the sheet the cables are on
+  const LONGEST = 45000;  // how long the repair droid can be out before the bulb is mended without it
   const CUES = [[0, "clamp"], [390, "servo"], [1370, "clamp"]];
   // Socket x, y; panel x, y; thickness; colour; slack
   const CABLES = [
@@ -145,7 +146,7 @@ const PanelBay = (() => {
     return group;
   }
 
-  function on({ play }) {
+  function on({ play, spider }) {
     const bay = $("bay"), pen = $("cables").getContext("2d");
     let sizes = null;      // of the opening, once it has been laid out
     let front = null;      // "widgets" or "schematic", or null before the first
@@ -153,7 +154,10 @@ const PanelBay = (() => {
     let bulbs = [];        // for each runbook, its bulbs that are drawn, by stage
     let states = [];       // what they were last told
     let worn = 0;          // which bulb has burnt, as how far along the drawn ones it is
-    let frame = 0, finish = null, testing = 0;
+    let burnt = null;      // that bulb, until it is mended
+    let mended = false;
+    let errand = 0;        // while the repair droid is out, the timer that calls it back
+    let frame = 0, finish = null, testing = 0, relit = 0;
 
     function put(carriage, x, z) {
       carriage.style.visibility = x >= AWAY ? "hidden" : "visible";
@@ -168,6 +172,7 @@ const PanelBay = (() => {
         $(name).querySelector(".dusk").style.opacity = 0;
       }
       bay.classList.remove("open");
+      offer();
     }
 
     // A panel is a slab of steel with a shadow. The slab is layers, which are only on show as it moves.
@@ -284,6 +289,7 @@ const PanelBay = (() => {
         done();
       };
       bay.classList.add("open");
+      offer();
       step(performance.now());
     }
 
@@ -291,6 +297,9 @@ const PanelBay = (() => {
 
     function draw() {
       const { sections, at } = shown, lamps = $("bulbs"), pipes = $("pipes");
+      recall();
+      burnt = null;
+      offer();
       lamps.replaceChildren();
       pipes.replaceChildren();
       bulbs = sections.map(() => []);
@@ -342,7 +351,7 @@ const PanelBay = (() => {
             says.append(state);
             node.append(make("div", "halo"), lamp, says);
             lamps.append(node);
-            bulbs[section.number][row.next + count] = { node, lamp, state, link };
+            bulbs[section.number][row.next + count] = { node, lamp, state, link, x, y, bulb };
           }
           before = { area, y, x: xOf(many - 1) };
           east = !east;
@@ -353,10 +362,12 @@ const PanelBay = (() => {
         key.append(...KEY.map(([state, says]) => make("span", state, says)));
         lamps.append(key);
       }
-      // Years of use have got to one of them. It still lights.
+      // Years of use have got to one of them. It still lights, and the repair droid can mend it.
       const all = bulbs.flat();
-      all[Math.floor(worn * all.length)]?.lamp.classList.add("burnt");
+      if (!mended) burnt = all[Math.floor(worn * all.length)] ?? null;
+      burnt?.lamp.classList.add("burnt");
       light(states);
+      offer();
     }
 
     // `told` has, for each runbook, what each of its bulbs shows: { state, says }.
@@ -370,19 +381,76 @@ const PanelBay = (() => {
       }));
     }
 
-    // Every dark bulb comes on for a moment, to show that they all light.
-    function test() {
-      const dark = bulbs.flat().map(({ node }) => node).filter((node) => node.className === "stage ");
+    // Every dark one of these comes on for a moment, to show that they all light.
+    function test(some = bulbs.flat(), time = 260) {
+      const dark = some.map(({ node }) => node).filter((node) => node.className === "stage ");
       for (const node of dark) node.classList.add("test");
       clearTimeout(testing);
-      testing = setTimeout(() => { for (const node of dark) node.classList.remove("test"); }, 260);
+      testing = setTimeout(() => { for (const node of dark) node.classList.remove("test"); }, time);
     }
+
+    // -- the repair droid -------------------------------------------------- //
+    // Only for fun. It drives over the panel, but takes no presses, and the bulb goes on saying
+    // how its stage is.
+
+    // The burnt bulb can be pressed while the schematic is still and no droid is out. The button
+    // is over the bulb, not in it, as a screen reader is told nothing of the schematic.
+    function offer() {
+      const button = $("repair");
+      button.hidden = !burnt || front !== "schematic" || Boolean(finish) || Boolean(errand);
+      if (button.hidden) return;
+      const { x, y, bulb } = burnt, room = 86;  // half of the label, and a little more
+      const right = y > sizes.arm ? LEG : sizes.width;
+      button.style.left = `${x}px`;
+      button.style.top = `${y}px`;
+      button.style.setProperty("--b", `${bulb}px`);
+      button.style.setProperty("--shift", `${Math.max(room, Math.min(right - room, x)) - x}px`);
+    }
+
+    function mend() {
+      if (!burnt) return;
+      burnt.lamp.classList.remove("burnt");
+      flicker(burnt);
+      burnt = null;
+      mended = true;
+    }
+
+    // A bulb with a new lens catches on the third go. A dark one lights only to show that it can.
+    function flicker(bulb) {
+      const { lamp } = bulb;
+      clearTimeout(relit);
+      lamp.classList.add("relit");
+      test([bulb], 900);
+      relit = setTimeout(() => lamp.classList.remove("relit"), 900);
+    }
+
+    // Whatever it was doing, it is home and the bulb is mended.
+    function recall() {
+      if (!errand) return;
+      clearTimeout(errand);
+      errand = 0;
+      spider.gone();
+      mend();
+    }
+
+    function repair() {
+      if (!burnt || errand) return;
+      play("toggle");
+      if (STILL.matches) mend();
+      else {
+        errand = setTimeout(recall, LONGEST);
+        spider.send({ x: burnt.x, y: burnt.y, wide: burnt.bulb }, mend, () => { recall(); offer(); });
+      }
+      offer();
+    }
+    $("repair").addEventListener("click", repair);
 
     // -- what the page can ask for ---------------------------------------- //
 
     // Shows the token graph and the Droid hold, which are the page's own.
     function widgets() {
       if (front === "widgets") return;
+      recall();
       swap("widgets", $("schematic"));
     }
 
@@ -399,6 +467,7 @@ const PanelBay = (() => {
         return;
       }
       finish?.();
+      recall();
       let from = $("widgets");
       if (front === "schematic") {  // the drawing goes with the panel that leaves
         from = make("div", "carriage leaving");
@@ -414,6 +483,7 @@ const PanelBay = (() => {
       shown = { sections, at };
       states = [];
       worn = Math.random();
+      mended = false;
       draw();
       swap("schematic", from, () => {
         if (from !== $("widgets")) from.remove();
