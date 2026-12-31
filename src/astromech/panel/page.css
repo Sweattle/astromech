@@ -120,6 +120,11 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 /* The set's own lamp is the same as Approve's */
 #set i { background: url(parts/approve-off.webp) center / 100% 100%; }
 #set.on i { background: url(parts/approve-on.webp) center / 100% 100%; }
+/* They warm up when pointed at, one that is on glows more, and each goes in when pressed. */
+#environments button:where(:hover:enabled, :focus-visible) i, .choices button:where(:hover:enabled, :focus-visible) i { background: linear-gradient(#ffc56b55, #ffc56b55) center / calc(100% - 8px) calc(100% - 8px) no-repeat, url(parts/switch-off.webp) center / 100% 100%; filter: drop-shadow(0 0 5px #ffc56bcc); }
+#environments [aria-pressed=true]:where(:hover:enabled, :focus-visible) i, .choices [aria-checked=true]:where(:hover:enabled, :focus-visible) i { background: url(parts/switch-on.webp) center / 100% 100%; filter: brightness(1.1) drop-shadow(0 0 9px #ffd58a); }
+#set:is(:hover, :focus-visible) i { filter: brightness(1.12) drop-shadow(0 0 9px #ffd58a); }
+:is(#set, #environments button, .choices button):active:enabled i { transform: translateY(2px) scale(.94); filter: brightness(1.25) drop-shadow(0 0 4px #ffe9c4); }
 #set small { display: block; color: var(--quiet); }
 /* Whose tokens the job has used, and the Droid hold: which AI does the work */
 #usage { display: grid; grid-template: auto minmax(100px, 190px) auto / 1fr 244px 1fr; align-content: center; width: 100%; text-align: center; font-size: 13px; }
@@ -183,7 +188,14 @@ header.plate { grid-column: 1 / -1; min-height: 164px; }
 }
 .dial:disabled { color: #ddd; background-image: url(parts/button-red-off.webp); }
 .dial.white { color: #1a1a18; background-image: url(parts/button-white-on.webp); }
+.dial:is(:hover:enabled, :focus-visible) { filter: brightness(1.3); box-shadow: 0 0 18px 4px #ff3a22b0; }
+.dial.white:is(:hover:enabled, :focus-visible) { filter: brightness(1.12); box-shadow: 0 0 18px 4px #ffe9c4b0; }
+.dial:active:enabled { transform: translateY(2px) scale(.93); filter: brightness(1.5); }
+.dial.white:active:enabled { filter: brightness(1.2); }
+/* Held down until the run has paused. Pressing it lets it up, so it still lights a little. */
 .dial.pressed, .dial.white:disabled { filter: brightness(.6); }
+.dial.pressed { transform: translateY(2px) scale(.93); }
+.dial.pressed:is(:hover:enabled, :focus-visible) { filter: brightness(.85); box-shadow: 0 0 12px 2px #ffe9c470; }
 /* Five windows on the port light up in turn while a stage runs. */
 #windows { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 #windows i { position: absolute; inset: 0; opacity: 0; background: url(parts/scomp-housing-on.webp) center / 100% 100%; transition: opacity .3s; }
@@ -292,6 +304,7 @@ input:disabled { opacity: .7; }
 .tick input:checked { --cap: 10; }
 .tick input:active:enabled { --cap: 1; transition-duration: .04s; }
 .tick input:checked:active:enabled { --cap: 9; }
+.tick input:is(:hover:enabled, :focus-visible) { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }
 .tick input:disabled { cursor: default; filter: brightness(.7) saturate(.7); }
 @media (prefers-reduced-motion: reduce) { .tick input { transition: none; } }
 #foot .tick { margin: 0; }
@@ -325,6 +338,13 @@ input:disabled { opacity: .7; }
 .lamp.red[aria-pressed=true] { background-image: url(parts/lamp-red-on.webp); box-shadow: 0 0 12px 2px #ff3423; }
 .lamp.green[aria-pressed=true] { background-image: url(parts/lamp-green-on.webp); box-shadow: 0 0 12px 2px #2cf06c; }
 .lamp.blue[aria-pressed=true] { background-image: url(parts/lamp-blue-on.webp); box-shadow: 0 0 12px 2px #3a62ff; }
+/* Pointed at, a bulb starts to glow. One that is lit glows more. */
+.lamp.red { --glow: #ff3423; --lit: url(parts/lamp-red-on.webp); }
+.lamp.green { --glow: #2cf06c; --lit: url(parts/lamp-green-on.webp); }
+.lamp.blue { --glow: #3a62ff; --lit: url(parts/lamp-blue-on.webp); }
+.lamp:is(:hover, :focus-visible) { background-image: var(--lit); filter: brightness(.75); box-shadow: 0 0 9px 1px var(--glow); }
+.lamp[aria-pressed=true]:is(:hover, :focus-visible) { filter: brightness(1.2); box-shadow: 0 0 18px 5px var(--glow); }
+.lamp:active:enabled { transform: translateY(1px) scale(.88); filter: brightness(1.4); }
 #side .plate { padding-top: 16px; border-image: url(parts/side-plate.webp) 46 fill / 28px / 0 stretch; }
 #lights { display: grid; grid-template-columns: 82px 82px 1fr; place-items: center; row-gap: 6px; font-size: 13px; color: var(--quiet); }
 .hex { width: 82px; height: 94px; background: center / 100% 100%; }
@@ -333,6 +353,8 @@ input:disabled { opacity: .7; }
 .hex.red.on { background-image: url(parts/hex-red-on.webp); filter: drop-shadow(0 0 11px #ff2a1acc); }
 .hex.blue.on { background-image: url(parts/hex-blue-on.webp); filter: drop-shadow(0 0 11px #3a52ffdd); }
 #approve { width: 58px; height: 58px; padding: 0; border: 0; background: url(parts/approve-on.webp) center / 100% 100%; }
+#approve:is(:hover:enabled, :focus-visible) { filter: brightness(1.1) drop-shadow(0 0 12px #ffd58a); }
+#approve:active:enabled { transform: translateY(2px) scale(.94); filter: brightness(1.25) drop-shadow(0 0 6px #ffe9c4); }
 #approve:disabled { background: url(parts/approve-off.webp) center / 100% 100%; }
 /* The small monitor: the logo, until there is something to say or a web page to look at */
 #viewer { width: 288px; margin: 16px auto 0; text-align: center; font-size: 13px; color: var(--quiet); }
