@@ -13,7 +13,7 @@ class Element {
   constructor(page, tag, className = "") {
     Object.assign(this, { page, tag, className, children: [], parentElement: null, listeners: [], attributes: {}, dataset: {} });
     Object.assign(this, { hidden: false, disabled: false, inert: false, open: false, value: "", tabIndex: -1, width: 1, height: 1 });
-    for (const size of ["offsetWidth", "offsetHeight", "clientWidth", "clientHeight", "scrollTop", "scrollHeight"]) this[size] = 0;
+    for (const size of ["offsetLeft", "offsetTop", "offsetWidth", "offsetHeight", "clientWidth", "clientHeight", "scrollTop", "scrollHeight"]) this[size] = 0;
     this.words = "";
     this.style = { setProperty() {}, removeProperty() {} };
   }
@@ -90,6 +90,7 @@ class Element {
 
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
   scrollIntoView() {}
+  animate() {}
   showModal() { this.open = true; }
   close() { this.open = false; }
   getContext(kind) { return kind === "2d" ? pen() : null; }
@@ -145,7 +146,7 @@ const webCrypto = {
 
 // Opens the panel's page. `answers` has what the server says to each path, as a function of
 // the request: what it gives is the JSON, or { status, body }, and what it throws is no answer.
-function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true, hostname = "localhost", browsers = new Map(), serviceWorker }) {
+function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true, hostname = "localhost", frames = false, browsers = new Map(), serviceWorker }) {
   const ids = new Map(), listeners = [], intervals = new Map(), sized = [];
   let timer = 0, elapsed = 0;
   const page = {
@@ -207,8 +208,10 @@ function openPage({ hash = "#the-key", kept = {}, answers, reducedMotion = true,
     clearTimeout: (id) => page.timers.delete(id),
     setInterval(run, ms, ...given) { intervals.set(++timer, { ms, run: () => run(...given) }); return timer; },
     clearInterval: (id) => intervals.delete(id),
-    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
-    ResizeObserver: class { constructor(told) { sized.push(told); } observe() {} unobserve() {} }, DOMMatrix: class {},
+    // Nothing is drawn unless a test asks for frames, which then come as its time goes by.
+    requestAnimationFrame: (run) => frames ? world.setTimeout(() => run(elapsed), 16) : 0,
+    cancelAnimationFrame: (id) => page.timers.delete(id),
+    ResizeObserver: class { constructor(told) { sized.push(told); } observe() {} unobserve() {} }, DOMMatrix: class {}, Path2D: class {},
     Image: class { async decode() { throw new Error("there are no pictures"); } },
     AudioContext: class { async resume() {} },
     async fetch(address, { method = "GET", headers = {}, body } = {}) {

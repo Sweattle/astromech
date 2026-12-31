@@ -1024,7 +1024,7 @@ def _parts_the_page_names() -> set[str]:
         named.update(re.findall(r"parts/([\w-]+\.(?:webp|png|mp3))", file.read_text(encoding="utf-8")))
     page = (PANEL / "page.js").read_text(encoding="utf-8")
     [sounds] = re.findall(r"^const SOUNDS = \{(.*)\};", page, re.M)
-    named.update(f"droid-{name}.mp3" for name in re.findall(r"(\w+):", sounds))
+    named.update(f"droid-{name}.{'wav' if name == 'tick' else 'mp3'}" for name in re.findall(r"(\w+):", sounds))
     machine = (PANEL / "droidmachine.js").read_text(encoding="utf-8")
     [pictures] = re.findall(r"^\s*\[(\"droid-hold\".*?), \.\.\.names", machine, re.M)
     named.update(f"{name}.webp" for name in re.findall(r'"([\w-]+)"', pictures))
@@ -1301,7 +1301,7 @@ def _ask(
 
 
 def test_the_page_is_served_without_the_key_but_nothing_else_is(server: PanelServer) -> None:
-    for path in ("/", "/page.css", "/page.js", "/hologram.js", "/bay.css", "/bay.js",
+    for path in ("/", "/page.css", "/page.js", "/hologram.js", "/bay.css", "/bay.js", "/spider.js",
                  "/droidhold.css", "/droidhold.js", "/droidhologram.js", "/droidmachine.js"):
         status, body = _ask(server, "GET", path, X_Astromech_Key="")
         assert status == 200 and server.key.encode() not in body
@@ -1368,10 +1368,10 @@ def test_the_manifest_makes_an_app_of_the_panel_and_has_no_key(server: PanelServ
 
 
 def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
-    kinds = {"webp": "image/webp", "png": "image/png", "mp3": "audio/mpeg",
+    kinds = {"webp": "image/webp", "png": "image/png", "mp3": "audio/mpeg", "wav": "audio/wav",
              "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
     parts = [f"parts/{name}" for name in _parts_the_page_names()]
-    assert sum(name.endswith(".mp3") for name in parts) == 7
+    assert sum(name.endswith((".mp3", ".wav")) for name in parts) == 9
     for name in [*parts, "bay.css", "bay.js", "droidhold.css", "droidhold.js", "droidhologram.js", "droidmachine.js"]:
         with urlopen(f"{server.url}{name}", timeout=10) as answer:
             assert answer.headers["Content-Type"] == kinds[name.rpartition(".")[2]]

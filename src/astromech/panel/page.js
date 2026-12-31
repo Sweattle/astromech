@@ -471,7 +471,7 @@ function showStages() {
 
 // The bay on the left. A runbook with droids has the token graph and the Droid hold in it,
 // and any other has a schematic of its set. The bulbs say what the lights along the top do.
-const bay = PanelBay.on({ play });
+const bay = PanelBay.on({ play, spider: PanelSpider.on({ play, weld }) });
 const BULBS = { completed: "done", "in-progress": "working", intended: "working", waiting: "needs", failed: "failed", stopped: "failed" };
 function showPanel() {
   if (about.droids || now.usage) {
@@ -805,9 +805,9 @@ function beep(wake = 0) {  // two short bips, whose pitch wobbles fast enough to
   }
 }
 
-// The Droid hold's sounds, the bay's and the toggles', and how loud each is. "nope" is for a droid that
+// The Droid hold's sounds, the bay's, Spider's and the toggles', and how loud each is. "nope" is for a droid that
 // can't be used.
-const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8, toggle: 0.6 };
+const SOUNDS = { click: 0.52, clamp: 0.68, coin: 0.68, lift: 1, servo: 0.68, nope: 0.8, toggle: 0.6, chirp: 0.6, tick: 5 };
 const sounds = new Map();   // name -> the sound, once it is here
 const playing = new Map();  // name -> what is playing it
 let gotSounds = null;
@@ -815,23 +815,48 @@ const getSounds = () => gotSounds ??= loadSounds();
 async function loadSounds() {
   const decoder = new OfflineAudioContext(1, 1, 44100);  // unlike the speaker, it can start before a press
   await Promise.all(Object.keys(SOUNDS).map(async (name) => {
-    const file = await fetch(`parts/droid-${name}.mp3`);
+    const file = await fetch(`parts/droid-${name}.${name === "tick" ? "wav" : "mp3"}`);
     sounds.set(name, await decoder.decodeAudioData(await file.arrayBuffer()));
   }));
 }
 
+const muted = () => $("comlink").ariaPressed !== "true"
+  || navigator.userActivation?.hasBeenActive === false;  // it would wait, and sound at your first press
+
 // Gives how many milliseconds it takes to be heard, for a movement that keeps time with it.
-// A `rate` under 1 is slower and lower.
-function play(name, rate = 1) {
-  if ($("comlink").ariaPressed !== "true" || !sounds.has(name)) return 0;
-  if (navigator.userActivation?.hasBeenActive === false) return 0;  // it would wait, and sound at your first press
+// A `rate` under 1 is slower and lower. `from` and `lasts` pick out a part of it, in seconds.
+function play(name, rate = 1, from = 0, lasts = undefined) {
+  if (muted() || !sounds.has(name)) return 0;
+  return sound(name, sounds.get(name), SOUNDS[name], rate, from, lasts);
+}
+
+function sound(name, buffer, loud, rate = 1, from = 0, lasts = undefined) {
   wakeSpeaker();
   playing.get(name)?.stop();
-  const sound = new AudioBufferSourceNode(speaker, { buffer: sounds.get(name), playbackRate: rate });
-  sound.connect(new GainNode(speaker, { gain: SOUNDS[name] })).connect(speaker.destination);
-  sound.start();
-  playing.set(name, sound);
+  const source = new AudioBufferSourceNode(speaker, { buffer, playbackRate: rate });
+  source.connect(new GainNode(speaker, { gain: loud })).connect(speaker.destination);
+  source.start(0, from, lasts);
+  playing.set(name, source);
   return speaker.state === "running" ? Math.min(60, (speaker.outputLatency || 0) * 1000) : 0;
+}
+
+// An electric arc for this many seconds: a mains buzz, a hiss that beats with it, and sharp crackles
+function weld(seconds) {
+  if (muted()) return;
+  wakeSpeaker();
+  const rate = speaker.sampleRate, buffer = new AudioBuffer({ length: Math.ceil(seconds * rate), sampleRate: rate });
+  const wave = buffer.getChannelData(0);
+  let crackle = 0, gust = 1, soft = 0;
+  for (let at = 0; at < wave.length; at++) {
+    const time = at / rate, beat = Math.abs(Math.sin(Math.PI * 120 * time)), noise = Math.random() * 2 - 1;
+    if (Math.random() < 95 / rate) crackle = 0.4 + Math.random() * 0.6;
+    if (Math.random() < 24 / rate) gust = 0.35 + Math.random() * 0.65;
+    crackle *= Math.exp(-420 / rate);
+    soft += (noise - soft) * 0.45;  // takes the edge off the hiss
+    const ends = Math.min(1, time / 0.008, (seconds - time) / 0.04);
+    wave[at] = ends * (soft * (0.1 + 0.32 * beat ** 3) * gust + noise * crackle * 0.75 + (beat - 0.64) * 0.16);
+  }
+  sound("weld", buffer, 0.55);
 }
 
 // Every toggle clicks as its cap lands, a little lower on the way back.
