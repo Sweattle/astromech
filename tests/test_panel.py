@@ -1378,6 +1378,28 @@ def test_each_part_is_served_as_what_it_is(server: PanelServer) -> None:
             assert answer.read() == (PANEL / name).read_bytes()
 
 
+def test_an_open_panel_keeps_the_page_it_started_with_through_an_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = shutil.copytree(PANEL, tmp_path / "panel", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    monkeypatch.setattr("astromech.panel.server._HERE", files)
+    names = ("page.html", "page.js", "parts/plate.webp")
+    started = {name: (files / name).read_bytes() for name in names}
+    with PanelServer(Board(_with_status(tmp_path, outcome="failed"))) as running:
+        thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            (files / "page.html").write_text('<script src="new.js"></script>', encoding="utf-8")
+            (files / "page.js").write_text("New.start();", encoding="utf-8")
+            (files / "parts" / "plate.webp").unlink()
+            for name in names:
+                path = "/" if name == "page.html" else f"/{name}"
+                assert _ask(running, "GET", path) == (200, started[name])
+        finally:
+            running.shutdown()
+            thread.join()
+
+
 def test_the_small_monitor_opens_the_page_in_a_new_tab(server: PanelServer) -> None:
     page = _ask(server, "GET", "/")[1].decode()
     [address] = re.findall(r'<a\s[^>]*id="open-page"[^>]*>', page)
