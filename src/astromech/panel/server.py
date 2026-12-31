@@ -70,6 +70,8 @@ class PanelServer(LocalPageServer):
         # Set first: a port that is taken closes the server from inside the next line.
         self._trace: ScompServer | None = None
         self._tracing = threading.Lock()
+        # Read once, so an update while the panel is open can't give the page a mix of old and new.
+        self.pages = {path: (kind, (_HERE / name).read_bytes()) for path, (name, kind) in _PAGES.items()}
         super().__init__(port, _Handler)
         self.board = board
         self.key = secrets.token_urlsafe(32)
@@ -127,9 +129,8 @@ class _Handler(LocalPageHandler):
         if self.refuse_other_hosts():
             return
         address = urlsplit(self.path)
-        if address.path in _PAGES:
-            name, kind = _PAGES[address.path]
-            self.send(200, kind, (_HERE / name).read_bytes())
+        if address.path in self.server.pages:
+            self.send(200, *self.server.pages[address.path])
         elif address.path not in ("/about", "/now", "/sets", "/files", "/shown",
                                   "/picture", "/image", "/limits", "/models", "/checks",
                                   "/connection", "/remembering"):
