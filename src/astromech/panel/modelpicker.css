@@ -49,7 +49,6 @@ html:has(#models[open])::before { content: ""; position: fixed; z-index: 5; inse
 .ai-key b { font-size: 17px; }
 #model-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
 #older { flex-direction: row-reverse; margin: -6px 0; padding: 10px 0; color: #c9c5ba; }
-#older input:hover, #older input:focus-visible { filter: brightness(1.35) drop-shadow(0 0 6px #ffbe6baa); }
 #model-list { display: grid; align-content: start; min-height: 224px; }
 #model-list.older { grid-template-columns: 1fr 1fr; gap: 0 20px; }
 .switch-row { display: grid; grid-template-columns: 36px 142px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 50px; padding: 4px 0; border: 0; text-align: left; background: none; }
